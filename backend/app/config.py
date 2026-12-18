@@ -1,0 +1,87 @@
+from functools import lru_cache
+from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
+
+
+def _ssl_connect_arg():
+    """Build an SSL context asyncpg/Neon can use (plain True often hangs)."""
+    import ssl
+
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        ctx = ssl.create_default_context()
+        return ctx
+
+
+def async_database_url(url: str) -> tuple[str, dict]:
+    """Normalize Neon/Postgres URLs for SQLAlchemy asyncpg.
+
+    Returns (sqlalchemy_url, connect_args). Neon often ships `ssl=require`;
+    asyncpg rejects that query param — we strip it and pass an SSL context.
+    """
+    if url.startswith("postgres://"):
+        url = "postgresql+asyncpg://" + url[len("postgres://") :]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+asyncpg://" + url[len("postgresql://") :]
+    elif not url.startswith("postgresql+asyncpg://"):
+        return url, {}
+
+    parsed = urlparse(url)
+    query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    connect_args: dict = {}
+
+    ssl_val = query.pop("ssl", None)
+    sslmode = query.pop("sslmode", None)
+    wants_ssl = False
+    if ssl_val is not None and str(ssl_val).lower() not in {"0", "false", "disable", "off"}:
+        wants_ssl = True
+    if sslmode and str(sslmode).lower() not in {"disable", "allow", "prefer"}:
+        wants_ssl = True
+    if "neon.tech" in (parsed.hostname or ""):
+        wants_ssl = True
+
+    if wants_ssl:
+        connect_args["ssl"] = _ssl_connect_arg()
+        connect_args["timeout"] = 30
+
+    clean = parsed._replace(query=urlencode(query))
+    return urlunparse(clean), connect_args
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=str(ENV_FILE),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    github_token: str = ""
+    github_repo: str = ""  # owner/name
+    xai_api_key: str = ""
+    grok_model: str = "grok-4.3"  # cheapest xAI text model with tool calling
+    # When true, skip xAI and apply a deterministic local edit (for smoke without credits).
+    pass_agent_stub: bool = False
+    database_url: str = "postgresql+asyncpg://localhost/pass"
+    frontend_origin: str = "http://localhost:3000"
+
+    @property
+    def sqlalchemy_url(self) -> str:
+        url, _ = async_database_url(self.database_url)
+        return url
+
+    @property
+    def sqlalchemy_connect_args(self) -> dict:
+        _, args = async_database_url(self.database_url)
+        return args
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
