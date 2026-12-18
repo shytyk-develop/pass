@@ -1,4 +1,12 @@
 <p align="center">
+  <a href="video-demo/pass-demo.mp4"><img src="docs/readme/demo.webp" alt="Pass demo: from the first message to the live site" width="100%"></a>
+</p>
+
+<p align="center">
+  <sub>Recorded on localhost with a scripted agent run. <a href="video-demo/pass-demo.mp4">Full quality, with sound</a></sub>
+</p>
+
+<p align="center">
   <img src="docs/readme/banner.png" alt="Pass: change a website by asking for it" width="100%">
 </p>
 
