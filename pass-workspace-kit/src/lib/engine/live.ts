@@ -134,8 +134,8 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
     toast('v' + v + ' is live on ' + host);
   }
 
-  function stop() {
-    if (!busy()) return;
+  /** Ends the running work: closes thinking and open plan ranges, stops unfinished cards, says why. */
+  function halt(text: string) {
     const now = Date.now();
     set((s) => ({
       messages: s.messages.map((m) => {
@@ -158,7 +158,12 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
       splitting: false, shipping: false, ready: false, stopped: true, toast: null, mode: 'live', awaiting: null,
       checks: idleChecks(),
     }));
-    say({ kind: 'text', text: 'Stopped. Nothing changed on the live site, and the unfinished draft was thrown away.', chips: ['Run again'] });
+    say({ kind: 'text', text, chips: ['Run again'] });
+  }
+
+  function stop() {
+    if (!busy()) return;
+    halt('Stopped. Nothing changed on the live site, and the unfinished draft was thrown away.');
     emit('pass', 'Stopped by ' + USER.short + ' · live site unchanged', rmeta(), 'warn');
   }
 
@@ -304,6 +309,10 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
           previewUrl: event.previewUrl === undefined ? s.previewUrl : event.previewUrl,
           prodUrl: event.prodUrl === undefined ? s.prodUrl : event.prodUrl,
         });
+        return;
+      case 'failed':
+        if (!s.request) return;
+        halt('Couldn’t finish: ' + event.text.replace(/\.?$/, '.') + ' Nothing changed on the live site.');
         return;
       case 'deployed': {
         const at = Date.now();

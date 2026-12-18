@@ -72,6 +72,22 @@ class Settings(BaseSettings):
     frontend_origin: str = "http://localhost:3000"
 
     @property
+    def frontend_origins(self) -> list[str]:
+        """FRONTEND_ORIGIN may list several origins, comma-separated.
+
+        An origin is scheme + host only: a pasted page URL such as
+        https://passvienna.vercel.app/workspace/ is cut to https://passvienna.vercel.app.
+        """
+        origins: list[str] = []
+        for raw in self.frontend_origin.split(","):
+            parsed = urlparse(raw.strip())
+            if parsed.scheme and parsed.netloc:
+                origin = f"{parsed.scheme}://{parsed.netloc}"
+                if origin not in origins:
+                    origins.append(origin)
+        return origins
+
+    @property
     def sqlalchemy_url(self) -> str:
         url, _ = async_database_url(self.database_url)
         return url

@@ -85,7 +85,9 @@ export type EngineEvent =
   | { type: 'log.group'; text: string }
   | { type: 'checks'; items: CheckItem[] }
   | { type: 'preview'; previewUrl?: string | null; prodUrl?: string | null }
-  | { type: 'deployed'; v: number; title?: string; who?: string; rollback?: boolean };
+  | { type: 'deployed'; v: number; title?: string; who?: string; rollback?: boolean }
+  /** The agents could not finish; `text` is the reason shown in the chat. */
+  | { type: 'failed'; text: string };
 
 export type WorkspaceState = {
   draft: string;
