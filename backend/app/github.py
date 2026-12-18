@@ -10,7 +10,25 @@ from app.config import get_settings
 
 
 class GitHubError(RuntimeError):
-    pass
+    def __init__(self, text: str, status: int | None = None, reason: str | None = None) -> None:
+        super().__init__(text)
+        self.status = status
+        self.reason = reason  # GitHub's own explanation, fit to show to a person
+
+
+def _reason(response: httpx.Response) -> str | None:
+    """GitHub's message plus the details it puts in `errors`."""
+    try:
+        data = response.json()
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    parts = [data.get("message")]
+    errors = data.get("errors")
+    for item in errors if isinstance(errors, list) else []:
+        parts.append(item.get("message") if isinstance(item, dict) else str(item))
+    return " · ".join(p for p in parts if p) or None
 
 
 class GitHubClient:
@@ -32,7 +50,11 @@ class GitHubClient:
         async with httpx.AsyncClient(timeout=60.0) as client:
             r = await client.request(method, url, headers=self._headers, **kwargs)
             if r.status_code >= 400:
-                raise GitHubError(f"GitHub {method} {path} → {r.status_code}: {r.text[:500]}")
+                raise GitHubError(
+                    f"GitHub {method} {path} → {r.status_code}: {r.text[:500]}",
+                    status=r.status_code,
+                    reason=_reason(r),
+                )
             if r.status_code == 204 or not r.content:
                 return None
             return r.json()
@@ -109,6 +131,29 @@ class GitHubClient:
     async def list_deployment_statuses(self, deployment_id: int) -> list[dict[str, Any]]:
         """Statuses of one deployment, newest first."""
         return await self._request("GET", f"/deployments/{deployment_id}/statuses") or []
+
+    async def find_open_pull(self, head: str, base: str) -> dict[str, Any] | None:
+        owner = self.repo.split("/")[0]
+        params = {"head": f"{owner}:{head}", "base": base, "state": "open"}
+        pulls = await self._request("GET", "/pulls", params=params)
+        return pulls[0] if pulls else None
+
+    async def create_pull(self, title: str, body: str, head: str, base: str) -> dict[str, Any]:
+        return await self._request(
+            "POST", "/pulls", json={"title": title, "body": body, "head": head, "base": base}
+        )
+
+    async def get_pull(self, number: int) -> dict[str, Any]:
+        return await self._request("GET", f"/pulls/{number}")
+
+    async def squash_pull(self, number: int, title: str, head_sha: str) -> str:
+        """Squash-merge the pull request at head_sha. Returns the merge commit's sha."""
+        data = await self._request(
+            "PUT",
+            f"/pulls/{number}/merge",
+            json={"merge_method": "squash", "commit_title": title, "sha": head_sha},
+        )
+        return data["sha"]
 
     async def compare(self, base: str, head: str) -> dict[str, Any]:
         return await self._request("GET", f"/compare/{base}...{head}")
