@@ -1,0 +1,99 @@
+// Workspace SVG icons.
+import type { CSSProperties } from 'react';
+
+type P = { size?: number; className?: string; style?: CSSProperties; stroke?: string; sw?: number };
+
+const TICKET = 'M20 0H280A20 20 0 0 1 300 20V80A20 20 0 0 0 300 120V180A20 20 0 0 1 280 200H20A20 20 0 0 1 0 180V120A20 20 0 0 0 0 80V20A20 20 0 0 1 20 0Z';
+
+/** Pass logo: a ticket. */
+export function Logo({ w = 14, h = 10 }: { w?: number; h?: number }) {
+  return (
+    <svg width={w} height={h} viewBox="0 0 300 200" aria-hidden="true">
+      <path d={TICKET} fill="#0a0a0a" />
+    </svg>
+  );
+}
+
+/** Spinner: soft ring + accent arc. `current` draws the arc in currentColor (status chip). */
+export function Spinner({ size = 13, current = false }: { size?: number; current?: boolean }) {
+  return (
+    <svg className="spin" width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" style={{ stroke: 'var(--accent-soft)' }} strokeWidth="3" />
+      {current
+        ? <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+        : <path d="M21 12a9 9 0 0 0-9-9" style={{ stroke: 'var(--accent)' }} strokeWidth="3" strokeLinecap="round" />}
+    </svg>
+  );
+}
+
+/** Generic stroked 24×24 icon. */
+function Stroke({ d, size = 14, className, style, stroke = 'currentColor', sw = 2, join = true, ariaLabel }: P & { d: string | string[]; join?: boolean; ariaLabel?: string }) {
+  return (
+    <svg
+      width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth={sw} strokeLinecap="round"
+      strokeLinejoin={join ? 'round' : undefined} className={className} style={style}
+      aria-hidden={ariaLabel ? undefined : 'true'} aria-label={ariaLabel}
+    >
+      {(Array.isArray(d) ? d : [d]).map((p) => <path key={p} d={p} />)}
+    </svg>
+  );
+}
+
+export const Check = (p: P) => <Stroke d="M20 6 9 17l-5-5" {...p} />;
+export const UpDown = (p: P) => <Stroke d="m7 15 5 5 5-5M7 9l5-5 5 5" {...p} />;
+export const Plus = (p: P) => <Stroke d="M12 5v14M5 12h14" join={false} {...p} />;
+export const Search = (p: P) => <Stroke d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-4.3-4.3" join={false} {...p} />;
+export const Pencil = (p: P) => <Stroke d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" {...p} />;
+export const Moon = (p: P) => <Stroke d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z" {...p} />;
+export const Clock = (p: P) => <Stroke d="M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z" {...p} />;
+export const ArrowRight = (p: P) => <Stroke d="M5 12h14M13 6l6 6-6 6" join={false} {...p} />;
+export const Chevron = (p: P) => <Stroke d="m9 6 6 6-6 6" join={false} {...p} />;
+export const FileIcon = (p: P) => <Stroke d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6" {...p} />;
+export const SearchStep = (p: P) => <Stroke d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-4.3-4.3" {...p} />;
+export const Warn = (p: P) => <Stroke d="M12 3 2 21h20zM12 10v5M12 18h.01" {...p} />;
+export const Terminal = (p: P) => <Stroke d="m4 17 6-6-6-6M12 19h8" {...p} />;
+export const Lines = (p: P) => <Stroke d="M4 6h16M4 12h10M4 18h13" {...p} />;
+export const Revert = (p: P) => <Stroke d={['M3 12a9 9 0 1 0 3-6.7L3 8', 'M3 3v5h5']} {...p} />;
+export const ArrowUp = (p: P) => <Stroke d="M12 19V5M5 12l7-7 7 7" {...p} />;
+export const ArrowUpRight = (p: P) => <Stroke d="M7 17 17 7M8 7h9v9" join={false} {...p} />;
+export const Close = (p: P & { ariaLabel?: string }) => <Stroke d="M18 6 6 18M6 6l12 12" join={false} {...p} />;
+
+export function Lock() {
+  return (
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#6b6b6b" strokeWidth="2" aria-hidden="true">
+      <rect x="4" y="11" width="16" height="10" rx="2" />
+      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+    </svg>
+  );
+}
+
+/** Small filled check badge (green circle, dark tick). */
+export function OkBadge({ size = 16, tick = 9 }: { size?: number; tick?: number }) {
+  return (
+    <span className="flex-none rounded-full bg-ok grid place-items-center" style={{ width: size, height: size }}>
+      <Check size={tick} stroke="#03140a" sw={4} />
+    </span>
+  );
+}
+
+/** Soft check badge (16px, translucent green, green tick). */
+export function SoftOk({ className = '' }: { className?: string }) {
+  return (
+    <span className={'w-[16px] h-[16px] flex-none rounded-full grid place-items-center ' + className} style={{ background: 'rgba(62,207,142,0.16)' }}>
+      <Check size={9} sw={4} stroke="none" style={{ stroke: 'var(--ok)' }} />
+    </span>
+  );
+}
+
+/** The coffee cup in the café hero. */
+export function Cup() {
+  return (
+    <svg width="130" height="98" viewBox="0 0 160 120" fill="none" stroke="#3b2a1a" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
+      <ellipse cx="80" cy="98" rx="58" ry="10" fill="#fdfbf7" />
+      <path d="M44 52h72c0 30-14 42-36 42s-36-12-36-42z" fill="#fdfbf7" />
+      <ellipse cx="80" cy="52" rx="36" ry="7" fill="#b98a5e" />
+      <path d="M116 60c18 0 18 22-2 22" />
+      <path d="M70 40c-6-8 6-12 0-20M90 40c-6-8 6-12 0-20" strokeOpacity="0.35" />
+    </svg>
+  );
+}

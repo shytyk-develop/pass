@@ -1,0 +1,135 @@
+export type StepType = 'read' | 'search' | 'edit' | 'check' | 'warn' | 'run';
+export type Step = { type: StepType; text: string };
+
+export type CardStatus = 'todo' | 'working' | 'review' | 'live' | 'reverted' | 'stopped' | 'discarded';
+
+export type DiffSign = ' ' | '+' | '-';
+export type DiffHunk = { file: string; stats: string; lines: [DiffSign, string][] };
+
+export type Card = {
+  id: number;
+  title: string;
+  file: string;
+  status: CardStatus;
+  agent: string;
+  log: Step[];
+  queue: Step[];
+  reqId: number;
+  ver?: number;
+  diffHunk?: DiffHunk | null;
+};
+
+export type Range = { from: number | null; to: number | null; t0?: number; t1?: number | null; stopped?: true };
+
+export type Option = { key: string; label: string; sub: string; href?: string };
+
+export type PersonMessage = { kind: 'person'; who: string; initials: string; text: string };
+export type ThinkMessage = { kind: 'think'; reqId: number; done: boolean; lines: string[]; shown: number; dur?: number };
+export type AskMessage = { kind: 'ask'; reqId: number; q: string; sub: string; options: Option[]; answer: string | null };
+export type PlanMessage = { kind: 'plan'; reqId: number; text: string; range: Record<number, Range>; revision?: boolean };
+export type ResultMessage = {
+  kind: 'result';
+  reqId: number;
+  planId: number;
+  revision: boolean;
+  dur: number;
+  warns: string[];
+  shipped: number | null;
+  chips?: string[];
+  checkLabel?: string;
+  checkDetail?: string;
+};
+export type TextMessage = { kind: 'text'; text: string; chips?: string[] };
+export type DeployMessage = { kind: 'deploy'; text: string; status: 'Deployed'; ver: string; detail: string };
+
+export type MessageBody = PersonMessage | ThinkMessage | AskMessage | PlanMessage | ResultMessage | TextMessage | DeployMessage;
+export type Message = { id: number; t: number } & MessageBody;
+export type MessageOf<K extends MessageBody['kind']> = Message & Extract<MessageBody, { kind: K }>;
+
+export type LogLevel = 'info' | 'warn' | 'error';
+export type LogMeta = { reqLabel?: string; branch?: string; task?: string; file?: string };
+export type LogGroup = { id: number; t: number; group: true; text: string };
+export type LogLine = { id: number; t: number; group?: false; src: string; text: string; lvl: LogLevel } & LogMeta;
+export type LogEntry = LogGroup | LogLine;
+
+export type Deployment = { v: number; title: string; who: string; at: number; rollback?: boolean };
+
+export type Request = { id: number; text: string };
+export type Toast = { text: string; tag: number };
+
+export type Mode = 'live' | 'draft';
+export type Tab = 'preview' | 'changes' | 'logs';
+export type LogSrc = 'all' | 'pass' | 'agents' | 'build' | 'deploy' | `agent-${number}`;
+
+export type CheckStatus = 'idle' | 'run' | 'wait' | 'pass' | 'fail';
+export type CheckItem = { name: string; detail: string; status: CheckStatus };
+
+export type PlanTaskInput = {
+  title: string;
+  file: string;
+  agent: string;
+  queue?: Step[];
+  diffHunk?: DiffHunk | null;
+};
+
+export type EngineEvent =
+  | { type: 'think.progress'; lines: string[] }
+  | { type: 'think.done'; lines?: string[] }
+  | { type: 'ask'; q: string; sub: string; options: Option[] }
+  | { type: 'plan'; text: string; revision?: boolean; tasks: PlanTaskInput[] }
+  | { type: 'task.start'; cardId: number }
+  | { type: 'task.step'; cardId: number; step: Step }
+  | { type: 'task.done'; cardId: number }
+  | { type: 'draft.ready'; warns?: string[]; previewUrl?: string | null; chips?: string[]; checkLabel?: string; checkDetail?: string }
+  | { type: 'log'; src: string; text: string; lvl?: LogLevel; meta?: LogMeta }
+  | { type: 'log.group'; text: string }
+  | { type: 'checks'; items: CheckItem[] }
+  | { type: 'preview'; previewUrl?: string | null; prodUrl?: string | null }
+  | { type: 'deployed'; v: number; title?: string; who?: string; rollback?: boolean };
+
+export type WorkspaceState = {
+  draft: string;
+  version: number;
+  next: number;
+  reqId: number;
+  request: Request | null;
+  splitting: boolean;
+  shipping: boolean;
+  ready: boolean;
+  awaiting: number | null;
+  stopped: boolean;
+  mode: Mode;
+  tab: Tab;
+  open: Record<string, boolean>;
+  toast: Toast | null;
+  asking: boolean;
+  history: Request[];
+  navQ: string;
+  logSrc: LogSrc;
+  logQ: string;
+  logWarn: boolean;
+  logOpen: number | null;
+  deployments: Deployment[];
+  cards: Card[];
+  messages: Message[];
+  logs: LogEntry[];
+  checks: CheckItem[];
+  previewUrl: string | null;
+  prodUrl: string | null;
+  siteHost: string;
+  now: number;
+  mc: number;
+  lid: number;
+};
+
+export interface Engine {
+  submit(text: string): void;
+  answer(opt: Option | string): void;
+  revise(text: string): void;
+  approve(): void;
+  stop(): void;
+  newSession(): void;
+  rollback(v: number): void;
+  ingest(event: EngineEvent): void;
+  dispose(): void;
+}

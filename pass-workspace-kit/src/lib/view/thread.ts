@@ -1,0 +1,195 @@
+// Thread part of renderVals(): messages, status chip, title.
+import { SRC_COLOR } from '../engine/data';
+import type { Card, CardStatus, Message, MessageOf, Option, StepType, WorkspaceState } from '../engine/types';
+import { hm, plural } from '../format';
+import type { Derived } from './derive';
+
+const PASS_KINDS = ['think', 'ask', 'plan', 'result', 'text'];
+const isPassKind = (m: Message | undefined) => !!m && PASS_KINDS.includes(m.kind);
+
+const STATE: Record<CardStatus, [string, string, string]> = { discarded: ['Discarded', 'var(--muted)', 'var(--muted)'], todo: ['Queued', 'var(--muted)', 'var(--muted)'], working: ['', 'var(--accent-text)', 'var(--text)'], review: ['In draft', 'var(--accent-text)', 'var(--text)'], live: ['Live', 'var(--ok)', 'var(--muted)'], reverted: ['Reverted', 'var(--muted)', 'var(--muted)'], stopped: ['Stopped', 'var(--muted)', 'var(--muted)'] };
+
+export type StepVM = { running: boolean; type: StepType | null; text: string; color: string };
+
+export type TaskVM = {
+  key: string; agent: string; agentColor: string; title: string; sep: string; status: CardStatus;
+  state: string; stateColor: string; titleColor: string; bg: string; meta: string; stats: string; hasStats: boolean;
+  open: boolean; openRaw: boolean; chev: string; steps: StepVM[]; hasLog: boolean; logLabel: string;
+};
+
+export type ThinkVM = { key: string; thinking: boolean; thought: boolean; dur: string; open: boolean; openRaw: boolean; chev: string; lines: string[] };
+export type AskVM = { q: string; sub: string; pending: boolean; answered: boolean; answer: string; askBorder: string; askHead: string; askGlow: string; options: (Option & { n: string })[] };
+export type PlanVM = { key: string; planOpen: boolean; planChev: string; planHeadLine: string; planTitle: string; planSub: string; planDone: string; planDoneColor: string; planPct: string; planBar: string; tasks: TaskVM[] };
+export type ResultVM = {
+  resTitle: string; resDur: string; isShipped: boolean; isActive: boolean; isSuperseded: boolean; isIdle: boolean;
+  shippedText: string; supersededText: string; resBorder: string; resHead: string;
+  changes: { key: number; file: string; stats: string; title: string; sep: string }[]; warns: string[];
+  showChecks: boolean; checkLabel: string; checkDetail: string;
+};
+/** chip text → what to submit (null: nothing) */
+export type ChipsVM = { label: string; items: { text: string; send: string | null }[] };
+
+type Base = { id: number; mt: string; time: string };
+export type MessageVM =
+  | (Base & { type: 'person'; who: string; initials: string; text: string })
+  | (Base & { type: 'deploy'; status: string; ver: string; detail: string })
+  | (Base & { type: 'pass'; showHead: boolean; think?: ThinkVM; ask?: AskVM; text?: string; plan?: PlanVM; result?: ResultVM; chips?: ChipsVM });
+
+export function threadView(s: WorkspaceState, d: Derived) {
+  const { busy, reviewing, working } = d;
+  const M = s.messages;
+  const cardOf = (id: number | string) => s.cards.find((c) => c.id === Number(id)) as Card;
+  const lastId = M.length ? M[M.length - 1].id : null;
+  const latestResult: Record<number, number> = {};
+  M.forEach((m) => { if (m.kind === 'result') latestResult[m.reqId] = m.id; });
+  const planMsg = (id: number) => M.find((x) => x.id === id && x.kind === 'plan') as MessageOf<'plan'>;
+
+  const messages: MessageVM[] = M.map((m, idx) => {
+    const prev = M[idx - 1];
+    const head = isPassKind(m) && !isPassKind(prev);
+    const base: Base = { id: m.id, mt: isPassKind(m) && !head ? '-8px' : '0', time: hm(m.t) };
+
+    if (m.kind === 'person') return { ...base, type: 'person', who: m.who, initials: m.initials, text: m.text };
+    if (m.kind === 'deploy') return { ...base, type: 'deploy', status: m.status, ver: m.ver, detail: m.detail };
+
+    const pass = { ...base, type: 'pass' as const, showHead: head };
+
+    if (m.kind === 'think') {
+      const key = 'think' + m.id;
+      // What Pass understood stays on screen after thinking ends; “Thought for …” folds it by hand.
+      const open = s.open[key] !== undefined ? s.open[key] : true;
+      return {
+        ...pass,
+        think: {
+          key, thinking: !m.done, thought: !!m.done,
+          dur: m.done ? 'Thought for ' + (m.dur || 0).toFixed(1) + 's' : '',
+          open: m.done ? open : true, openRaw: open, chev: open ? '90deg' : '0deg',
+          lines: m.lines.slice(0, m.done ? m.lines.length : m.shown),
+        },
+      };
+    }
+
+    if (m.kind === 'ask') {
+      const pending = !m.answer && s.awaiting === m.id;
+      return {
+        ...pass,
+        ask: {
+          q: m.q, sub: m.sub, pending, answered: !!m.answer, answer: m.answer || '',
+          askBorder: pending ? 'var(--accent-line)' : 'var(--line)', askHead: pending ? 'var(--accent-soft)' : 'transparent', askGlow: pending ? '0 0 0 4px rgba(255,255,255,0.05)' : 'none',
+          options: m.options.map((o, i) => ({ ...o, n: String(i + 1) })),
+        },
+      };
+    }
+
+    if (m.kind === 'plan') {
+      const ids = Object.keys(m.range).map(Number);
+      let doneN = 0, stoppedAny = false;
+      const tasks: TaskVM[] = ids.map((id, i) => {
+        const c = cardOf(id);
+        const rg = m.range[id];
+        const runningHere = rg.from != null && rg.to == null;
+        let status: CardStatus = c.status;
+        if (rg.from == null && !runningHere) status = c.status === 'stopped' ? 'stopped' : 'todo';
+        if (rg.to != null && (c.status === 'working' || c.status === 'todo')) status = 'review';
+        if (rg.to != null && !rg.stopped) doneN++;
+        if (rg.stopped) stoppedAny = true;
+        const src = rg.from == null ? [] : c.log.slice(rg.from, rg.to == null ? c.log.length : rg.to);
+        const steps: StepVM[] = src.map((l) => ({
+          running: false, type: l.type, text: l.text,
+          color: l.type === 'warn' ? 'var(--warn)' : l.type === 'check' || /\bok\b/.test(l.text) ? 'var(--ok)' : 'var(--muted)',
+        }));
+        if (runningHere && c.status === 'working') {
+          const nextLine = c.queue[src.length];
+          steps.push({ running: true, type: null, text: nextLine ? nextLine.text.replace(/ ·.*$/, '') + '…' : 'Committing to the draft branch…', color: 'var(--text)' });
+        }
+        const st = STATE[status] || STATE.todo;
+        const key = c.id + ':' + m.id;
+        // Steps stay visible after the task finishes (or stops); the row folds them by hand.
+        const open = s.open[key] !== undefined ? s.open[key] : true;
+        const took = rg.t1 && rg.t0 != null ? plural(src.length, 'step') + ' · ' + ((rg.t1 - rg.t0) / 1000).toFixed(1) + 's' : '';
+        const stats = c.diffHunk && (status === 'review' || status === 'live') ? c.diffHunk.stats : '';
+        return {
+          key, title: c.title, agent: c.agent, agentColor: SRC_COLOR[c.agent] || 'var(--muted)', sep: i === 0 ? '0' : '1px solid var(--line-soft)',
+          status,
+          state: status === 'working' ? (c.queue.length ? 'Step ' + Math.min(src.length + 1, c.queue.length) + ' of ' + c.queue.length : 'Working…') : (status === 'review' || status === 'live') && stats ? '' : st[0],
+          stateColor: st[1], titleColor: st[2], bg: status === 'working' ? 'var(--surface-2)' : 'transparent',
+          meta: took || c.file, stats, hasStats: !!stats,
+          open: open && steps.length > 0, openRaw: open, chev: open && steps.length > 0 ? '90deg' : '0deg', steps,
+          hasLog: src.length > 0, logLabel: 'Full log · ' + c.agent,
+        };
+      });
+      const n = ids.length;
+      const pkey = 'plan' + m.id;
+      // The plan keeps its tasks and steps open after the work is done; the header folds it by hand.
+      const planOpen = s.open[pkey] !== undefined ? s.open[pkey] : true;
+      return {
+        ...pass,
+        text: m.text,
+        plan: {
+          key: pkey, tasks,
+          planOpen, planChev: planOpen ? '90deg' : '0deg', planHeadLine: planOpen ? '1px solid var(--line-soft)' : '0',
+          planTitle: m.revision ? 'Revision' : 'Plan', planSub: n > 1 ? plural(n, 'task') + ' · in parallel' : '1 task',
+          planDone: stoppedAny ? 'Stopped · ' + doneN + ' of ' + n + ' done' : doneN === n ? 'All done' : doneN + ' of ' + n + ' done',
+          planDoneColor: stoppedAny ? 'var(--muted)' : doneN === n ? 'var(--ok)' : 'var(--muted)',
+          planPct: Math.round(((doneN + tasks.filter((t) => t.status === 'working').length * 0.4) / n) * 100) + '%',
+          planBar: stoppedAny ? 'var(--line)' : doneN === n ? 'var(--ok)' : 'var(--accent)',
+        },
+      };
+    }
+
+    if (m.kind === 'result') {
+      const plan = planMsg(m.planId);
+      const cs = Object.keys(plan.range).map(cardOf);
+      const active = latestResult[m.reqId] === m.id && !m.shipped && reviewing;
+      const superseded = latestResult[m.reqId] !== m.id && !m.shipped;
+      const stopped = !m.shipped && !superseded && cs.every((c) => c.status === 'stopped');
+      const n = cs.length;
+      return {
+        ...pass,
+        text: m.revision ? 'Done. Your note is in the draft.' : n > 1 ? 'Both changes are in the draft, outlined on the right.' : 'The change is in the draft on the right.',
+        result: {
+          resTitle: (m.revision ? 'Draft updated' : 'Draft ready') + ' · ' + plural(n, 'change'),
+          resDur: 'Worked for ' + m.dur.toFixed(1) + 's',
+          isShipped: !!m.shipped, isActive: active, isSuperseded: superseded || stopped, isIdle: !active && !m.shipped && !superseded && !stopped,
+          shippedText: m.shipped ? 'Shipped as v' + m.shipped + ' · live on ' + s.siteHost : '',
+          supersededText: stopped ? 'Stopped before shipping' : 'Replaced by the updated draft below',
+          resBorder: active ? 'var(--accent-line)' : 'var(--line)', resHead: active ? 'var(--accent-soft)' : 'transparent',
+          changes: cs.map((c, i) => ({ key: c.id, file: c.file, stats: c.diffHunk ? c.diffHunk.stats : '', title: c.title, sep: i === 0 ? '0' : '1px solid var(--line-soft)' })),
+          warns: m.warns || [],
+          showChecks: !!(m.checkLabel || s.checks.some((c) => c.status === 'pass')),
+          checkLabel: m.checkLabel || (s.checks.filter((c) => c.status === 'pass').length ? s.checks.filter((c) => c.status === 'pass').length + ' checks passed' : ''),
+          checkDetail: m.checkDetail || '',
+        },
+        chips: active && m.chips?.length ? { label: 'Try', items: m.chips.map((t) => ({ text: t, send: t })) } : undefined,
+      };
+    }
+
+    // text
+    const live = m.id === lastId && !busy;
+    return {
+      ...pass,
+      text: m.text,
+      chips: live && m.chips ? { label: '', items: m.chips.map((t) => ({ text: t, send: s.request ? s.request.text : null })) } : undefined,
+    };
+  });
+
+  // status chip
+  type Chip = { text: string; color: string; border: string; spin: boolean; dot: boolean };
+  let chip: Chip = { text: 'Ready', color: 'var(--muted)', border: 'var(--line)', spin: false, dot: true };
+  if (d.thinkingNow) chip = { text: 'Thinking…', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: true, dot: false };
+  else if (s.splitting) chip = { text: 'Planning…', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: true, dot: false };
+  else if (s.awaiting) chip = { text: 'Needs your answer', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: false, dot: true };
+  else if (working.length) chip = { text: 'Working · ' + plural(working.length, 'agent'), color: 'var(--accent-text)', border: 'var(--accent-line)', spin: true, dot: false };
+  else if (busy) chip = { text: 'Finishing…', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: true, dot: false };
+  else if (reviewing) chip = { text: 'Waiting for your review', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: false, dot: true };
+  else if (s.stopped) chip = { text: 'Stopped', color: 'var(--muted)', border: 'var(--line)', spin: false, dot: true };
+  else if (s.request && s.version) chip = { text: 'Live · v' + s.version, color: 'var(--ok)', border: 'rgba(62,207,142,0.35)', spin: false, dot: true };
+
+  return {
+    empty: M.length === 0,
+    messages,
+    chip,
+    threadTitle: s.request ? s.request.text : 'New request',
+    siteHost: s.siteHost,
+  };
+}

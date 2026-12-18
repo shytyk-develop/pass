@@ -1,0 +1,337 @@
+import { USER } from '../config';
+import { idleChecks } from './data';
+import type {
+  Card, Deployment, Engine, EngineEvent, LogLevel, LogMeta, Message, MessageBody, MessageOf, Option, Range, Request, WorkspaceState,
+} from './types';
+
+export type StoreApi = {
+  get: () => WorkspaceState;
+  set: (partial: Partial<WorkspaceState> | ((s: WorkspaceState) => Partial<WorkspaceState>)) => void;
+};
+
+export function createLiveEngine({ get, set }: StoreApi): Engine {
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearToastTimer = () => { if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; } };
+
+  const upd = (id: number, fn: (c: Card) => Card) => set((s) => ({ cards: s.cards.map((c) => (c.id === id ? fn({ ...c }) : c)) }));
+  const card = (id: number) => get().cards.find((c) => c.id === id);
+  const mine = () => { const s = get(); const r = s.request; return r ? s.cards.filter((c) => c.reqId === r.id) : []; };
+
+  const say = (body: MessageBody): number => {
+    let id = 0;
+    set((s) => { id = s.mc + 1; return { mc: id, messages: s.messages.concat({ id, t: Date.now(), ...body } as Message) }; });
+    return id;
+  };
+  const patch = <K extends Message['kind']>(id: number, kind: K, fn: (m: MessageOf<K>) => MessageOf<K>) =>
+    set((s) => ({ messages: s.messages.map((m) => (m.id === id && m.kind === kind ? fn({ ...(m as MessageOf<K>) }) : m)) }));
+  const msg = <K extends Message['kind']>(id: number | null, kind: K) =>
+    get().messages.find((m) => m.id === id && m.kind === kind) as MessageOf<K> | undefined;
+  const lastThink = () => {
+    const list = get().messages.filter((m) => m.kind === 'think') as MessageOf<'think'>[];
+    return list[list.length - 1];
+  };
+  const lastPlan = () => {
+    const list = get().messages.filter((m) => m.kind === 'plan') as MessageOf<'plan'>[];
+    return list[list.length - 1];
+  };
+
+  const emit = (src: string, text: string, meta?: LogMeta | null, lvl?: LogLevel) =>
+    set((s) => { const id = s.lid + 1; return { lid: id, logs: s.logs.concat({ id, t: Date.now(), src, text, lvl: lvl || 'info', ...(meta || {}) }) }; });
+  const group = (text: string) =>
+    set((s) => { const id = s.lid + 1; return { lid: id, logs: s.logs.concat({ id, t: Date.now(), group: true, text }) }; });
+  const rmeta = (req?: Request | null): LogMeta => {
+    const r = req || get().request;
+    return r ? { reqLabel: 'Request #' + r.id + ' · “' + r.text + '”', branch: 'draft/req-' + r.id } : {};
+  };
+  const keepLogs = (tab: WorkspaceState['tab']): WorkspaceState['tab'] => (get().tab === 'logs' ? 'logs' : tab);
+
+  const busy = () => {
+    const s = get();
+    return s.shipping || s.splitting || s.cards.some((c) => c.status === 'working' || c.status === 'todo')
+      || (!s.ready && mine().some((c) => c.status === 'review'))
+      || s.messages.some((m) => m.kind === 'think' && !m.done);
+  };
+  const reviewing = () => get().ready && mine().some((c) => c.status === 'review');
+
+  const toast = (text: string) => {
+    const tag = Date.now();
+    set({ toast: { text, tag } });
+    clearToastTimer();
+    toastTimer = setTimeout(() => { const t = get().toast; if (t && t.tag === tag) set({ toast: null }); }, 3200);
+  };
+
+  const closeThink = () => {
+    const th = lastThink();
+    if (th && !th.done) {
+      patch(th.id, 'think', (m) => ({ ...m, done: true, shown: m.lines.length, dur: (Date.now() - m.t) / 1000 }));
+    }
+  };
+
+  function submit(raw: string) {
+    const text = (raw || '').trim();
+    if (!text) return;
+    if (get().awaiting) return answerAsk({ key: 'custom', label: text, sub: '' }, true);
+    if (busy()) return;
+    if (reviewing()) return revise(text);
+    const s = get();
+    const reqId = s.reqId + 1;
+    const req: Request = { id: reqId, text };
+    set({
+      history: [req].concat(s.history), reqId, request: req, splitting: false, shipping: false, ready: false, stopped: false,
+      draft: '', asking: false, mode: 'live', tab: keepLogs('preview'), checks: idleChecks().map((c, i) => ({ ...c, status: i === 0 ? 'run' : 'wait', detail: i === 0 ? 'running…' : 'waiting' })),
+    });
+    say({ kind: 'person', who: USER.who, initials: USER.initials, text });
+    say({ kind: 'think', reqId, done: false, lines: [], shown: 0 });
+    const rm = rmeta(req);
+    group('Request #' + reqId + ' · ' + text);
+    emit('pass', 'New request from ' + USER.short + ' · “' + text + '”', rm);
+    emit('pass', 'Reading ' + s.siteHost, rm);
+  }
+
+  function answerAsk(opt: Option, typed: boolean) {
+    const askId = get().awaiting;
+    const m = msg(askId, 'ask');
+    if (!m || m.answer || get().awaiting !== askId) return;
+    const r = get().request as Request;
+    patch(m.id, 'ask', (x) => ({ ...x, answer: opt.label }));
+    if (typed) say({ kind: 'person', who: USER.who, initials: USER.initials, text: opt.label });
+    set({ awaiting: null, splitting: true, draft: '' });
+    emit('review', USER.short + ' answered · ' + opt.label, rmeta());
+    void r;
+  }
+
+  function revise(text: string) {
+    const r = get().request as Request;
+    set({ draft: '', asking: false, mode: 'live', ready: false, splitting: true, checks: idleChecks().map((c, i) => ({ ...c, status: i === 0 ? 'run' : 'wait', detail: i === 0 ? 'running…' : 'waiting' })) });
+    say({ kind: 'person', who: USER.who, initials: USER.initials, text });
+    group('Revision · ' + text);
+    emit('review', USER.short + ' asked for changes · “' + text + '”', rmeta());
+    void r;
+  }
+
+  function approve() {
+    const ids = mine().filter((c) => c.status === 'review').map((c) => c.id);
+    if (!ids.length || !get().ready) return;
+    const s = get();
+    const v = s.version + 1;
+    const host = s.siteHost;
+    const res = s.messages.filter((m) => m.kind === 'result' && m.reqId === (s.request as Request).id).pop();
+    if (res) patch(res.id, 'result', (m) => ({ ...m, shipped: v }));
+    const tab = keepLogs('preview');
+    const at = Date.now();
+    set((st) => ({
+      cards: st.cards.map((c) => (ids.includes(c.id) ? { ...c, status: 'live' as const, ver: v } : c)),
+      version: v, mode: 'live', tab, asking: false, ready: false, shipping: false, previewUrl: null,
+      deployments: [{ v, title: st.request ? st.request.text : 'Update', who: USER.short, at } satisfies Deployment, ...st.deployments],
+      now: at,
+    }));
+    const rm = rmeta();
+    group('Deploy v' + v);
+    emit('deploy', 'Approved by ' + USER.short + ' · promoting ' + (rm.branch || 'draft') + ' to production', rm);
+    emit('build', 'Production build', rm);
+    emit('deploy', 'Deployed v' + v + ' to ' + host, rm);
+    say({ kind: 'deploy', text: 'Deployed v' + v + ' to ' + host, status: 'Deployed', ver: 'v' + v, detail: host });
+    toast('v' + v + ' is live on ' + host);
+  }
+
+  function stop() {
+    if (!busy()) return;
+    const now = Date.now();
+    set((s) => ({
+      messages: s.messages.map((m) => {
+        if (m.kind === 'think' && !m.done) return { ...m, done: true, shown: m.lines.length, dur: (now - m.t) / 1000 };
+        if (m.kind === 'plan') {
+          const range: Record<number, Range> = {};
+          Object.keys(m.range).map(Number).forEach((id) => {
+            const rg = m.range[id];
+            const c = s.cards.find((x) => x.id === id);
+            range[id] = rg.from != null && rg.to == null ? { ...rg, to: c ? c.log.length : rg.from, t1: now, stopped: true } : rg.to == null ? { ...rg, stopped: true } : rg;
+          });
+          return { ...m, range };
+        }
+        return m;
+      }),
+    }));
+    const ids = mine().filter((c) => c.status === 'todo' || c.status === 'working' || c.status === 'review').map((c) => c.id);
+    set((s) => ({
+      cards: s.cards.map((c) => (ids.includes(c.id) ? { ...c, status: 'stopped' as const } : c)),
+      splitting: false, shipping: false, ready: false, stopped: true, toast: null, mode: 'live', awaiting: null,
+      checks: idleChecks(),
+    }));
+    say({ kind: 'text', text: 'Stopped. Nothing changed on the live site, and the unfinished draft was thrown away.', chips: ['Run again'] });
+    emit('pass', 'Stopped by ' + USER.short + ' · live site unchanged', rmeta(), 'warn');
+  }
+
+  function newSession() {
+    if (busy() || get().awaiting) return;
+    const ids = mine().filter((c) => c.status === 'review').map((c) => c.id);
+    const tab = keepLogs('preview');
+    set((s) => ({
+      messages: [], cards: s.cards.map((c) => (ids.includes(c.id) ? { ...c, status: 'discarded' as const } : c)),
+      request: null, ready: false, stopped: false, shipping: false, splitting: false, draft: '', asking: false, mode: 'live', tab, previewUrl: null,
+      checks: idleChecks(),
+    }));
+  }
+
+  function rollback(target: number) {
+    if (busy() || target >= get().version) return;
+    const v = get().version + 1;
+    const tab = keepLogs('preview');
+    const at = Date.now();
+    const host = get().siteHost;
+    set((s) => ({
+      now: at,
+      cards: s.cards.map((c) => (c.status === 'live' && (c.ver || 0) > target ? { ...c, status: 'reverted' as const } : c.status === 'reverted' && (c.ver || 0) <= target ? { ...c, status: 'live' as const } : c)),
+      deployments: [{ v, title: 'Rollback to v' + target, who: USER.short, at, rollback: true } satisfies Deployment, ...s.deployments],
+      version: v, mode: 'live', tab, previewUrl: null,
+    }));
+    group('Rollback to v' + target);
+    emit('deploy', 'Rollback requested by ' + USER.short + ' · v' + (v - 1) + ' → v' + target);
+    emit('deploy', 'Deployed v' + v + ' (same as v' + target + ') to ' + host);
+    say({ kind: 'deploy', text: 'Rolled back to v' + target + ' · deployed as v' + v, status: 'Deployed', ver: 'v' + v, detail: 'rollback to v' + target + ' · ' + host });
+    toast('Rolled back · v' + v + ' is live');
+  }
+
+  function ingest(event: EngineEvent) {
+    const s = get();
+    const rm = rmeta();
+    switch (event.type) {
+      case 'think.progress': {
+        const th = lastThink();
+        if (!th || th.done) return;
+        patch(th.id, 'think', (m) => ({ ...m, lines: event.lines, shown: event.lines.length }));
+        return;
+      }
+      case 'think.done': {
+        const th = lastThink();
+        if (!th || th.done) return;
+        const lines = event.lines ?? th.lines;
+        patch(th.id, 'think', (m) => ({ ...m, lines, shown: lines.length, done: true, dur: (Date.now() - m.t) / 1000 }));
+        set({ splitting: false });
+        return;
+      }
+      case 'ask': {
+        const th = lastThink();
+        if (th && !th.done) closeThink();
+        const r = s.request;
+        if (!r) return;
+        const askId = say({ kind: 'ask', reqId: r.id, q: event.q, sub: event.sub, options: event.options, answer: null });
+        emit('pass', 'Asked the team · ' + event.q, rm);
+        set({ splitting: false, awaiting: askId, checks: idleChecks() });
+        return;
+      }
+      case 'plan': {
+        closeThink();
+        const r = s.request;
+        if (!r) return;
+        let next = get().next;
+        const made: Card[] = event.tasks.map((p) => ({
+          id: next++, title: p.title, file: p.file, status: 'todo', agent: p.agent,
+          log: [], queue: p.queue || [], reqId: r.id, diffHunk: p.diffHunk ?? null,
+        }));
+        const range: Record<number, Range> = {};
+        made.forEach((c) => { range[c.id] = { from: null, to: null }; });
+        set((st) => ({ cards: st.cards.concat(made), next, splitting: false, awaiting: null }));
+        emit('pass', 'Split into ' + made.length + (made.length > 1 ? ' tasks' : ' task') + ' · branch draft/req-' + r.id + (made.length > 1 ? ' · running in parallel' : ''), rm);
+        made.forEach((c) => emit('pass', c.agent + ' ← ' + c.title, { ...rm, task: c.title, file: c.file }));
+        say({ kind: 'plan', reqId: r.id, range, revision: event.revision, text: event.text });
+        return;
+      }
+      case 'task.start': {
+        const c0 = card(event.cardId);
+        const plan = lastPlan();
+        if (!c0 || !plan) return;
+        const started = Date.now();
+        upd(event.cardId, (c) => ({ ...c, status: 'working' }));
+        patch(plan.id, 'plan', (m) => ({ ...m, range: { ...m.range, [event.cardId]: { from: c0.log.length, to: null, t0: started, t1: null } } }));
+        emit(c0.agent, 'Started · ' + c0.file + ' on ' + (rm.branch || 'draft'), { ...rm, task: c0.title, file: c0.file });
+        return;
+      }
+      case 'task.step': {
+        const c0 = card(event.cardId);
+        if (!c0) return;
+        upd(event.cardId, (c) => ({ ...c, log: c.log.concat(event.step), queue: c.queue.length ? c.queue : c.queue.concat(event.step) }));
+        emit(c0.agent, event.step.text, { ...rm, task: c0.title, file: c0.file }, event.step.type === 'warn' ? 'warn' : 'info');
+        return;
+      }
+      case 'task.done': {
+        const c0 = card(event.cardId);
+        const plan = lastPlan();
+        if (!c0 || !plan) return;
+        const len = c0.log.length;
+        upd(event.cardId, (c) => ({ ...c, status: 'review' }));
+        patch(plan.id, 'plan', (m) => {
+          const rg = m.range[event.cardId] || { from: 0, to: null };
+          return { ...m, range: { ...m.range, [event.cardId]: { ...rg, to: len, t1: Date.now() } } };
+        });
+        emit(c0.agent, 'Done · ' + (rm.branch || 'draft'), { ...rm, task: c0.title, file: c0.file });
+        return;
+      }
+      case 'draft.ready': {
+        const plan = lastPlan();
+        const r = s.request;
+        if (!plan || !r) return;
+        const t0 = Object.values(plan.range).map((rg) => rg.t0).filter((n): n is number => n != null);
+        const start = t0.length ? Math.min(...t0) : plan.t;
+        emit('pass', (plan.revision ? 'Draft updated' : 'Draft ready') + ' waiting for review', rm);
+        say({
+          kind: 'result', reqId: r.id, planId: plan.id, revision: !!plan.revision,
+          dur: (Date.now() - start) / 1000, warns: event.warns || [], shipped: null,
+          chips: event.chips, checkLabel: event.checkLabel, checkDetail: event.checkDetail,
+        });
+        set({
+          mode: 'draft', tab: keepLogs('preview'), ready: true, splitting: false, shipping: false,
+          previewUrl: event.previewUrl === undefined ? s.previewUrl : event.previewUrl,
+          checks: get().checks.map((c) => (
+            c.status === 'run' || c.status === 'wait'
+              ? { ...c, status: 'pass' as const, detail: c.detail === 'running…' || c.detail === 'waiting' || c.detail === '—' ? 'ok' : c.detail }
+              : c
+          )),
+        });
+        return;
+      }
+      case 'log':
+        emit(event.src, event.text, event.meta, event.lvl);
+        return;
+      case 'log.group':
+        group(event.text);
+        return;
+      case 'checks':
+        set({ checks: event.items });
+        return;
+      case 'preview':
+        set({
+          previewUrl: event.previewUrl === undefined ? s.previewUrl : event.previewUrl,
+          prodUrl: event.prodUrl === undefined ? s.prodUrl : event.prodUrl,
+        });
+        return;
+      case 'deployed': {
+        const at = Date.now();
+        set((st) => ({
+          version: event.v,
+          now: at,
+          mode: 'live',
+          ready: false,
+          shipping: false,
+          previewUrl: null,
+          deployments: st.deployments.some((d) => d.v === event.v)
+            ? st.deployments
+            : [{ v: event.v, title: event.title || (st.request ? st.request.text : 'Update'), who: event.who || USER.short, at, rollback: event.rollback } satisfies Deployment, ...st.deployments],
+        }));
+        return;
+      }
+    }
+  }
+
+  return {
+    submit,
+    answer: (opt) => (typeof opt === 'string' ? submit(opt) : answerAsk(opt, false)),
+    revise,
+    approve,
+    stop,
+    newSession,
+    rollback,
+    ingest,
+    dispose: clearToastTimer,
+  };
+}
