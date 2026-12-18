@@ -39,6 +39,8 @@ def async_database_url(url: str) -> tuple[str, dict]:
 
     ssl_val = query.pop("ssl", None)
     sslmode = query.pop("sslmode", None)
+    # Neon's default connection string has this libpq-only option; asyncpg rejects it.
+    query.pop("channel_binding", None)
     wants_ssl = False
     if ssl_val is not None and str(ssl_val).lower() not in {"0", "false", "disable", "off"}:
         wants_ssl = True
