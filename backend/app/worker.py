@@ -1,9 +1,11 @@
-"""Background job: branch → Grok agent → commit → status updates."""
+"""Background job: branch → Grok agent → commit → preview → status updates."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 
+import httpx
 from sqlalchemy import select
 
 from app.agent import run_grok_agent
@@ -14,6 +16,9 @@ from app.models import Event, Request, RequestStatus
 logger = logging.getLogger("pass.worker")
 
 PAGE_CANDIDATES = ("app/page.tsx", "src/app/page.tsx", "pages/index.tsx")
+
+PREVIEW_POLL_INTERVAL = 3.0  # seconds
+PREVIEW_TIMEOUT = 180.0  # seconds
 
 
 async def _add_event(
@@ -30,6 +35,54 @@ async def _add_event(
 async def _set_status(session, req: Request, status: RequestStatus) -> None:
     req.status = status
     await session.commit()
+
+
+async def _find_deployment(gh: GitHubClient, branch: str, commit_sha: str) -> dict | None:
+    """Newest deployment of commit_sha.
+
+    Every committed file triggers its own deployment, so one for an earlier commit must not
+    count. Some integrations set the deployment's ref to the commit instead of the branch,
+    hence the lookup by sha when the branch has none.
+    """
+    deployments = await gh.list_deployments(ref=branch)
+    if not deployments:
+        deployments = await gh.list_deployments(sha=commit_sha)
+    return next((d for d in deployments if d["sha"] == commit_sha), None)
+
+
+async def wait_for_preview(gh: GitHubClient, branch: str, commit_sha: str) -> str:
+    """Poll GitHub until the commit's deployment succeeds. Returns the preview URL."""
+    last_error: Exception | None = None
+    try:
+        async with asyncio.timeout(PREVIEW_TIMEOUT):
+            while True:
+                try:
+                    deployment = await _find_deployment(gh, branch, commit_sha)
+                    statuses = (
+                        await gh.list_deployment_statuses(deployment["id"]) if deployment else []
+                    )
+                    last_error = None
+                except (GitHubError, httpx.HTTPError) as exc:
+                    # One failed poll should not fail the request; report it if it persists.
+                    logger.warning("Preview poll for %s failed: %r", branch, exc)
+                    last_error = exc
+                    statuses = []
+
+                if statuses:
+                    latest = statuses[0]
+                    url = latest.get("environment_url") or latest.get("target_url")
+                    if latest["state"] == "success" and url:
+                        return url
+                    if latest["state"] in ("failure", "error"):
+                        reason = latest.get("description") or latest["state"]
+                        raise RuntimeError(f"Preview deployment failed: {reason}")
+
+                await asyncio.sleep(PREVIEW_POLL_INTERVAL)
+    except TimeoutError:
+        detail = f" · last error: {last_error!r}" if last_error else ""
+        raise RuntimeError(
+            f"Preview was not ready after {PREVIEW_TIMEOUT:.0f}s{detail}"
+        ) from last_error
 
 
 async def run_request_job(request_id: uuid.UUID) -> None:
@@ -81,20 +134,32 @@ async def run_request_job(request_id: uuid.UUID) -> None:
             await _set_status(session, req, RequestStatus.building)
             await on_event("pass", f"Committing {len(pending)} file(s) to {branch}")
 
+            commit_sha: str | None = None
             for path, content in pending.items():
                 _, sha = await gh.read_file(path, ref=branch)
-                await gh.write_file(
+                written = await gh.write_file(
                     path=path,
                     content=content,
                     branch=branch,
                     message=f"pass: {summary[:72]}",
                     sha=sha,
                 )
+                commit_sha = written["commit"]["sha"]
                 await on_event("pass", f"Committed {path}")
 
             await on_event("pass", f"Draft ready on {branch} · {summary}")
-            # Stay on building until preview/deploy exists in a later step
-            await session.commit()
+
+            if commit_sha is None:
+                # Nothing was committed, so there is no deployment to wait for.
+                req.status = RequestStatus.review
+                await on_event("pass", "No changes to preview")
+                return
+
+            url = await wait_for_preview(gh, branch, commit_sha)
+            # on_event commits, so the URL, status and event become visible together.
+            req.preview_url = url
+            req.status = RequestStatus.review
+            await on_event("pass", "Preview ready")
 
         except Exception as exc:
             logger.exception("Request %s failed", request_id)

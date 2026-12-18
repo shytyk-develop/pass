@@ -101,3 +101,14 @@ class GitHubClient:
         if sha:
             body["sha"] = sha
         return await self._request("PUT", f"/contents/{path}", json=body)
+
+    async def list_deployments(self, **filters: str) -> list[dict[str, Any]]:
+        """Deployments matching the filters (ref, sha, …), newest first."""
+        return await self._request("GET", "/deployments", params=filters) or []
+
+    async def list_deployment_statuses(self, deployment_id: int) -> list[dict[str, Any]]:
+        """Statuses of one deployment, newest first."""
+        return await self._request("GET", f"/deployments/{deployment_id}/statuses") or []
+
+    async def compare(self, base: str, head: str) -> dict[str, Any]:
+        return await self._request("GET", f"/compare/{base}...{head}")
