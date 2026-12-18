@@ -1,12 +1,11 @@
-import { AGENTS, SITES, SRC_COLOR } from '../engine/data';
-import type { StepType, WorkspaceState } from '../engine/types';
+import { SITES } from '../engine/data';
+import type { WorkspaceState } from '../engine/types';
 import type { Derived } from './derive';
 
 type K = 'grey' | 'blue' | 'working' | 'live';
-const DOING: Partial<Record<StepType, string>> = { read: 'Reading ', search: 'Searching ', edit: 'Editing ' };
 
 export function sidebarView(s: WorkspaceState, d: Derived) {
-  const { busy, reviewing, mine } = d;
+  const { busy, reviewing } = d;
   const siteState = busy ? 'working' : s.awaiting || reviewing ? 'review' : 'live';
   const sites = SITES.map((x) => {
     const state = x.active ? siteState : 'live';
@@ -36,22 +35,8 @@ export function sidebarView(s: WorkspaceState, d: Derived) {
     metaColor: h.k === 'working' || h.k === 'blue' ? 'var(--accent-text)' : liveTag && h.meta === liveTag ? 'var(--ok)' : 'var(--subtle)',
   }));
 
-  const agentRows = AGENTS.map((name) => {
-    const c = mine.find((x) => x.agent === name && (x.status === 'working' || x.status === 'todo'));
-    const w = !!c && c.status === 'working';
-    const line = w && c ? c.queue[Math.min(c.log.length, Math.max(0, c.queue.length - 1))] : null;
-    const doing = line ? DOING[line.type] : undefined;
-    return {
-      name, color: SRC_COLOR[name], busy: w,
-      state: w && c ? (doing ? doing + c.file : line && line.type === 'check' ? 'Running checks' : line && line.type === 'warn' ? 'Fixing the layout' : 'Building the draft') : c ? 'Queued' : 'Idle',
-      stateColor: w ? 'var(--accent-text)' : 'var(--subtle)',
-    };
-  });
-  const nBusyAgents = agentRows.filter((a) => a.busy).length;
-
   return {
     sites, history, noHistory: history.length === 0, navQ: s.navQ,
-    agentRows, agentsFree: nBusyAgents ? nBusyAgents + ' of ' + AGENTS.length + ' busy' : AGENTS.length + ' idle', agentsColor: nBusyAgents ? 'var(--accent-text)' : 'var(--subtle)',
     cantStart: busy || !!s.awaiting, newFg: busy || s.awaiting ? 'var(--subtle)' : 'var(--text)',
   };
 }

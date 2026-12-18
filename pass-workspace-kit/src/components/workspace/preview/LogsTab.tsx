@@ -23,6 +23,7 @@ function Toolbar({ v }: { v: LogsVM }) {
             className="ease h-[26px] px-[9px] rounded-[6px] border-0 text-[12px] flex items-center gap-[6px] whitespace-nowrap"
             style={{ background: lt.bg, color: lt.fg }}
           >
+            {lt.dot && <span className="w-[6px] h-[6px] flex-none rounded-[2px]" style={{ background: lt.dot }} />}
             {lt.label}<span className="mono text-[11px]" style={{ color: lt.countFg }}>{lt.count}</span>
           </button>
         ))}
@@ -63,8 +64,8 @@ function LogRow({ r }: { r: LogRowVM }) {
         style={{ borderLeftColor: r.edge, background: r.bg }}
       >
         <span className="text-muted whitespace-nowrap">{r.tm}<span className="text-subtle">{r.ms}</span></span>
-        <span style={{ color: r.lvlColor }}>{r.lvl}</span>
-        <span className="flex items-center gap-[6px] text-muted whitespace-nowrap"><span className="w-[6px] h-[6px] flex-none rounded-[2px]" style={{ background: r.srcColor }} />{r.src}</span>
+        <span className="justify-self-start px-[5px] rounded-[4px] text-[11px] leading-[18px]" style={{ color: r.lvlColor, background: r.lvlBg }}>{r.lvl}</span>
+        <span className="flex items-center gap-[6px] whitespace-nowrap" style={{ color: r.srcColor }}><span className="w-[6px] h-[6px] flex-none rounded-[2px]" style={{ background: r.srcColor }} />{r.src}</span>
         <span className="whitespace-nowrap overflow-hidden text-ellipsis" style={{ color: r.textColor }}>{r.text}</span>
       </button>
       {r.open && <LogDetails details={r.details} />}

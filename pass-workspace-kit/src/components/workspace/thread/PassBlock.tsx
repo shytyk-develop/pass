@@ -10,7 +10,7 @@ export function PassBlock({ m }: { m: Extract<MessageVM, { type: 'pass' }> }) {
   return (
     <div className="flex gap-[12px]">
       <span className="w-[28px] flex-none">
-        {m.showHead && <span className="w-[28px] h-[28px] rounded-full bg-accent grid place-items-center"><Logo /></span>}
+        {m.showHead && <span className="w-[28px] h-[28px] grid place-items-center"><Logo size={26} /></span>}
       </span>
       <div className="flex-1 min-w-0 flex flex-col gap-[10px]">
         {m.showHead && <p className="text-[12px] text-muted">Pass<span className="mono ml-[8px] text-[11px] text-subtle">{m.time}</span></p>}

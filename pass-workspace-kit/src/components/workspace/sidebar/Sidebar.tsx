@@ -1,13 +1,11 @@
 'use client';
 import { useView } from '@/lib/view';
 import { sidebarView } from '@/lib/view/sidebar';
-import { AgentsPanel } from './AgentsPanel';
 import { NewRequestButton } from './NewRequestButton';
 import { RequestHistory } from './RequestHistory';
 import { RequestSearch } from './RequestSearch';
 import { SiteList } from './SiteList';
 import { TeamHeader } from './TeamHeader';
-import { UserRow } from './UserRow';
 
 export function Sidebar() {
   const v = useView(sidebarView);
@@ -22,8 +20,6 @@ export function Sidebar() {
         <SiteList sites={v.sites} />
         <RequestHistory history={v.history} empty={v.noHistory} navQ={v.navQ} />
       </div>
-      <AgentsPanel agents={v.agentRows} free={v.agentsFree} freeColor={v.agentsColor} />
-      <UserRow />
     </nav>
   );
 }

@@ -19,8 +19,8 @@
   --color-ok: var(--ok);
   --color-warn: var(--warn);
   --color-danger: var(--danger);
-  --font-sans: var(--font-geist-sans), "Helvetica Neue", Arial, sans-serif;
-  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+  --font-sans: var(--font-golos), "Helvetica Neue", Arial, sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, monospace;
 }
 
 /* Motion and color tokens used by the workspace UI. */
@@ -41,7 +41,7 @@ a{color:inherit;text-decoration:none}
 button{font:inherit;cursor:pointer;color:inherit}
 button:disabled{cursor:default}
 }
-.mono{font-family:var(--font-geist-mono),ui-monospace,monospace}
+.mono{font-family:var(--font-jetbrains),ui-monospace,monospace}
 .rise{animation:rise .45s cubic-bezier(.22,1,.36,1) both}
 .spin{animation:spin .9s linear infinite}
 .shimmer{background:linear-gradient(90deg,#6b6b6b 0%,#ededed 45%,#6b6b6b 90%);background-size:220% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shimmer 1.8s linear infinite}

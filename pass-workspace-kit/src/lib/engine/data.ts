@@ -26,3 +26,15 @@ export const SRC_COLOR: Record<string, string> = {
   'agent-2': '#8a8a8a',
   'agent-3': '#5e5e5e',
 };
+
+/** Logs tab: one hue per source. Red and amber are left to errors and warnings. */
+export const LOG_COLOR: Record<string, string> = {
+  pass: '#ededed',
+  review: '#8b93ff',
+  build: '#4cc9e0',
+  checks: '#5eead4',
+  deploy: 'var(--ok)',
+  'agent-1': '#c58af9',
+  'agent-2': '#ff7eb6',
+  'agent-3': '#f0a6ff',
+};

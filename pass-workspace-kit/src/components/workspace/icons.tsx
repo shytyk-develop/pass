@@ -1,15 +1,23 @@
 // Workspace SVG icons.
-import type { CSSProperties } from 'react';
+import { useId, type CSSProperties } from 'react';
 
 type P = { size?: number; className?: string; style?: CSSProperties; stroke?: string; sw?: number };
 
-const TICKET = 'M20 0H280A20 20 0 0 1 300 20V80A20 20 0 0 0 300 120V180A20 20 0 0 1 280 200H20A20 20 0 0 1 0 180V120A20 20 0 0 0 0 80V20A20 20 0 0 1 20 0Z';
-
-/** Pass logo: a ticket. */
-export function Logo({ w = 14, h = 10 }: { w?: number; h?: number }) {
+/** Pass logo, traced from pass-logo.png. The same shape is in src/app/icon.svg. Made for dark backgrounds. */
+export function Logo({ size = 24 }: { size?: number }) {
+  const id = useId();
   return (
-    <svg width={w} height={h} viewBox="0 0 300 200" aria-hidden="true">
-      <path d={TICKET} fill="#0a0a0a" />
+    <svg width={size} height={size} viewBox="355 332 542 542" aria-hidden="true">
+      <defs>
+        <linearGradient id={id + 'a'} gradientUnits="userSpaceOnUse" x1="440" y1="430" x2="690" y2="680">
+          <stop offset="0.45" stopColor="#f8f8f8" /><stop offset="1" stopColor="#b4b4b4" />
+        </linearGradient>
+        <linearGradient id={id + 'b'} gradientUnits="userSpaceOnUse" x1="620" y1="620" x2="800" y2="800">
+          <stop offset="0.3" stopColor="#f6f6f6" /><stop offset="1" stopColor="#b8b8b8" />
+        </linearGradient>
+      </defs>
+      <path d="M613 337Q628 328 643 336L875 464Q882 468 885 473L781 525Q768 532 755 525L643 463Q628 455 613 463L514 517Q498 526 498 545L498 660Q498 677 512 684L524 690L524 819L386 743Q367 732 367 711L367 491Q367 470 386 460Z" fill={`url(#${id}a)`} />
+      <path d="M885 498L885 713Q885 735 867 745L650 868Q632 878 614 868L550 834L550 707L617 745Q636 753 636 735L636 640Q636 622 652 614Z" fill={`url(#${id}b)`} />
     </svg>
   );
 }
