@@ -105,4 +105,4 @@ and only the build check runs.
 
 ## Made at
 
-Grok Build Hackathon Vienna, December 2026, by Yan Shytyk.
+Grok Build Hackathon Vienna, December 2026, by Jan Shytyk.
