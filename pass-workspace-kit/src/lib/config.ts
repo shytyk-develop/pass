@@ -18,3 +18,6 @@ export const TEAM = {
   name: 'Yan’s studio',
   plan: 'Hobby',
 };
+
+/** Pass API (backend/). Set NEXT_PUBLIC_API_URL on Vercel to the deployed API, e.g. https://pass-api.onrender.com. */
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000').replace(/\/+$/, '');
