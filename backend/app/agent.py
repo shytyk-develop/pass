@@ -12,6 +12,33 @@ from app.github import GitHubClient
 
 MAX_STEPS = 12
 
+
+def _xai_error(exc: Exception) -> str:
+    """xAI's own reason, e.g. `402 personal-team-blocked:spending-limit: You have run out of credits…`.
+
+    The OpenAI SDK keeps only `error` from xAI's body and drops `code`, and its message is
+    often just "Error code: 402", so read the raw response when there is one.
+    """
+    response = getattr(exc, "response", None)
+    if response is not None:
+        try:
+            data = response.json()
+        except Exception:
+            data = None
+        if isinstance(data, dict):
+            text = data.get("error") or data.get("message")
+            if isinstance(text, dict):
+                text = text.get("message")
+            code = data.get("code")
+            if text:
+                return f"{response.status_code} {code}: {text}" if code else f"{response.status_code}: {text}"
+    body = getattr(exc, "body", None)
+    if isinstance(body, str) and body:
+        return body
+    if isinstance(body, dict) and (body.get("error") or body.get("message")):
+        return str(body.get("error") or body.get("message"))
+    return getattr(exc, "message", None) or str(exc)
+
 TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
@@ -147,11 +174,7 @@ async def run_grok_agent(
             )
         except Exception as exc:
             # Surface xAI billing / model errors clearly in request events.
-            detail = getattr(exc, "message", None) or str(exc)
-            body = getattr(exc, "body", None)
-            if isinstance(body, dict):
-                detail = body.get("error") or body.get("message") or detail
-            raise RuntimeError(f"Grok API error ({settings.grok_model}): {detail}") from exc
+            raise RuntimeError(f"Grok API error ({settings.grok_model}): {_xai_error(exc)}") from exc
         choice = response.choices[0].message
         tool_calls = list(choice.tool_calls or [])
 
