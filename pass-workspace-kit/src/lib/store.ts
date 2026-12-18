@@ -1,6 +1,8 @@
 import { create } from 'zustand';
-import { SITE } from './config';
+import { ENGINE, SITE } from './config';
 import { idleChecks } from './engine/data';
+import { mockSeed } from './engine/mock-data';
+import { useMockSite } from './engine/mock-site';
 import { createEngine } from './engine';
 import type { LogSrc, Mode, Tab, WorkspaceState } from './engine/types';
 import { focus, scrollPreviewTop } from './focus';
@@ -21,6 +23,7 @@ export function fresh(now = Date.now()): WorkspaceState {
     now,
     mc: 0,
     lid: 0,
+    ...(ENGINE === 'mock' ? mockSeed(now) : {}),
   };
 }
 
@@ -62,5 +65,5 @@ export const ui = {
   focusSearch: () => focus('search'),
   tick: () => set({ now: Date.now() }),
   rollbackPrev: () => { const p = get().deployments[1]; if (p) engine.rollback(p.v); },
-  reset: () => { engine.dispose(); set(fresh()); },
+  reset: () => { engine.dispose(); useMockSite.setState({ href: '#book', cards: {} }); set(fresh()); },
 };

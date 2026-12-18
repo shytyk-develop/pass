@@ -53,10 +53,9 @@ export function previewView(s: WorkspaceState, d: Derived) {
 }
 
 export function diffsView(d: Derived) {
-  return d.mine.filter((c) => c.diffHunk && (c.status === 'review' || c.status === 'live')).map((c) => {
-    const hunk = c.diffHunk!;
+  return d.mine.filter((c) => c.status === 'review' || c.status === 'live').flatMap((c) => (c.diffHunks ?? (c.diffHunk ? [c.diffHunk] : [])).map((hunk, i) => {
     return {
-      key: c.id, file: hunk.file, stats: hunk.stats, title: c.title + (c.status === 'live' ? ' · live' : ' · draft'),
+      key: c.id + ':' + i, file: hunk.file, stats: hunk.stats, title: c.title + (c.status === 'live' ? ' · live' : ' · draft'),
       lines: hunk.lines.map(([sign, text]) => ({
         sign: sign === ' ' ? '' : sign, text,
         bg: sign === '+' ? 'rgba(62,207,142,0.09)' : sign === '-' ? 'rgba(229,72,77,0.09)' : 'transparent',
@@ -64,7 +63,7 @@ export function diffsView(d: Derived) {
         signColor: sign === '+' ? 'var(--ok)' : 'var(--danger)',
       })),
     };
-  });
+  }));
 }
 
 export function topBarView(s: WorkspaceState, d: Derived, changesCount: number, logTotal: number) {

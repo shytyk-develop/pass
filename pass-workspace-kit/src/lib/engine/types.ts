@@ -17,6 +17,8 @@ export type Card = {
   reqId: number;
   ver?: number;
   diffHunk?: DiffHunk | null;
+  /** Every changed file (api engine); diffHunk then sums them up for the draft card. */
+  diffHunks?: DiffHunk[];
 };
 
 export type Range = { from: number | null; to: number | null; t0?: number; t1?: number | null; stopped?: true };
