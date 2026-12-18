@@ -87,7 +87,11 @@ export type EngineEvent =
   | { type: 'log.group'; text: string }
   | { type: 'checks'; items: CheckItem[] }
   | { type: 'preview'; previewUrl?: string | null; prodUrl?: string | null }
-  | { type: 'deployed'; v: number; title?: string; who?: string; rollback?: boolean }
+  /** An approved draft is on its way to production. */
+  | { type: 'ship.start' }
+  /** It did not get there; the draft stays up for another approval. `text` is shown in the chat. */
+  | { type: 'ship.failed'; text: string }
+  | { type: 'deployed'; v: number; title?: string; who?: string }
   /** The agents could not finish; `text` is the reason shown in the chat. */
   | { type: 'failed'; text: string };
 

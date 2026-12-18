@@ -43,5 +43,6 @@ export type ApiFileChange = { filename: string; additions: number; deletions: nu
 export const client = {
   createRequest: (text: string) => call<ApiRequest>('/requests', { method: 'POST', body: JSON.stringify({ text }) }),
   getRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id)),
+  approveRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/approve', { method: 'POST' }),
   getChanges: (id: string) => call<ApiFileChange[]>('/requests/' + encodeURIComponent(id) + '/changes'),
 };

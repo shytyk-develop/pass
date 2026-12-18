@@ -180,7 +180,7 @@ export function threadView(s: WorkspaceState, d: Derived) {
   else if (s.splitting) chip = { text: 'Planning…', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: true, dot: false };
   else if (s.awaiting) chip = { text: 'Needs your answer', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: false, dot: true };
   else if (working.length) chip = { text: 'Working · ' + plural(working.length, 'agent'), color: 'var(--accent-text)', border: 'var(--accent-line)', spin: true, dot: false };
-  else if (busy) chip = { text: 'Finishing…', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: true, dot: false };
+  else if (busy) chip = { text: s.shipping ? 'Shipping…' : 'Finishing…', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: true, dot: false };
   else if (reviewing) chip = { text: 'Waiting for your review', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: false, dot: true };
   else if (s.stopped) chip = { text: 'Stopped', color: 'var(--muted)', border: 'var(--line)', spin: false, dot: true };
   else if (s.request && s.version) chip = { text: 'Live · v' + s.version, color: 'var(--ok)', border: 'rgba(62,207,142,0.35)', spin: false, dot: true };

@@ -2,7 +2,8 @@
 // A request is sent with POST /requests; GET /requests/{id} is then polled every second and every
 // new backend event becomes what the screen shows: thinking lines, the plan, agent steps, Logs.
 // Statuses drive the states: working → a plan with agent-1, review → Draft ready with the preview
-// and the files from GET /requests/{id}/changes.
+// and the files from GET /requests/{id}/changes. Approving sends POST /requests/{id}/approve and
+// polls on until the merge is live in production.
 // Static for now in this mode: questions from Pass, a second agent, the checks, rollback.
 import { client, ApiError, type ApiEvent, type ApiFileChange, type ApiRequest } from './client';
 import { createLiveEngine, type StoreApi } from './live';
@@ -33,6 +34,8 @@ type Job = {
   edited: boolean;
   noChanges: boolean;
   errors: number;
+  /** Approved: the poll now follows the merge and the production deployment. */
+  shipping: boolean;
 };
 
 const level = (l: string): LogLevel => (l === 'error' || l === 'warn' ? l : 'info');
@@ -41,7 +44,7 @@ const level = (l: string): LogLevel => (l === 'error' || l === 'warn' ? l : 'inf
 function source(e: ApiEvent): string {
   if (e.source !== 'pass') return e.source;
   if (/^(Committing|Committed) /.test(e.text)) return 'build';
-  if (/^Preview /.test(e.text)) return 'deploy';
+  if (/^(Preview|Production|Opened PR|Merged PR|Waiting for the production) ?/.test(e.text)) return 'deploy';
   return 'pass';
 }
 
@@ -84,6 +87,8 @@ export function createApiEngine(store: StoreApi): Engine {
   const { get, set } = store;
   const live = createLiveEngine(store);
   let job: Job | null = null;
+  /** The finished job whose draft is under review: what Approve ships. */
+  let draft: Job | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   /** Forget the running job. Polls still in flight see a different job and drop their result. */
@@ -95,6 +100,11 @@ export function createApiEngine(store: StoreApi): Engine {
   const fail = (j: Job, text: string) => {
     if (job !== j) return;
     drop();
+    if (j.shipping) {
+      // The backend carries on without us, and approving twice is safe.
+      live.ingest({ type: 'ship.failed', text: text.replace(/\.?$/, '.') + ' The deploy may still be running. Approve again to check on it.' });
+      return;
+    }
     live.ingest({ type: 'failed', text });
   };
 
@@ -146,14 +156,32 @@ export function createApiEngine(store: StoreApi): Engine {
     }
   }
 
+  function shipped(r: ApiRequest) {
+    if (r.status === 'live') {
+      draft = null;
+      live.ingest({ type: 'deployed', v: get().version + 1 });
+      return;
+    }
+    const err = [...r.events].sort((a, b) => a.ts.localeCompare(b.ts)).reverse().find((e) => e.level === 'error');
+    const why = (err ? err.text : 'the request is ' + r.status).replace(/\.?$/, '.');
+    live.ingest({
+      type: 'ship.failed',
+      text: r.status === 'failed'
+        ? 'The draft is merged, but the live site is not updated yet: ' + why + ' Approve again to re-check the deploy.'
+        : 'Couldn’t ship the draft: ' + why + ' Nothing changed on the live site.',
+    });
+  }
+
   function finish(j: Job, r: ApiRequest) {
     drop();
+    if (j.shipping) { shipped(r); return; }
     if (r.status === 'failed' || r.status === 'stopped') {
       const err = [...r.events].reverse().find((e) => e.level === 'error');
       live.ingest({ type: 'failed', text: err ? err.text : 'The request was ' + r.status });
       return;
     }
     plan(j, r);
+    draft = j;
     const cardId = j.cardId as number;
     live.ingest({ type: 'task.done', cardId });
     void changes(r.id, cardId);
@@ -224,9 +252,27 @@ export function createApiEngine(store: StoreApi): Engine {
     }, POLL_MS);
   }
 
+  async function approve() {
+    const s = get();
+    if (!draft || !s.ready || s.shipping) return;
+    const j: Job = { ...draft, errors: 0, shipping: true };
+    drop();
+    job = j;
+    live.ingest({ type: 'ship.start' });
+    try {
+      await client.approveRequest(j.id as string);
+      if (job === j) poll(j);
+    } catch (err) {
+      if (job !== j) return;
+      drop();
+      live.ingest({ type: 'ship.failed', text: 'Couldn’t approve the draft: ' + (err instanceof Error ? err.message : String(err)).replace(/\.?$/, '.') });
+    }
+  }
+
   async function start(text: string, revision: boolean) {
     drop();
-    const j: Job = { text, revision, id: null, seen: new Set(), thoughts: [], cardId: null, file: 'app/page.tsx', edited: false, noChanges: false, errors: 0 };
+    draft = null;
+    const j: Job = { text, revision, id: null, seen: new Set(), thoughts: [], cardId: null, file: 'app/page.tsx', edited: false, noChanges: false, errors: 0, shipping: false };
     job = j;
     try {
       const r = await client.createRequest(text);
@@ -259,11 +305,17 @@ export function createApiEngine(store: StoreApi): Engine {
     revise: (text) => submit(text),
     answer: (opt) => (typeof opt === 'string' ? submit(opt) : live.answer(opt)),
     // The API has no cancel yet: the screen stops following the request; the backend job runs out on its own.
-    stop: () => { drop(); live.stop(); },
+    // Once approved there is nothing to stop: the draft may already be merged.
+    stop: () => {
+      if (get().shipping) return;
+      drop();
+      live.stop();
+    },
+    approve: () => { void approve(); },
     newSession: () => {
       live.newSession();
-      if (!get().request) drop();
+      if (!get().request) { drop(); draft = null; }
     },
-    dispose: () => { drop(); live.dispose(); },
+    dispose: () => { drop(); draft = null; live.dispose(); },
   };
 }

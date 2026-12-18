@@ -110,26 +110,29 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
   }
 
   function approve() {
+    if (!reviewing()) return;
+    const v = get().version + 1;
+    ingest({ type: 'ship.start' });
+    emit('build', 'Production build', rmeta());
+    ingest({ type: 'deployed', v });
+  }
+
+  /** The draft under review is in production as version v. */
+  function shipped(v: number, title?: string, who?: string) {
     const ids = mine().filter((c) => c.status === 'review').map((c) => c.id);
-    if (!ids.length || !get().ready) return;
     const s = get();
-    const v = s.version + 1;
     const host = s.siteHost;
-    const res = s.messages.filter((m) => m.kind === 'result' && m.reqId === (s.request as Request).id).pop();
+    const res = s.messages.filter((m) => m.kind === 'result' && m.reqId === s.request?.id).pop();
     if (res) patch(res.id, 'result', (m) => ({ ...m, shipped: v }));
     const tab = keepLogs('preview');
     const at = Date.now();
     set((st) => ({
       cards: st.cards.map((c) => (ids.includes(c.id) ? { ...c, status: 'live' as const, ver: v } : c)),
       version: v, mode: 'live', tab, asking: false, ready: false, shipping: false, previewUrl: null,
-      deployments: [{ v, title: st.request ? st.request.text : 'Update', who: USER.short, at } satisfies Deployment, ...st.deployments],
+      deployments: [{ v, title: title || (st.request ? st.request.text : 'Update'), who: who || USER.short, at } satisfies Deployment, ...st.deployments],
       now: at,
     }));
-    const rm = rmeta();
-    group('Deploy v' + v);
-    emit('deploy', 'Approved by ' + USER.short + ' · promoting ' + (rm.branch || 'draft') + ' to production', rm);
-    emit('build', 'Production build', rm);
-    emit('deploy', 'Deployed v' + v + ' to ' + host, rm);
+    emit('deploy', 'Deployed v' + v + ' to ' + host, rmeta());
     say({ kind: 'deploy', text: 'Deployed v' + v + ' to ' + host, status: 'Deployed', ver: 'v' + v, detail: host });
     toast('v' + v + ' is live on ' + host);
   }
@@ -162,7 +165,7 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
   }
 
   function stop() {
-    if (!busy()) return;
+    if (!busy() || get().shipping) return; // an approved draft may already be merged
     halt('Stopped. Nothing changed on the live site, and the unfinished draft was thrown away.');
     emit('pass', 'Stopped by ' + USER.short + ' · live site unchanged', rmeta(), 'warn');
   }
@@ -314,21 +317,18 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
         if (!s.request) return;
         halt('Couldn’t finish: ' + event.text.replace(/\.?$/, '.') + ' Nothing changed on the live site.');
         return;
-      case 'deployed': {
-        const at = Date.now();
-        set((st) => ({
-          version: event.v,
-          now: at,
-          mode: 'live',
-          ready: false,
-          shipping: false,
-          previewUrl: null,
-          deployments: st.deployments.some((d) => d.v === event.v)
-            ? st.deployments
-            : [{ v: event.v, title: event.title || (st.request ? st.request.text : 'Update'), who: event.who || USER.short, at, rollback: event.rollback } satisfies Deployment, ...st.deployments],
-        }));
+      case 'ship.start':
+        set({ shipping: true, asking: false });
+        group('Deploy v' + (s.version + 1));
+        emit('deploy', 'Approved by ' + USER.short + ' · promoting ' + (rm.branch || 'draft') + ' to production', rm);
         return;
-      }
+      case 'ship.failed':
+        set({ shipping: false });
+        say({ kind: 'text', text: event.text });
+        return;
+      case 'deployed':
+        shipped(event.v, event.title, event.who);
+        return;
     }
   }
 

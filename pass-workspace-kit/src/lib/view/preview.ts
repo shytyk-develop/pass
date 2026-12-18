@@ -4,7 +4,8 @@ import { ago } from '../format';
 import type { Derived } from './derive';
 
 export function previewView(s: WorkspaceState, d: Derived) {
-  const { draftOn, busy, reviewing, hasDraftChanges } = d;
+  const { draftOn, busy: working, reviewing, hasDraftChanges } = d;
+  const busy = working && !s.shipping; // the checks ran on the draft before it was approved
   const liveUrl = s.prodUrl;
   const draftUrl = s.previewUrl;
   const url = draftOn ? (draftUrl || liveUrl) : liveUrl;
@@ -29,12 +30,12 @@ export function previewView(s: WorkspaceState, d: Derived) {
       color: run ? 'var(--accent-text)' : wait ? 'var(--subtle)' : fail ? 'var(--danger)' : 'var(--muted)',
     };
   });
-  const checksFor = busy ? 'running on draft' : reviewing ? 'passed on draft' : s.version ? 'passed on v' + s.version : 'idle';
-  const checksColor = busy ? 'var(--accent-text)' : reviewing ? 'var(--accent-text)' : s.version ? 'var(--ok)' : 'var(--muted)';
+  const checksFor = busy ? 'running on draft' : reviewing || s.shipping ? 'passed on draft' : s.version ? 'passed on v' + s.version : 'idle';
+  const checksColor = busy ? 'var(--accent-text)' : reviewing || s.shipping ? 'var(--accent-text)' : s.version ? 'var(--ok)' : 'var(--muted)';
 
   const deploys = s.deployments.slice(0, 4).map((dp, i) => ({
     v: dp.v, label: 'v' + dp.v, title: dp.title, who: dp.who, when: ago(dp.at, s.now), sep: i === 0 ? '0' : '1px solid var(--line-soft)',
-    current: i === 0, canRollback: i > 0 && !busy && !s.awaiting,
+    current: i === 0, canRollback: i > 0 && !working && !s.awaiting,
     badgeBg: i === 0 ? 'var(--accent)' : 'var(--surface-2)', badgeFg: i === 0 ? 'var(--on-accent)' : 'var(--muted)',
   }));
 
