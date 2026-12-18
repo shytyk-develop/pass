@@ -2,14 +2,16 @@ import asyncio
 import logging
 import uuid
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db import get_session
+from app.github import GitHubClient, GitHubError
 from app.models import Request, RequestStatus
-from app.schemas import RequestCreate, RequestOut
+from app.schemas import FileChangeOut, RequestCreate, RequestOut
 from app.worker import run_request_job
 
 logger = logging.getLogger("pass.api")
@@ -54,3 +56,22 @@ async def get_request(
         raise HTTPException(status_code=404, detail="Request not found")
     row.events.sort(key=lambda e: e.ts)
     return row
+
+
+@router.get("/{request_id}/changes", response_model=list[FileChangeOut])
+async def get_request_changes(
+    request_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+) -> list[dict]:
+    """Files changed on the request's branch compared with main."""
+    row = await session.get(Request, request_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Request not found")
+    if row.branch is None:
+        return []  # branch not created yet
+    try:
+        comparison = await GitHubClient().compare("main", row.branch)
+    except (GitHubError, httpx.HTTPError) as exc:
+        logger.warning("Compare for request %s failed: %r", request_id, exc)
+        raise HTTPException(status_code=502, detail="Could not load changes from GitHub") from exc
+    return comparison.get("files") or []

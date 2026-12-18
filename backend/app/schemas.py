@@ -31,3 +31,10 @@ class RequestOut(BaseModel):
     pr_number: int | None
     created_at: datetime
     events: list[EventOut]
+
+
+class FileChangeOut(BaseModel):
+    filename: str
+    additions: int
+    deletions: int
+    patch: str | None = None  # GitHub omits it for binary and very large files
