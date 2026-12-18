@@ -9,6 +9,13 @@ export type StoreApi = {
   set: (partial: Partial<WorkspaceState> | ((s: WorkspaceState) => Partial<WorkspaceState>)) => void;
 };
 
+/** The last request was still being worked on: no draft, question, deploy or stop has ended it. */
+export function unfinished(s: WorkspaceState) {
+  const r = s.request;
+  if (!r || s.ready || s.awaiting || s.stopped) return false;
+  return !s.cards.some((c) => c.reqId === r.id && (c.status === 'live' || c.status === 'reverted'));
+}
+
 export function createLiveEngine({ get, set }: StoreApi): Engine {
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   const clearToastTimer = () => { if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; } };
@@ -341,6 +348,8 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
     newSession,
     rollback,
     ingest,
+    // Nothing outside the page carries the work on, so it ended with the reload.
+    resume: () => { if (unfinished(get())) ingest({ type: 'failed', text: 'the page was reloaded while Pass was working' }); },
     dispose: clearToastTimer,
   };
 }

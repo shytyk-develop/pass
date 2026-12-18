@@ -11,8 +11,29 @@ export const SITES = ENGINE === 'mock' ? MOCK_SITES : [
   { id: 'site-1', name: SITE.name, initial: SITE.name.charAt(0).toUpperCase() || 'S', active: true },
 ];
 
-/** Requests offered on the empty screen; in mock mode each one plays a scripted scenario. */
-export const EXAMPLES = ['Add a Book a table button', 'Make the header dark', 'Add our opening hours'] as const;
+export type Example = { icon: 'pencil' | 'moon' | 'clock' | 'palette' | 'tag' | 'dock'; label: string; prompt: string };
+
+/** Requests offered on the empty screen: `label` is on the button, `prompt` is what gets sent. */
+export const EXAMPLES: Example[] = ENGINE === 'mock' ? [
+  // Each one plays a scripted scenario, picked by its words.
+  { icon: 'pencil', label: 'Add a Book a table button', prompt: 'Add a Book a table button' },
+  { icon: 'moon', label: 'Make the header dark', prompt: 'Make the header dark' },
+  { icon: 'clock', label: 'Add our opening hours', prompt: 'Add our opening hours' },
+] : [
+  // Written for the product page at demopass.vercel.app.
+  {
+    icon: 'palette', label: 'Try colors in the hero',
+    prompt: 'Let visitors try the product colors right in the hero. Add color swatches under the laptop and phone, and recolor the whole scene when one is picked. Use the same finishes as in the configurator.',
+  },
+  {
+    icon: 'tag', label: 'Add a promo code field',
+    prompt: 'Add a promo code field to the configurator. The code LAUNCH10 takes 10% off: show the discount on its own line and update the total. For a wrong code, show a short friendly error.',
+  },
+  {
+    icon: 'dock', label: 'Add a buy bar on scroll',
+    prompt: 'Add a slim buy bar fixed to the bottom of the screen, with the product name, the starting price and a Buy button. Slide it in once the hero is scrolled away, and hide it while the configurator is on screen.',
+  },
+];
 
 export const AGENTS = ['agent-1', 'agent-2'];
 

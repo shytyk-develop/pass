@@ -32,8 +32,23 @@ export function Workspace() {
     return () => clearInterval(id);
   }, []);
 
-  // Toast timer lives in the engine: on unmount clear it so nothing is left running.
-  useEffect(() => () => ui.reset(), []);
+  // The saved workspace is loaded after mount; until then the screen shows the default state.
+  // On unmount the engine's timers are cleared so nothing is left running.
+  useEffect(() => {
+    ui.restore();
+    // A reload aborts requests in flight, before pagehide. Let go first, or the abort is saved as a failed
+    // request. pagehide is for mobile Safari, which may skip beforeunload.
+    const onShow = (e: PageTransitionEvent) => { if (e.persisted) ui.restore(); }; // back/forward cache
+    window.addEventListener('beforeunload', ui.leave);
+    window.addEventListener('pagehide', ui.leave);
+    window.addEventListener('pageshow', onShow);
+    return () => {
+      window.removeEventListener('beforeunload', ui.leave);
+      window.removeEventListener('pagehide', ui.leave);
+      window.removeEventListener('pageshow', onShow);
+      ui.leave();
+    };
+  }, []);
 
   return (
     <div className="bg-bg text-text h-screen min-h-[640px] flex font-sans text-[14px] leading-[21px] antialiased overflow-hidden">

@@ -54,6 +54,9 @@ export const Search = (p: P) => <Stroke d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z
 export const Pencil = (p: P) => <Stroke d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" {...p} />;
 export const Moon = (p: P) => <Stroke d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z" {...p} />;
 export const Clock = (p: P) => <Stroke d="M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z" {...p} />;
+export const Palette = (p: P) => <Stroke d={['M12 21a9 9 0 1 1 9-9c0 2.2-1.8 3.5-4 3.5h-1.8a1.7 1.7 0 0 0-1.2 2.9c.8.9.2 2.6-2 2.6z', 'M7.5 12h.01M10 7.8h.01M15 8.2h.01']} {...p} />;
+export const Tag = (p: P) => <Stroke d={['M3 4v7.2a2 2 0 0 0 .6 1.4l7.8 7.8a2 2 0 0 0 2.8 0l6.2-6.2a2 2 0 0 0 0-2.8l-7.8-7.8A2 2 0 0 0 11.2 3H4a1 1 0 0 0-1 1z', 'M7.5 7.5h.01']} {...p} />;
+export const Dock = (p: P) => <Stroke d={['M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z', 'M3 15h18']} {...p} />;
 export const ArrowRight = (p: P) => <Stroke d="M5 12h14M13 6l6 6-6 6" join={false} {...p} />;
 export const Chevron = (p: P) => <Stroke d="m9 6 6 6-6 6" join={false} {...p} />;
 export const FileIcon = (p: P) => <Stroke d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6" {...p} />;

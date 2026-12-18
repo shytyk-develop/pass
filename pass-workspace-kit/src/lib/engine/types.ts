@@ -1,3 +1,5 @@
+import type { SavedJob } from './api';
+
 export type StepType = 'read' | 'search' | 'edit' | 'check' | 'warn' | 'run';
 export type Step = { type: StepType; text: string };
 
@@ -128,6 +130,8 @@ export type WorkspaceState = {
   now: number;
   mc: number;
   lid: number;
+  /** The backend request the api engine follows, so that a reloaded page can pick it up. */
+  job: SavedJob | null;
 };
 
 export interface Engine {
@@ -139,5 +143,7 @@ export interface Engine {
   newSession(): void;
   rollback(v: number): void;
   ingest(event: EngineEvent): void;
+  /** Carry on from the state restored after a page reload. */
+  resume(): void;
   dispose(): void;
 }

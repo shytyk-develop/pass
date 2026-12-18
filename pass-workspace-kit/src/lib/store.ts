@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { createJSONStorage, persist } from 'zustand/middleware';
 import { ENGINE, SITE } from './config';
 import { idleChecks } from './engine/data';
 import { mockSeed } from './engine/mock-data';
@@ -23,11 +24,39 @@ export function fresh(now = Date.now()): WorkspaceState {
     now,
     mc: 0,
     lid: 0,
+    job: null,
     ...(ENGINE === 'mock' ? mockSeed(now) : {}),
   };
 }
 
-export const useWorkspace = create<WorkspaceState>()(() => fresh());
+/** What survives a page reload. Timers, the typed text and search fields do not. */
+const saved = (s: WorkspaceState) => ({
+  messages: s.messages, logs: s.logs, cards: s.cards, deployments: s.deployments, history: s.history,
+  version: s.version, request: s.request, reqId: s.reqId, next: s.next, mode: s.mode, tab: s.tab,
+  awaiting: s.awaiting, ready: s.ready, stopped: s.stopped, previewUrl: s.previewUrl,
+  mc: s.mc, lid: s.lid, // last message and log ids: new ones must not repeat them
+  job: s.job,
+  mockSite: useMockSite.getState(), // href and the page changes of the mock site
+});
+
+// Temporary: the workspace lives in this browser only, until the backend keeps it.
+export const useWorkspace = create<WorkspaceState>()(persist(() => fresh(), {
+  name: 'pass-workspace-v1',
+  storage: createJSONStorage(() => ({
+    getItem: (k) => localStorage.getItem(k),
+    // A full or blocked storage must not break the running request.
+    setItem: (k, v) => { try { localStorage.setItem(k, v); } catch { /* not saved */ } },
+    removeItem: (k) => localStorage.removeItem(k),
+  })),
+  partialize: saved,
+  merge: (stored, current) => {
+    if (!stored) return current;
+    const { mockSite, ...state } = stored as ReturnType<typeof saved>;
+    useMockSite.setState(mockSite);
+    return { ...current, ...state };
+  },
+  skipHydration: true, // ui.restore() loads it once the screen is mounted
+}));
 
 const get = useWorkspace.getState;
 const set = useWorkspace.setState;
@@ -65,5 +94,8 @@ export const ui = {
   focusSearch: () => focus('search'),
   tick: () => set({ now: Date.now() }),
   rollbackPrev: () => { const p = get().deployments[1]; if (p) engine.rollback(p.v); },
-  reset: () => { engine.dispose(); useMockSite.setState({ href: '#book', cards: {} }); set(fresh()); },
+  /** Load the saved workspace and carry on with its last request. localStorage is read synchronously. */
+  restore: () => { void useWorkspace.persist.rehydrate(); engine.resume(); },
+  /** Stop timers and polling; the saved workspace stays. */
+  leave: () => { engine.dispose(); set({ toast: null }); },
 };

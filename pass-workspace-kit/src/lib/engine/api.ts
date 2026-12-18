@@ -6,10 +6,12 @@
 // polls on until the merge is live in production.
 // Static for now in this mode: questions from Pass, a second agent, the checks, rollback.
 import { client, ApiError, type ApiEvent, type ApiFileChange, type ApiRequest } from './client';
-import { createLiveEngine, type StoreApi } from './live';
+import { createLiveEngine, unfinished, type StoreApi } from './live';
 import type { DiffHunk, DiffSign, Engine, LogLevel, Step, StepType } from './types';
 
 const POLL_MS = 1000;
+/** After a page reload, polls that bring nothing new are spaced out up to this. */
+const MAX_POLL_MS = 10_000;
 /** Consecutive failed polls before the request is reported as lost. */
 const MAX_POLL_ERRORS = 5;
 const FINISHED = new Set(['review', 'live', 'failed', 'stopped']);
@@ -36,7 +38,13 @@ type Job = {
   errors: number;
   /** Approved: the poll now follows the merge and the production deployment. */
   shipping: boolean;
+  /** Picked up after a page reload: polls back off while nothing new arrives. */
+  resumed: boolean;
+  delay: number;
 };
+
+/** The part of a job kept in the store across a page reload. */
+export type SavedJob = Omit<Job, 'seen' | 'errors' | 'resumed' | 'delay'> & { seen: string[] };
 
 const level = (l: string): LogLevel => (l === 'error' || l === 'warn' ? l : 'info');
 
@@ -97,15 +105,28 @@ export function createApiEngine(store: StoreApi): Engine {
     if (timer) { clearTimeout(timer); timer = null; }
   };
 
+  /** Keep the followed request, or the draft under review, in the store for a reload. */
+  const save = () => {
+    const j = job ?? draft;
+    set({
+      job: j && {
+        id: j.id, text: j.text, revision: j.revision, seen: [...j.seen], thoughts: j.thoughts, cardId: j.cardId,
+        file: j.file, edited: j.edited, noChanges: j.noChanges, shipping: j.shipping,
+      },
+    });
+  };
+
   const fail = (j: Job, text: string) => {
     if (job !== j) return;
     drop();
     if (j.shipping) {
       // The backend carries on without us, and approving twice is safe.
       live.ingest({ type: 'ship.failed', text: text.replace(/\.?$/, '.') + ' The deploy may still be running. Approve again to check on it.' });
+      save();
       return;
     }
     live.ingest({ type: 'failed', text });
+    save();
   };
 
   function plan(j: Job, r: ApiRequest) {
@@ -237,28 +258,57 @@ export function createApiEngine(store: StoreApi): Engine {
         if (job !== j) return;
         if (++j.errors >= MAX_POLL_ERRORS) {
           fail(j, err instanceof ApiError ? err.message : 'Lost connection to the Pass API.');
-        } else poll(j);
+        } else { slower(j); poll(j); }
         return;
       }
       if (job !== j) return;
+      const before = j.seen.size, card = j.cardId;
       for (const e of [...r.events].sort((a, b) => a.ts.localeCompare(b.ts))) {
         if (j.seen.has(e.id)) continue;
         j.seen.add(e.id);
         apply(j, r, e);
       }
       if (j.cardId == null && r.status !== 'thinking' && !FINISHED.has(r.status)) plan(j, r);
-      if (FINISHED.has(r.status)) finish(j, r);
-      else poll(j);
-    }, POLL_MS);
+      const news = j.seen.size > before || j.cardId !== card;
+      if (FINISHED.has(r.status)) { finish(j, r); save(); return; }
+      if (news) { j.delay = POLL_MS; save(); } else slower(j);
+      poll(j);
+    }, j.delay);
+  }
+
+  function slower(j: Job) {
+    if (j.resumed) j.delay = Math.min(j.delay * 2, MAX_POLL_MS);
+  }
+
+  /** After a page reload: follow the last request again, or put its draft back up for approval. */
+  function resume() {
+    const s = get();
+    if (job || draft) return;
+    const saved = s.job;
+    const restore = (shipping: boolean): Job => ({ ...(saved as SavedJob), seen: new Set(saved?.seen), shipping, errors: 0, resumed: true, delay: POLL_MS });
+    if (saved?.id && s.ready) {
+      draft = restore(false);
+      const c = s.cards.find((x) => x.id === saved.cardId);
+      if (c && !c.diffHunks && !saved.noChanges) void changes(saved.id, c.id); // the reload cut it off
+    }
+    if (saved?.id && (saved.shipping || unfinished(s))) {
+      job = restore(saved.shipping);
+      set({ shipping: saved.shipping, splitting: !saved.shipping && saved.revision && saved.cardId == null });
+      poll(job);
+    } else if (unfinished(s)) {
+      live.ingest({ type: 'failed', text: 'the page was reloaded before the Pass API accepted the request' });
+      save();
+    }
   }
 
   async function approve() {
     const s = get();
     if (!draft || !s.ready || s.shipping) return;
-    const j: Job = { ...draft, errors: 0, shipping: true };
+    const j: Job = { ...draft, errors: 0, shipping: true, resumed: false, delay: POLL_MS };
     drop();
     job = j;
     live.ingest({ type: 'ship.start' });
+    save();
     try {
       await client.approveRequest(j.id as string);
       if (job === j) poll(j);
@@ -266,18 +316,21 @@ export function createApiEngine(store: StoreApi): Engine {
       if (job !== j) return;
       drop();
       live.ingest({ type: 'ship.failed', text: 'Couldn’t approve the draft: ' + (err instanceof Error ? err.message : String(err)).replace(/\.?$/, '.') });
+      save();
     }
   }
 
   async function start(text: string, revision: boolean) {
     drop();
     draft = null;
-    const j: Job = { text, revision, id: null, seen: new Set(), thoughts: [], cardId: null, file: 'app/page.tsx', edited: false, noChanges: false, errors: 0, shipping: false };
+    const j: Job = { text, revision, id: null, seen: new Set(), thoughts: [], cardId: null, file: 'app/page.tsx', edited: false, noChanges: false, errors: 0, shipping: false, resumed: false, delay: POLL_MS };
     job = j;
+    save();
     try {
       const r = await client.createRequest(text);
       if (job !== j) return;
       j.id = r.id;
+      save();
       poll(j);
     } catch (err) {
       fail(j, err instanceof ApiError ? err.message : String(err));
@@ -310,12 +363,14 @@ export function createApiEngine(store: StoreApi): Engine {
       if (get().shipping) return;
       drop();
       live.stop();
+      save();
     },
     approve: () => { void approve(); },
     newSession: () => {
       live.newSession();
-      if (!get().request) { drop(); draft = null; }
+      if (!get().request) { drop(); draft = null; save(); }
     },
+    resume,
     dispose: () => { drop(); draft = null; live.dispose(); },
   };
 }
