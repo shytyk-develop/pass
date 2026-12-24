@@ -1,4 +1,4 @@
-import type { ApiSite, ApiSummary } from './engine/client';
+import type { ApiRepo, ApiSite, ApiSummary } from './engine/client';
 
 function hostOf(url: string | null) {
   try { return url ? new URL(url).host.replace(/^www\./, '') : ''; } catch { return ''; }
@@ -12,6 +12,16 @@ export function siteLabel(site: ApiSite) {
     name: host.replace(/\.vercel\.app$/, '') || site.repo.split('/')[1],
     host: host || site.repo,
   };
+}
+
+/** Where the site's own icon is. Pass's server gets it from the site. A new address means a new icon. */
+export function siteIcon(site: ApiSite) {
+  return site.production_url && `/api/sites/${encodeURIComponent(site.id)}/icon?of=${encodeURIComponent(site.production_url)}`;
+}
+
+/** The icon that a repository brings along for its site. */
+export function repoIcon(repo: ApiRepo) {
+  return repo.icon && `/api/github/repos/${repo.full_name}/icon/${repo.icon}`;
 }
 
 /** Version numbers of the shipped requests: the first one that went live is v1. */

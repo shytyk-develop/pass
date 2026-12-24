@@ -2,7 +2,7 @@ import { ui } from '@/lib/store';
 import type { TargetVM } from '@/lib/view/composer';
 import { Close } from '../icons';
 
-/** Where the message goes. From a draft, the cross leads to a new request. */
+/** The message changes a draft. The cross leads to a new request. */
 export function TargetChip({ target }: { target: TargetVM }) {
   return (
     <span className="mono h-[24px] min-w-0 px-[8px] rounded-[6px] bg-surface-2 text-muted text-[11px] inline-flex items-center">

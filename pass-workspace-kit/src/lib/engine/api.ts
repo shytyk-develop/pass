@@ -7,8 +7,11 @@
 // polls on until the merge is live in production.
 // The backend keeps the sites and their history. Opening a request replays its stored events through
 // the same code, so a past request looks as it did while it ran, in any browser.
+// Going to another site and back finds the first one as it was left (`left`), and what the backend has since then is
+// filled in afterwards. All of that lives in this page only: after a reload every site opens with a new request.
 // Static for now in this mode: questions from Pass, a second agent, the other checks, rollback.
-import { forgetModel, lastModel, rememberModel, type ClaudeModel } from '../models';
+import { forgetPick, lastPick, rememberEffort, rememberModel, type ClaudeEffort, type ClaudeModel } from '../models';
+import { learnPace, paceOf } from '../pace';
 import { me, useSession } from '../session';
 import { siteLabel, versionsOf } from '../site';
 import { derive } from '../view/derive';
@@ -17,7 +20,7 @@ import {
 } from './client';
 import { idleChecks } from './data';
 import { createLiveEngine, type StoreApi } from './live';
-import type { Deployment, DiffHunk, DiffSign, Engine, LogLevel, Step, StepType, WorkspaceState } from './types';
+import type { Deployment, DiffHunk, DiffSign, Engine, LogLevel, Stage, Step, StepType, WorkspaceState } from './types';
 
 const POLL_MS = 1000;
 /** For a request picked up on the way, polls that bring nothing new are spaced out up to this. */
@@ -25,11 +28,11 @@ const MAX_POLL_MS = 10_000;
 /** Consecutive failed polls before the request is reported as lost. */
 const MAX_POLL_ERRORS = 5;
 const FINISHED = new Set(['review', 'live', 'failed', 'stopped']);
-/** Lines of one file's diff shown in the Changes tab. */
-const MAX_DIFF_LINES = 400;
+/** Lines of one file's diff shown in the Changes window. */
+const MAX_DIFF_LINES = 2000;
 
 /** Backend events the chat already says in its own words. */
-const SILENT = /^(New request · |Revision · |Claude started working$|Approved$)/;
+const SILENT = /^(New request · |Revision · |Claude started working$|Repository checked out$|Claude finished working$|Approved$)/;
 /** The last event of a finished draft. What follows belongs to shipping it. */
 const DRAFT_DONE = /^(Preview ready|No changes to preview)$/;
 const REVISION = /^Revision · “([\s\S]*)”$/;
@@ -44,6 +47,7 @@ type Job = {
   revision: boolean;
   /** The Claude it was given to; null for a run from before it could be chosen. */
   model: ClaudeModel | null;
+  effort: ClaudeEffort | null;
   id: string | null;
   seen: Set<string>;
   thoughts: string[];
@@ -53,6 +57,9 @@ type Job = {
   /** File the agent is expected to start from; replaced by the first file it edits. */
   file: string;
   edited: boolean;
+  /** When Claude got to work, by this browser's clock, and whether it is done. */
+  workFrom: number | null;
+  worked: boolean;
   noChanges: boolean;
   /** Its run on GitHub. */
   href?: string;
@@ -67,11 +74,16 @@ type Job = {
 };
 
 const newJob = (text: string, more: Partial<Job> = {}): Job => ({
-  text, revision: false, model: null, id: null, seen: new Set(), thoughts: [], cardId: null, started: false, file: '', edited: false,
-  noChanges: false, sent: null, errors: 0, shipping: false, resumed: false, delay: POLL_MS, ...more,
+  text, revision: false, model: null, effort: null, id: null, seen: new Set(), thoughts: [], cardId: null, started: false, file: '', edited: false,
+  workFrom: null, worked: false, noChanges: false, sent: null, errors: 0, shipping: false, resumed: false, delay: POLL_MS, ...more,
 });
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+/** How many opened requests, and how many diffs, are remembered. */
+const MAX_SEEN = 40;
+/** Sites whose history is read before anybody asks for it. */
+const MAX_AHEAD = 12;
+
 const inOrder = (r: ApiRequest) => [...r.events].sort((a, b) => a.ts.localeCompare(b.ts));
 const sentence = (text: string) => text.replace(/\.?$/, '.');
 
@@ -80,10 +92,13 @@ const shipFailed = (why: string, merged: boolean) => (merged
   ? 'The draft is merged, but the live site is not updated yet: ' + sentence(why) + ' Approve again to re-check the deploy.'
   : 'Couldn’t ship the draft: ' + sentence(why) + ' Nothing changed on the live site.');
 
+/** How long the shape of the next site is seen: as long as the window over it takes to go. */
+const TURN_MS = 600;
+
 /** An empty conversation. Message and card ids go on counting, so late answers cannot hit new ones. */
 const blank = (): Partial<WorkspaceState> => ({
-  messages: [], cards: [], logs: [], history: [], request: null, openId: null, draft: '', asking: false, splitting: false,
-  shipping: false, ready: false, awaiting: null, stopped: false, mode: 'live', previewUrl: null, toast: null, open: {},
+  messages: [], cards: [], logs: [], history: [], request: null, openId: null, draft: '', splitting: false,
+  shipping: false, ship: 'idle', ready: false, awaiting: null, stopped: false, mode: 'live', previewUrl: null, toast: null, open: {},
   logOpen: null, checks: idleChecks(), phase: null, offerAgent: false,
 });
 
@@ -91,7 +106,7 @@ const blank = (): Partial<WorkspaceState> => ({
 function facts(requests: ApiSummary[]): Partial<WorkspaceState> {
   const versions = versionsOf(requests);
   const deployments: Deployment[] = requests.filter((r) => r.status === 'live')
-    .map((r) => ({ v: versions.get(r.id) as number, title: r.text, who: me().short, at: Date.parse(r.updated_at) }))
+    .map((r) => ({ v: versions.get(r.id) as number, id: r.id, title: r.text, who: me().short, at: Date.parse(r.updated_at) }))
     .sort((a, b) => b.v - a.v);
   return { requests, deployments, version: deployments.length, reqId: requests.length };
 }
@@ -107,25 +122,53 @@ const AGENT_STEPS: Record<AgentStep, (siteId: string) => Promise<ApiAgent>> = {
   enable: client.enableAgent, replace: client.replaceAgentFile, confirm: client.confirmAgent,
 };
 
+/** A site as it was left: its screen, and the work that was being followed there. */
+type Left = { screen: Partial<WorkspaceState>; job: Job | null; draft: Job | null; /** Its request had not arrived yet. */ unread: boolean };
+
+const screenOf = (s: WorkspaceState): Partial<WorkspaceState> => ({
+  messages: s.messages, cards: s.cards, logs: s.logs, history: s.history, request: s.request, openId: s.openId, draft: s.draft,
+  splitting: s.splitting, shipping: s.shipping, ship: s.shipping ? 'busy' : 'idle', ready: s.ready, awaiting: s.awaiting, stopped: s.stopped,
+  mode: s.mode, previewUrl: s.previewUrl, open: s.open, checks: s.checks, phase: s.phase, offerAgent: s.offerAgent,
+});
+
+/** The same news about a request. */
+const sameNews = (a: ApiRequest, b: ApiRequest) => a.status === b.status && a.stopping === b.stopping && a.events.length === b.events.length
+  && a.preview_url === b.preview_url && a.run_url === b.run_url;
+/** Which draft of the request a diff belongs to. */
+const draftOf = (r: ApiRequest) => r.id + ':' + r.events.filter((e) => DRAFT_DONE.test(e.text)).length;
+
+function remember<T>(map: Map<string, T>, key: string, value: T) {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > MAX_SEEN) map.delete(map.keys().next().value as string);
+}
+
 export type ApiEngine = Engine & {
-  /** Sites, then the last opened one with its history. */
+  /** Sites, then the last opened one, ready for a new request. */
   load(): Promise<void>;
+  /** Once more what could not be loaded. */
+  loadAgain(): Promise<void>;
+  /** The pointer is on it: read it now, so that a click finds it here. */
+  expectSite(id: string): void;
+  expectRequest(id: string): void;
   openSite(id: string): Promise<void>;
   openRequest(id: string): Promise<void>;
   /** Connect a repository, or change the address of a connected one. Throws with a reason to show. */
-  connectSite(input: SiteInput): Promise<void>;
-  removeSite(id: string): Promise<void>;
+  /** Both change the backend, and return what shows the change on screen. */
+  connectSite(input: SiteInput): Promise<() => void>;
+  removeSite(id: string): Promise<() => void>;
   /** Which Claude gets the next message on the open site. */
   pickModel(model: ClaudeModel): void;
-  /** Look at Claude's setup on the open site, or take its next step. The answer is in the store. */
-  askAgent(what?: AgentStep): Promise<void>;
+  pickEffort(effort: ClaudeEffort): void;
+  /** Look at Claude's setup on the open site, or take its next step. The answer is in the store too; null: it failed. */
+  askAgent(what?: AgentStep): Promise<ApiAgent | null>;
   /** Now and then: catch up with requests that run in the background. */
   tick(): void;
 };
 
 const level = (l: string): LogLevel => (l === 'error' || l === 'warn' ? l : 'info');
 
-/** Log source for a backend event, matching the filters in the Logs tab. */
+/** Log source for a backend event, matching the filters in the Logs window. */
 function source(e: ApiEvent): string {
   if (e.source !== 'pass') return e.source;
   if (/^(Committing|Committed) /.test(e.text)) return 'build';
@@ -152,24 +195,68 @@ function step(text: string): Step | null {
   return { type, text: verb === 'Finish' ? rest || 'Done' : verb + ' ' + rest };
 }
 
-/** A GitHub compare entry as a hunk for the Changes tab. */
+/** A GitHub compare entry as a hunk for the Changes window. */
 function hunk(f: ApiFileChange): DiffHunk {
   const stats = ['+' + f.additions, f.deletions ? '−' + f.deletions : ''].filter(Boolean).join(' ');
   const lines: [DiffSign, string][] = [];
-  for (const raw of (f.patch || '').split('\n')) {
-    if (lines.length >= MAX_DIFF_LINES) { lines.push([' ', '…']); break; }
-    if (raw.startsWith('\\')) continue; // "\ No newline at end of file"
+  let is: DiffHunk['is'];
+  for (const raw of f.patch ? f.patch.split('\n').slice(0, MAX_DIFF_LINES) : []) {
     const sign = raw[0];
-    if (sign === '+' || sign === '-') lines.push([sign, raw.slice(1)]);
-    else if (raw.startsWith('@@')) lines.push([' ', raw.replace(/^@@[^@]*@@ ?/, '⋯ ')]);
-    else lines.push([' ', raw.slice(1)]);
+    const head = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(raw);
+    if (head) {
+      if (head[1] === '0' && head[2] === '0') is = 'new';
+      else if (head[3] === '0' && head[4] === '0') is = 'gone';
+      lines.push(['@', head[3]]);
+    } else if (sign === '+' || sign === '-') lines.push([sign, raw.slice(1)]);
+    else if (sign === ' ' || !raw) lines.push([' ', raw.slice(1)]); // anything else is “\ No newline at end of file”
   }
-  if (!f.patch) lines.push([' ', '(binary or too large to show)']);
-  return { file: f.filename, stats, lines };
+  return { file: f.filename, stats, lines, is };
 }
 
-export function createApiEngine(store: StoreApi): ApiEngine {
-  const { get, set } = store;
+export function createApiEngine(outer: StoreApi): ApiEngine {
+  /** The state while many changes are made at once; the screen gets only the last one. */
+  let buffer: WorkspaceState | null = null;
+  const get = () => buffer ?? outer.get();
+  const set: StoreApi['set'] = (next) => {
+    if (buffer) buffer = { ...buffer, ...(typeof next === 'function' ? next(buffer) : next) }; else outer.set(next);
+  };
+  const atOnce = (work: () => void) => {
+    if (buffer) { work(); return; }
+    buffer = outer.get();
+    try { work(); } finally {
+      const done = buffer;
+      buffer = null;
+      outer.set(done);
+    }
+  };
+  const store: StoreApi = { get, set };
+
+  const left = new Map<string, Left>();
+  const lists = new Map<string, ApiSummary[]>();
+  const agents = new Map<string, ApiAgent>();
+  const versions = new Map<string, number>();
+  const seen = new Map<string, ApiRequest>();
+  const diffs = new Map<string, ApiFileChange[]>();
+
+  /** Visitors see version `v`. The pages opened before that show the old site. */
+  const published = (siteId: string, v: number) => {
+    const known = versions.get(siteId);
+    if (known != null && v <= known) return;
+    versions.set(siteId, v);
+    if (known != null) set((s) => ({ reloads: { ...s.reloads, [siteId]: (s.reloads[siteId] ?? 0) + 1 } }));
+  };
+  /** The history of a site, as the backend has just told it. */
+  const learn = (siteId: string, requests: ApiSummary[]) => {
+    lists.set(siteId, requests);
+    published(siteId, versionsOf(requests).size);
+    return facts(requests);
+  };
+  const read = async (id: string) => {
+    const r = await client.getRequest(id);
+    remember(seen, id, r);
+    return r;
+  };
+
   /** The moment being replayed; null when things happen now. */
   let clock: number | null = null;
   const live = createLiveEngine(store, () => clock ?? Date.now());
@@ -210,6 +297,7 @@ export function createApiEngine(store: StoreApi): ApiEngine {
     live.ingest({
       type: 'plan',
       revision: j.revision,
+      model: j.model ?? undefined,
       text: j.revision ? 'Updating the draft:' : 'One task, on a draft branch:',
       tasks: [{ title: j.text, file: j.file, agent: 'claude' }],
     });
@@ -220,7 +308,7 @@ export function createApiEngine(store: StoreApi): ApiEngine {
     plan(j);
     if (j.started) return;
     j.started = true;
-    live.ingest({ type: 'task.start', cardId: j.cardId as number });
+    live.ingest({ type: 'task.start', cardId: j.cardId as number, pace: paceOf(j.model, j.effort) });
   }
 
   function apply(j: Job, e: ApiEvent) {
@@ -255,16 +343,38 @@ export function createApiEngine(store: StoreApi): ApiEngine {
         set((s) => ({ cards: s.cards.map((c) => (c.id === cardId ? { ...c, file } : c)) }));
       }
       live.ingest({ type: 'task.step', cardId, step: st });
+    } else if (e.text === 'Repository checked out') {
+      j.workFrom = clock ?? Date.now();
+      done(cardId, 'Project downloaded', 'work');
+    } else if (e.text === 'Claude finished working') {
+      worked(j, cardId);
     } else if (/^Committed /.test(e.text)) {
-      live.ingest({ type: 'task.step', cardId, step: { type: 'run', text: e.text.replace(/^Committed/, 'Commit') } });
+      worked(j, cardId); // GitHub may be done before anybody has asked how far Claude is
+      done(cardId, e.text.replace(/^Committed/, 'Commit'), 'deploy');
+    } else if (/^Preview deployment started/.test(e.text)) {
+      done(cardId, e.text, 'build');
     } else if (e.text === 'Preview ready') {
       live.ingest({ type: 'task.step', cardId, step: { type: 'check', text: 'Preview deployed' } });
     }
   }
 
+  /** A real step of the run is over, and the next stage begins. */
+  function done(cardId: number, text: string, starts: Stage) {
+    live.ingest({ type: 'task.step', cardId, step: { type: 'check', text, starts } });
+  }
+
+  function worked(j: Job, cardId: number) {
+    if (j.worked) return;
+    j.worked = true;
+    // Only what this browser has seen from start to end says how long it took.
+    if (clock == null && !j.resumed && j.workFrom != null) learnPace(j.model, j.effort, (Date.now() - j.workFrom) / 1000);
+    done(cardId, 'Claude finished', 'save');
+  }
+
   function shipped(r: ApiRequest) {
     if (r.status === 'live') {
       draft = null;
+      published(get().siteId as string, get().version + 1);
       live.ingest({ type: 'deployed', v: get().version + 1 });
       return;
     }
@@ -309,7 +419,7 @@ export function createApiEngine(store: StoreApi): ApiEngine {
       return { cards: s.cards.map((c) => (c.reqId === reqId && c.id !== cardId && c.status === 'review' ? { ...c, status: 'discarded' as const } : c)) };
     });
     live.ingest({ type: 'task.done', cardId });
-    void changes(r.id, cardId);
+    void changes(r, cardId);
     // Only the preview build really ran; the other checks stay idle instead of claiming a pass.
     live.ingest({
       type: 'checks',
@@ -329,17 +439,20 @@ export function createApiEngine(store: StoreApi): ApiEngine {
     });
   }
 
-  /** Files the draft changed, for the Changes tab and the draft card. */
-  async function changes(requestId: string, cardId: number) {
+  /** Files the draft changed, for the Changes window and the draft card. */
+  async function changes(r: ApiRequest, cardId: number) {
+    const key = draftOf(r);
     let files: ApiFileChange[];
     try {
-      files = await client.getChanges(requestId);
+      files = diffs.get(key) ?? await client.getChanges(r.id);
     } catch (err) {
       if (!get().cards.some((c) => c.id === cardId)) return; // another request is on screen
       live.ingest({ type: 'log', src: 'pass', text: 'Could not load changes · ' + (err instanceof Error ? err.message : String(err)), lvl: 'warn' });
       return;
     }
-    if (!files.length || !get().cards.some((c) => c.id === cardId)) return;
+    if (!files.length) return;
+    remember(diffs, key, files);
+    if (!get().cards.some((c) => c.id === cardId)) return;
     const diffHunks = files.map(hunk);
     const adds = files.reduce((n, f) => n + f.additions, 0);
     const dels = files.reduce((n, f) => n + f.deletions, 0);
@@ -358,7 +471,7 @@ export function createApiEngine(store: StoreApi): ApiEngine {
       if (job !== j || !j.id) return;
       let r: ApiRequest;
       try {
-        r = await client.getRequest(j.id);
+        r = await read(j.id);
         j.errors = 0;
       } catch (err) {
         if (job !== j) return;
@@ -422,7 +535,8 @@ export function createApiEngine(store: StoreApi): ApiEngine {
     for (let errors = 0; errors < MAX_POLL_ERRORS && (!r || r.stopping);) {
       try {
         // Until the backend has heard it, repeat Stop itself.
-        r = r ? await client.getRequest(id) : await client.stopRequest(id);
+        r = r ? await read(id) : await client.stopRequest(id);
+        remember(seen, id, r);
         errors = 0;
       } catch (err) {
         errors++;
@@ -443,11 +557,11 @@ export function createApiEngine(store: StoreApi): ApiEngine {
 
   /** Show a stored request: its events run through the same code as live ones, at their own times. */
   function replay(r: ApiRequest) {
-    const { requests, tab } = get();
+    const { requests } = get();
     // Counted from the end: a request from before Claude has no run of its own, only its later changes do.
     let changesLeft = r.events.filter((e) => REVISION.test(e.text)).length;
-    const modelNow = () => r.runs[r.runs.length - 1 - changesLeft]?.model ?? null;
-    let j = newJob(r.text, { id: r.id, model: modelNow(), resumed: true });
+    const runNow = () => { const run = r.runs[r.runs.length - 1 - changesLeft]; return { model: run?.model ?? null, effort: run?.effort ?? null }; };
+    let j = newJob(r.text, { id: r.id, ...runNow(), resumed: true });
     let phase: 'work' | 'ready' | 'shipping' | 'live' = 'work';
     let merged = false;
     let kept = false; // a draft is there, and the work is a change to it
@@ -463,7 +577,7 @@ export function createApiEngine(store: StoreApi): ApiEngine {
         if (revision) {
           live.submit(revision[1]);
           changesLeft--;
-          j = newJob(revision[1], { revision: true, id: r.id, model: modelNow(), seen: j.seen, resumed: true });
+          j = newJob(revision[1], { revision: true, id: r.id, ...runNow(), seen: j.seen, resumed: true });
           phase = 'work';
           kept = true;
           continue;
@@ -500,8 +614,30 @@ export function createApiEngine(store: StoreApi): ApiEngine {
     } finally {
       clock = null;
     }
-    // Replaying a deploy counted it once more; the history knows better.
-    set({ ...facts(requests), openId: r.id, toast: null, tab, now: Date.now() });
+    // Replaying a deploy counted it once more; the history knows better. Its result is no news either.
+    set({ ...facts(requests), openId: r.id, toast: null, ship: get().shipping ? 'busy' : 'idle', now: Date.now(), still: get().mc });
+  }
+
+  /** The request on screen has moved on. It is told anew under the same ids, so only what is new changes on screen. */
+  function renew(r: ApiRequest) {
+    atOnce(() => {
+      const was = get();
+      const first = was.messages[0];
+      const card = was.cards.find((c) => c.reqId === was.request?.id);
+      drop();
+      draft = null;
+      set({
+        ...blank(), draft: was.draft, open: was.open, offerAgent: was.offerAgent,
+        mc: first ? first.id - 1 : was.mc, next: card ? card.id : was.next, lid: was.logs.length ? was.logs[0].id - 1 : was.lid,
+      });
+      replay(r);
+      const now = get();
+      const mc = Math.max(was.mc, now.mc);
+      set({
+        mc, still: mc, next: Math.max(was.next, now.next), lid: Math.max(was.lid, now.lid),
+        load: 'ready', mode: was.ready && now.ready ? was.mode : now.mode,
+      });
+    });
   }
 
   /** Empty the screen for something else. The returned check says whether it is still what the screen shows. */
@@ -509,7 +645,7 @@ export function createApiEngine(store: StoreApi): ApiEngine {
     drop();
     draft = null;
     const t = ++turn;
-    set({ ...blank(), ...next });
+    set({ ...blank(), turning: false, ...next });
     return () => t === turn;
   }
 
@@ -519,32 +655,44 @@ export function createApiEngine(store: StoreApi): ApiEngine {
   }
 
   async function show(id: string) {
-    const current = turnTo({ openId: id, load: 'loading' });
+    const known = seen.get(id);
+    let current = () => true;
+    atOnce(() => {
+      current = turnTo({ openId: id, load: 'loading' });
+      if (known) { replay(known); set({ load: 'ready' }); }
+    });
+    const mine = job, shown = get().request;
+    let r: ApiRequest;
     try {
-      const r = await client.getRequest(id);
-      if (!current()) return;
-      replay(r);
-      set({ load: 'ready' });
+      r = await read(id);
     } catch (err) {
-      if (current()) set({ load: { error: message(err) } });
+      if (current() && !known) set({ load: { error: message(err) } });
+      return;
     }
+    if (!current()) return;
+    if (!known) atOnce(() => { replay(r); set({ load: 'ready' }); });
+    // Something done here in the meantime goes first.
+    else if (job === mine && get().request === shown && !sameNews(known, r)) renew(r);
   }
 
   /** Claude is not set up for the open site, so far as anybody has looked. */
   const notReady = () => { const { agent } = get(); return !!agent && agent.state !== 'ready'; };
   const offer = () => { if (notReady()) set({ offerAgent: true }); };
 
-  async function askAgent(what?: AgentStep) {
+  async function askAgent(what?: AgentStep): Promise<ApiAgent | null> {
     const { siteId } = get();
-    if (!siteId || (agentBusy && !what)) return; // the answer to a click is on its way
+    if (!siteId || (agentBusy && !what)) return null; // the answer to a click is on its way
     const n = ++agentTurn;
     if (what) agentBusy = true;
     const ask = what ? AGENT_STEPS[what] : client.getAgent;
     try {
       const agent = await ask(siteId);
+      if (n === agentTurn || siteId !== get().siteId) agents.set(siteId, agent);
       if (n === agentTurn) set({ agent, agentError: '', ...(agent.state === 'ready' ? { offerAgent: false } : {}) });
+      return agent;
     } catch (err) {
       if (n === agentTurn) set({ agentError: message(err) });
+      return null;
     } finally {
       if (what) agentBusy = false;
     }
@@ -555,25 +703,105 @@ export function createApiEngine(store: StoreApi): ApiEngine {
     return { siteName: name, siteHost: host, prodUrl: site.production_url };
   };
 
+  /** Keep the open site as it is, for when somebody comes back to it. */
+  function leave() {
+    const s = get();
+    const { siteId } = s;
+    if (!siteId || !s.sites.some((x) => x.id === siteId)) return; // none, or just removed
+    if (s.load === 'ready') {
+      lists.set(siteId, s.requests);
+      left.set(siteId, { screen: screenOf(s), job, draft, unread: false });
+    } else if (s.openId) left.set(siteId, { screen: { openId: s.openId }, job: null, draft: null, unread: true });
+  }
+
+  /** A site opens as it was left, or with a new request when it was not open since the page was loaded. */
   async function showSite(site: ApiSite) {
+    if (site.id !== get().siteId) leave();
     rememberSite(site.id);
-    const current = turnTo({ ...facts([]), ...labels(site), siteId: site.id, model: lastModel(site.id), navQ: '', load: 'loading', agent: null, agentError: '' });
+    const was = left.get(site.id);
+    const known = lists.get(site.id);
+    left.delete(site.id);
+    const current = turnTo({
+      ...facts(known ?? []), ...labels(site), siteId: site.id, ...lastPick(site.id), navQ: '', load: known ? 'ready' : 'loading',
+      agent: agents.get(site.id) ?? null, agentError: '', now: Date.now(), still: get().mc, ...was?.screen,
+    });
+    job = was?.job ?? null;
+    draft = was?.draft ?? null;
     agentBusy = false;
     void askAgent();
+    if (was?.unread) { void refresh(); await show(was.screen.openId as string); return; }
+
+    const mine = job, shown = get().request;
+    const untouched = () => current() && job === mine && get().request === shown;
     try {
       const requests = await client.listRequests(site.id);
       if (!current()) return;
-      set(facts(requests));
-      if (requests.length) await openRequest(requests[0].id);
-      else set({ load: 'ready' });
+      if (!untouched()) void refresh(); // something was sent meanwhile, and this list may not have it
+      else set({ ...learn(site.id, requests), load: 'ready' });
+      if (shown) await catchUp(mine, known, requests, untouched);
     } catch (err) {
-      if (current()) set({ load: { error: message(err) } });
+      if (!current()) return;
+      if (!known) set({ load: { error: message(err) } });
+      else if (mine && job === mine) poll(mine); // it says so itself when the backend stays away
     }
+    void readAhead();
+  }
+
+  /** What happened to the request on screen while another site was open. */
+  async function catchUp(mine: Job | null, known: ApiSummary[] | undefined, requests: ApiSummary[], untouched: () => boolean) {
+    const sent = mine?.sent ? await mine.sent : null;
+    const id = get().openId ?? mine?.id ?? sent;
+    if (!untouched()) return;
+    if (!id) {
+      if (mine) { drop(); set({ ...blank(), draft: mine.text }); } // it never got there: the text goes back into the field
+      return;
+    }
+    const before = known?.find((x) => x.id === id), now = requests.find((x) => x.id === id);
+    if (!mine && before && now && before.status === now.status && before.stopping === now.stopping && before.updated_at === now.updated_at) return;
+    const r = await read(id);
+    if (!untouched()) return;
+    renew(r);
+    if (mine?.revision && mine.sent && !sent && !get().draft) set({ draft: mine.text });
+  }
+
+  /** The histories of the other sites, so that each opens at once. */
+  async function readAhead() {
+    for (const { id } of get().sites.slice(0, MAX_AHEAD)) {
+      if (lists.has(id)) continue;
+      try {
+        const requests = await client.listRequests(id);
+        if (!lists.has(id)) learn(id, requests);
+      } catch { return; } // it is read when it is opened
+    }
+  }
+
+  async function expectRequest(id: string) {
+    try {
+      const r = seen.get(id) ?? await read(id);
+      const key = draftOf(r);
+      if (diffs.has(key) || !r.events.some((e) => DRAFT_DONE.test(e.text))) return;
+      const files = await client.getChanges(id);
+      if (files.length) remember(diffs, key, files);
+    } catch { /* it is read when it is opened */ }
   }
 
   async function openSite(id: string) {
     const site = get().sites.find((x) => x.id === id);
     if (site && id !== get().siteId) await showSite(site);
+  }
+
+  const NO_SITE: Partial<WorkspaceState> = { ...facts([]), siteId: null, siteName: '', siteHost: '', prodUrl: null, agent: null, agentError: '', load: 'ready' };
+
+  /** Another site in the place of the open one, or none. Its shape is seen first, for a moment or until it has loaded. */
+  function turnToSite(site: ApiSite | undefined) {
+    if (site) void showSite(site); else turnTo(NO_SITE);
+    set({ turning: true });
+    const t = turn;
+    const end = () => {
+      if (t !== turn) return; // something else was opened, which has ended this
+      if (get().load === 'loading') setTimeout(end, 50); else set({ turning: false });
+    };
+    setTimeout(end, TURN_MS);
   }
 
   async function load() {
@@ -585,25 +813,40 @@ export function createApiEngine(store: StoreApi): ApiEngine {
       const last = lastSite();
       const site = sites.find((x) => x.id === last) ?? sites[0];
       if (site) await showSite(site);
-      else set({ ...facts([]), siteId: null, siteName: '', siteHost: '', prodUrl: null, agent: null, agentError: '', load: 'ready' });
+      else set(NO_SITE);
     } catch (err) {
       if (current()) set({ load: { error: message(err) } });
     }
   }
 
+  async function loadAgain() {
+    const { sites, siteId, openId } = get();
+    const site = sites.find((x) => x.id === siteId);
+    if (!site) await load(); else if (openId) await show(openId); else await showSite(site);
+  }
+
   async function connectSite(input: SiteInput) {
     const site = await client.connectSite(input);
-    const known = get().sites.some((x) => x.id === site.id);
-    set((s) => ({ sites: known ? s.sites.map((x) => (x.id === site.id ? site : x)) : s.sites.concat(site) }));
-    if (site.id === get().siteId) set(labels(site));
-    else await showSite(site);
+    return () => atOnce(() => {
+      const known = get().sites.some((x) => x.id === site.id);
+      set((s) => ({ sites: known ? s.sites.map((x) => (x.id === site.id ? site : x)) : s.sites.concat(site) }));
+      if (site.id === get().siteId) set(labels(site));
+      else if (known) void showSite(site);
+      else turnToSite(site);
+    });
   }
 
   async function removeSite(id: string) {
     await client.deleteSite(id);
-    forgetModel(id);
-    set((s) => ({ sites: s.sites.filter((x) => x.id !== id) }));
-    if (id === get().siteId) await load();
+    return () => atOnce(() => {
+      forgetPick(id);
+      left.delete(id);
+      lists.delete(id);
+      const at = get().sites.findIndex((x) => x.id === id);
+      const sites = get().sites.filter((x) => x.id !== id);
+      set({ sites });
+      if (id === get().siteId) turnToSite(sites[Math.max(0, Math.min(at, sites.length - 1))]); // the one that takes its place in the list
+    });
   }
 
   /** Bring the history up to date. A failure is left for the next time. */
@@ -613,7 +856,7 @@ export function createApiEngine(store: StoreApi): ApiEngine {
     const n = ++refreshes;
     try {
       const requests = await client.listRequests(siteId);
-      if (n === refreshes && siteId === get().siteId) set(facts(requests));
+      if (n === refreshes && siteId === get().siteId) set(learn(siteId, requests));
     } catch { /* next time */ }
   }
 
@@ -643,18 +886,18 @@ export function createApiEngine(store: StoreApi): ApiEngine {
     const kept = before.ready ? draft : null;
     draft = null;
     const siteId = get().siteId as string;
-    const { model } = before;
-    const j = newJob(text, kept ? { revision: true, id: kept.id, model } : { model });
+    const { model, effort } = before;
+    const j = newJob(text, kept ? { revision: true, id: kept.id, model, effort } : { model, effort });
     job = j;
     set({ phase: 'queued', offerAgent: false, ...(kept ? {} : { openId: null }) });
     const shown = get().request;
     const send = async () => {
-      if (!kept) return client.createRequest(siteId, text, model);
+      if (!kept) return client.createRequest(siteId, text, model, effort);
       // A run that was just stopped may still hold the draft's branch.
       const asShown = await woundUp(kept.id);
       if (job !== j) return null; // stopped before it was sent
       if (!asShown) { await show(kept.id as string); set({ draft: text }); return null; }
-      return client.reviseRequest(kept.id as string, text, model);
+      return client.reviseRequest(kept.id as string, text, model, effort);
     };
     try {
       const sending = send();
@@ -711,8 +954,17 @@ export function createApiEngine(store: StoreApi): ApiEngine {
       live.newSession();
       if (!get().request) { drop(); draft = null; set({ openId: null, phase: null, offerAgent: false }); }
     },
-    dispose: () => { turn++; drop(); draft = null; live.dispose(); },
+    dispose: () => {
+      turn++;
+      drop();
+      draft = null;
+      for (const kept of [left, lists, agents, versions, seen, diffs]) kept.clear();
+      live.dispose();
+    },
     load,
+    loadAgain,
+    expectSite: (id) => { if (get().warm !== id) set({ warm: id }); },
+    expectRequest: (id) => { void expectRequest(id); },
     openSite,
     openRequest,
     connectSite,
@@ -722,6 +974,12 @@ export function createApiEngine(store: StoreApi): ApiEngine {
       if (!siteId) return;
       rememberModel(siteId, model);
       set({ model });
+    },
+    pickEffort: (effort) => {
+      const { siteId } = get();
+      if (!siteId) return;
+      rememberEffort(siteId, effort);
+      set({ effort });
     },
     askAgent,
     tick: () => {

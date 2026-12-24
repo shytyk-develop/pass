@@ -1,3 +1,4 @@
+import { HOLD_MS } from '../action';
 import { me } from '../session';
 import { idleChecks } from './data';
 import type {
@@ -52,7 +53,6 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
     const r = req || get().request;
     return r ? { reqLabel: 'Request #' + r.id + ' · “' + r.text + '”', branch: 'draft/req-' + r.id } : {};
   };
-  const keepLogs = (tab: WorkspaceState['tab']): WorkspaceState['tab'] => (get().tab === 'logs' ? 'logs' : tab);
 
   const busy = () => {
     const s = get();
@@ -67,6 +67,14 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
     set({ toast: { text, tag } });
     clearToastTimer();
     toastTimer = setTimeout(() => { const t = get().toast; if (t && t.tag === tag) set({ toast: null }); }, 3200);
+  };
+
+  let shipTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The result of shipping, on the Approve buttons for a moment. */
+  const shipEnded = (ship: 'done' | 'failed') => {
+    clearTimeout(shipTimer);
+    set({ ship });
+    shipTimer = setTimeout(() => { if (get().ship === ship) set({ ship: 'idle' }); }, HOLD_MS[ship]);
   };
 
   const closeThink = () => {
@@ -86,8 +94,8 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
     const reqId = s.reqId + 1;
     const req: Request = { id: reqId, text };
     set({
-      history: [req].concat(s.history), reqId, request: req, splitting: false, shipping: false, ready: false, stopped: false,
-      draft: '', asking: false, mode: 'live', tab: keepLogs('preview'), checks: idleChecks().map((c, i) => ({ ...c, status: i === 0 ? 'run' : 'wait', detail: i === 0 ? 'running…' : 'waiting' })),
+      history: [req].concat(s.history), reqId, request: req, splitting: false, shipping: false, ship: 'idle', ready: false, stopped: false,
+      draft: '', mode: 'live', checks: idleChecks().map((c, i) => ({ ...c, status: i === 0 ? 'run' : 'wait', detail: i === 0 ? 'running…' : 'waiting' })),
     });
     say({ kind: 'person', ...author(), text });
     say({ kind: 'think', reqId, done: false, lines: [], shown: 0 });
@@ -111,7 +119,7 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
 
   function revise(text: string) {
     const r = get().request as Request;
-    set({ draft: '', asking: false, mode: 'live', ready: false, splitting: true, checks: idleChecks().map((c, i) => ({ ...c, status: i === 0 ? 'run' : 'wait', detail: i === 0 ? 'running…' : 'waiting' })) });
+    set({ draft: '', mode: 'live', ready: false, splitting: true, ship: 'idle', checks: idleChecks().map((c, i) => ({ ...c, status: i === 0 ? 'run' : 'wait', detail: i === 0 ? 'running…' : 'waiting' })) });
     say({ kind: 'person', ...author(), text });
     group('Revision · ' + text);
     emit('review', me().short + ' asked for changes · “' + text + '”', rmeta());
@@ -133,17 +141,17 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
     const host = s.siteHost;
     const res = s.messages.filter((m) => m.kind === 'result' && m.reqId === s.request?.id).pop();
     if (res) patch(res.id, 'result', (m) => ({ ...m, shipped: v }));
-    const tab = keepLogs('preview');
     const at = clock();
     set((st) => ({
       cards: st.cards.map((c) => (ids.includes(c.id) ? { ...c, status: 'live' as const, ver: v } : c)),
-      version: v, mode: 'live', tab, asking: false, ready: false, shipping: false, previewUrl: null,
+      version: v, mode: 'live', ready: false, shipping: false, previewUrl: null,
       deployments: [{ v, title: title || (st.request ? st.request.text : 'Update'), who: who || me().short, at } satisfies Deployment, ...st.deployments],
       now: at,
     }));
     emit('deploy', 'Deployed v' + v + ' to ' + host, rmeta());
     say({ kind: 'deploy', text: 'Deployed v' + v + ' to ' + host, status: 'Deployed', ver: 'v' + v, detail: host, who: who || me().short });
     toast('v' + v + ' is live on ' + host);
+    shipEnded('done');
   }
 
   /** Ends the running work: closes thinking and open plan ranges, stops unfinished cards, says why.
@@ -183,10 +191,9 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
   function newSession() {
     if (busy() || get().awaiting) return;
     const ids = mine().filter((c) => c.status === 'review').map((c) => c.id);
-    const tab = keepLogs('preview');
     set((s) => ({
       messages: [], cards: s.cards.map((c) => (ids.includes(c.id) ? { ...c, status: 'discarded' as const } : c)),
-      request: null, ready: false, stopped: false, shipping: false, splitting: false, draft: '', asking: false, mode: 'live', tab, previewUrl: null,
+      request: null, ready: false, stopped: false, shipping: false, ship: 'idle', splitting: false, draft: '', mode: 'live', previewUrl: null,
       checks: idleChecks(),
     }));
   }
@@ -194,14 +201,13 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
   function rollback(target: number) {
     if (busy() || target >= get().version) return;
     const v = get().version + 1;
-    const tab = keepLogs('preview');
     const at = clock();
     const host = get().siteHost;
     set((s) => ({
       now: at,
       cards: s.cards.map((c) => (c.status === 'live' && (c.ver || 0) > target ? { ...c, status: 'reverted' as const } : c.status === 'reverted' && (c.ver || 0) <= target ? { ...c, status: 'live' as const } : c)),
       deployments: [{ v, title: 'Rollback to v' + target, who: me().short, at, rollback: true } satisfies Deployment, ...s.deployments],
-      version: v, mode: 'live', tab, previewUrl: null,
+      version: v, mode: 'live', previewUrl: null,
     }));
     group('Rollback to v' + target);
     emit('deploy', 'Rollback requested by ' + me().short + ' · v' + (v - 1) + ' → v' + target);
@@ -252,7 +258,7 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
         set((st) => ({ cards: st.cards.concat(made), next, splitting: false, awaiting: null }));
         emit('pass', 'Split into ' + made.length + (made.length > 1 ? ' tasks' : ' task') + ' · branch draft/req-' + r.id + (made.length > 1 ? ' · running in parallel' : ''), rm);
         made.forEach((c) => emit('pass', c.agent + ' ← ' + c.title, { ...rm, task: c.title, file: c.file }));
-        say({ kind: 'plan', reqId: r.id, range, revision: event.revision, text: event.text });
+        say({ kind: 'plan', reqId: r.id, range, revision: event.revision, text: event.text, model: event.model });
         return;
       }
       case 'plan.link': {
@@ -266,14 +272,14 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
         if (!c0 || !plan) return;
         const started = clock();
         upd(event.cardId, (c) => ({ ...c, status: 'working' }));
-        patch(plan.id, 'plan', (m) => ({ ...m, range: { ...m.range, [event.cardId]: { from: c0.log.length, to: null, t0: started, t1: null } } }));
+        patch(plan.id, 'plan', (m) => ({ ...m, range: { ...m.range, [event.cardId]: { from: c0.log.length, to: null, t0: started, t1: null, pace: event.pace } } }));
         emit(c0.agent, 'Started · ' + (c0.file ? c0.file + ' on ' : '') + (rm.branch || 'draft'), { ...rm, task: c0.title, file: c0.file });
         return;
       }
       case 'task.step': {
         const c0 = card(event.cardId);
         if (!c0) return;
-        upd(event.cardId, (c) => ({ ...c, log: c.log.concat(event.step), queue: c.queue.length ? c.queue : c.queue.concat(event.step) }));
+        upd(event.cardId, (c) => ({ ...c, log: c.log.concat({ ...event.step, t: clock() }), queue: c.queue.length ? c.queue : c.queue.concat(event.step) }));
         emit(c0.agent, event.step.text, { ...rm, task: c0.title, file: c0.file }, event.step.type === 'warn' ? 'warn' : 'info');
         return;
       }
@@ -303,7 +309,7 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
           chips: event.chips, checkLabel: event.checkLabel, checkDetail: event.checkDetail, model: event.model,
         });
         set({
-          mode: 'draft', tab: keepLogs('preview'), ready: true, splitting: false, shipping: false,
+          mode: 'draft', ready: true, splitting: false, shipping: false,
           previewUrl: event.previewUrl === undefined ? s.previewUrl : event.previewUrl,
           checks: get().checks.map((c) => (
             c.status === 'run' || c.status === 'wait'
@@ -344,12 +350,13 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
         say({ kind: 'text', text: event.text });
         return;
       case 'ship.start':
-        set({ shipping: true, asking: false });
+        set({ shipping: true, ship: 'busy' });
         group('Deploy v' + (s.version + 1));
         emit('deploy', 'Approved by ' + me().short + ' · promoting ' + (rm.branch || 'draft') + ' to production', rm);
         return;
       case 'ship.failed':
         set({ shipping: false });
+        shipEnded('failed');
         say({ kind: 'text', text: event.text });
         return;
       case 'deployed':
@@ -369,6 +376,6 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
     ingest,
     // Nothing outside the page carries the work on, so it ended with the reload.
     resume: () => { if (unfinished(get())) ingest({ type: 'failed', text: 'the page was reloaded while Pass was working' }); },
-    dispose: clearToastTimer,
+    dispose: () => { clearToastTimer(); clearTimeout(shipTimer); set({ ship: 'idle' }); },
   };
 }

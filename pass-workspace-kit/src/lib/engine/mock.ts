@@ -126,6 +126,17 @@ export function createMockEngine(store: StoreApi): Engine {
     });
   }
 
+  /** Shipping takes a moment here too. A reload in between leaves the draft in review. */
+  function approve() {
+    const s = get();
+    if (!s.ready || s.shipping || !mine().some((c) => c.status === 'review')) return;
+    live.ingest({ type: 'ship.start' });
+    later(1600, () => {
+      emit('build', 'Production build');
+      live.ingest({ type: 'deployed', v: get().version + 1 });
+    });
+  }
+
   function submit(text: string) {
     const before = get();
     live.submit(text);
@@ -138,6 +149,7 @@ export function createMockEngine(store: StoreApi): Engine {
   return {
     ...live,
     submit,
+    approve,
     revise: (text) => submit(text),
     answer: (opt) => {
       if (typeof opt === 'string') return submit(opt);
@@ -146,6 +158,6 @@ export function createMockEngine(store: StoreApi): Engine {
       if (waiting && !get().awaiting) answered(opt);
     },
     stop: () => { clear(); live.stop(); },
-    dispose: () => { clear(); live.dispose(); },
+    dispose: () => { clear(); if (get().shipping) set({ shipping: false }); live.dispose(); },
   };
 }

@@ -1,12 +1,11 @@
 // Workspace SVG icons.
 import { useId, type CSSProperties } from 'react';
+import { LOGO_BACK, LOGO_FRONT, LOGO_VIEW_BOX } from '@/lib/logo-shape';
+import { inPhase } from '@/lib/phase';
 
 type P = { size?: number; className?: string; style?: CSSProperties; stroke?: string; sw?: number };
 
-/** Pass logo, traced from pass-logo.png. The same shape is in src/app/icon.svg. Made for dark backgrounds. */
-export const LOGO_VIEW_BOX = '355 332 542 542';
-export const LOGO_BACK = 'M613 337Q628 328 643 336L875 464Q882 468 885 473L781 525Q768 532 755 525L643 463Q628 455 613 463L514 517Q498 526 498 545L498 660Q498 677 512 684L524 690L524 819L386 743Q367 732 367 711L367 491Q367 470 386 460Z';
-export const LOGO_FRONT = 'M885 498L885 713Q885 735 867 745L650 868Q632 878 614 868L550 834L550 707L617 745Q636 753 636 735L636 640Q636 622 652 614Z';
+export { LOGO_BACK, LOGO_FRONT, LOGO_VIEW_BOX };
 
 /** Fills of the two parts: `id`a for the back, `id`b for the front. Goes inside <defs>. */
 export function LogoGradients({ id }: { id: string }) {
@@ -40,7 +39,7 @@ export function Logo({ size = 24, splashTarget = false }: { size?: number; splas
 /** Spinner: soft ring + accent arc. `current` draws the arc in currentColor (status chip). */
 export function Spinner({ size = 13, current = false }: { size?: number; current?: boolean }) {
   return (
-    <svg className="spin" width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <svg ref={inPhase} className="spin" width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <circle cx="12" cy="12" r="9" style={{ stroke: 'var(--accent-soft)' }} strokeWidth="3" />
       {current
         ? <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
@@ -63,7 +62,15 @@ function Stroke({ d, size = 14, className, style, stroke = 'currentColor', sw = 
 }
 
 export const Check = (p: P) => <Stroke d="M20 6 9 17l-5-5" {...p} />;
-export const UpDown = (p: P) => <Stroke d="m7 15 5 5 5-5M7 9l5-5 5 5" {...p} />;
+/** A file with something added and something taken away. */
+export const FileDiff = (p: P) => <Stroke d={['M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z', 'M9 10h6M12 13V7M9 17h6']} {...p} />;
+/** A shipping container: one version of the site, packed and delivered. */
+export const Container = (p: P) => (
+  <Stroke
+    d={['M22 7.7c0-.6-.4-1.2-.8-1.5l-6.3-3.9a1.72 1.72 0 0 0-1.7 0l-10.3 6c-.5.2-.9.8-.9 1.4v6.6c0 .5.4 1.2.8 1.5l6.3 3.9a1.72 1.72 0 0 0 1.7 0l10.3-6c.5-.3.9-1 .9-1.5Z', 'M10 21.9V14L2.1 9.1', 'm10 14 11.9-6.9', 'M14 19.8v-8.1', 'M18 17.5V9.4']}
+    {...p}
+  />
+);
 export const Plus = (p: P) => <Stroke d="M12 5v14M5 12h14" join={false} {...p} />;
 export const Search = (p: P) => <Stroke d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-4.3-4.3" join={false} {...p} />;
 export const Pencil = (p: P) => <Stroke d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" {...p} />;
@@ -82,6 +89,9 @@ export const Lines = (p: P) => <Stroke d="M4 6h16M4 12h10M4 18h13" {...p} />;
 export const Revert = (p: P) => <Stroke d={['M3 12a9 9 0 1 0 3-6.7L3 8', 'M3 3v5h5']} {...p} />;
 export const ArrowUp = (p: P) => <Stroke d="M12 19V5M5 12l7-7 7 7" {...p} />;
 export const ArrowUpRight = (p: P) => <Stroke d="M7 17 17 7M8 7h9v9" join={false} {...p} />;
+export const Monitor = (p: P) => <Stroke d={['M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z', 'M8 21h8M12 17v4']} {...p} />;
+export const Tablet = (p: P) => <Stroke d={['M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z', 'M12 18h.01']} {...p} />;
+export const Phone = (p: P) => <Stroke d={['M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z', 'M12 18h.01']} {...p} />;
 export const Close = (p: P & { ariaLabel?: string }) => <Stroke d="M18 6 6 18M6 6l12 12" join={false} {...p} />;
 export const ArrowLeft = (p: P) => <Stroke d="M19 12H5M11 6l-6 6 6 6" join={false} {...p} />;
 export const Trash = (p: P) => <Stroke d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5" {...p} />;
@@ -131,6 +141,17 @@ export function Cup() {
       <ellipse cx="80" cy="52" rx="36" ry="7" fill="#b98a5e" />
       <path d="M116 60c18 0 18 22-2 22" />
       <path d="M70 40c-6-8 6-12 0-20M90 40c-6-8 6-12 0-20" strokeOpacity="0.35" />
+    </svg>
+  );
+}
+
+/** Claude's own color. */
+export const CLAY = '#d97757';
+/** The logo of Claude. Gray while it is not connected. */
+export function ClaudeMark({ size = 28, on = true }: { size?: number; on?: boolean }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" className="block flex-none" style={{ fill: on ? CLAY : '#5f5f5f', transition: 'fill .5s ease' }} aria-hidden="true">
+      <path d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z" />
     </svg>
   );
 }

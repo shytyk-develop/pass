@@ -1,10 +1,12 @@
+import { bindResult } from '@/lib/focus';
 import { engine, ui } from '@/lib/store';
 import type { ResultVM } from '@/lib/view/thread';
+import { ActionButton } from '../ActionButton';
 import { ArrowRight, Check, OkBadge, SoftOk, Warn } from '../icons';
 
 export function ResultCard({ r }: { r: ResultVM }) {
   return (
-    <div className="ease border rounded-[12px] bg-surface overflow-hidden" style={{ borderColor: r.resBorder }}>
+    <div ref={r.isActive ? bindResult : undefined} tabIndex={-1} className="ease border rounded-[12px] bg-surface overflow-hidden outline-none" style={{ borderColor: r.resBorder }}>
       <div className="ease h-[44px] px-[14px] border-b border-line-soft flex items-center gap-[10px]" style={{ background: r.resHead }}>
         {r.isActive && <span className="w-[8px] h-[8px] flex-none rounded-full bg-accent" style={{ boxShadow: '0 0 0 4px rgba(255,255,255,0.07)' }} />}
         {r.isIdle && <span className="w-[8px] h-[8px] flex-none rounded-full bg-accent" />}
@@ -15,7 +17,7 @@ export function ResultCard({ r }: { r: ResultVM }) {
       </div>
       {r.changes.map((ch) => (
         <button
-          key={ch.key} onClick={() => ui.setTab('changes')}
+          key={ch.key} onClick={() => ui.openPanel('changes')}
           className="row ease w-full min-h-[44px] py-[8px] px-[14px] flex items-center gap-[10px] text-left"
           style={{ borderTop: ch.sep, background: 'transparent' }}
         >
@@ -40,15 +42,15 @@ export function ResultCard({ r }: { r: ResultVM }) {
           <Warn size={13} className="flex-none" /><span className="min-w-0">{w}</span>
         </div>
       ))}
-      {r.isActive && (
-        <div className="py-[12px] px-[14px] border-t border-line-soft flex items-center gap-[8px] flex-wrap">
-          <button onClick={() => engine.approve()} className="h-[36px] px-[14px] rounded-[8px] border-0 bg-accent text-on-accent font-semibold text-[13px] flex items-center gap-[6px]">
+      {(r.isActive || r.ship !== 'idle') && (
+        <div className={'py-[12px] px-[14px] border-t border-line-soft flex items-center gap-[8px] flex-wrap' + (r.ship === 'done' ? ' leaves' : '')}>
+          <ActionButton status={r.ship} onClick={() => engine.approve()} busy="Shipping…" done={r.shipped} failed="Didn’t ship">
             <Check size={13} sw={2.6} />Approve and ship
-          </button>
-          <button onClick={() => ui.setTab('changes')} className="h-[36px] px-[12px] rounded-[8px] border border-line bg-transparent text-[13px]">View changes</button>
+          </ActionButton>
+          <button onClick={() => ui.openPanel('changes')} className="h-[36px] px-[12px] rounded-[8px] border border-line bg-transparent text-[13px]">View changes</button>
         </div>
       )}
-      {r.isShipped && (
+      {r.isShipped && r.ship === 'idle' && (
         <div className="rise py-[11px] px-[14px] border-t border-line-soft flex items-center gap-[8px] text-[13px] text-muted">
           <Check size={13} sw={2.6} stroke="none" className="flex-none" style={{ stroke: 'var(--ok)' }} />{r.shippedText}
         </div>

@@ -6,15 +6,18 @@ import { mockSeed } from './engine/mock-data';
 import { useMockSite } from './engine/mock-site';
 import { createApiEngine } from './engine/api';
 import { createMockEngine } from './engine/mock';
-import type { Engine, LogSrc, Mode, Tab, WorkspaceState } from './engine/types';
-import { focus, scrollPreviewTop, scrollToAgent } from './focus';
-import { DEFAULT_MODEL } from './models';
+import type { Engine, LogSrc, Mode, Panel, WorkspaceState } from './engine/types';
+import { focus, showResult } from './focus';
+import { DEFAULT_EFFORT, DEFAULT_MODEL } from './models';
+
+/** The Logs window as it opens: the open request, nothing filtered out. */
+const ALL_LINES = { logAll: false, logSrc: 'all', logQ: '', logWarn: false, logOpen: null } as const;
 
 export function fresh(now = Date.now()): WorkspaceState {
   return {
-    draft: '', version: 0, next: 1, reqId: 0, request: null, splitting: false, shipping: false, ready: false, awaiting: null, stopped: false,
-    mode: 'live', tab: 'preview', open: {}, toast: null, asking: false,
-    logSrc: 'all', logQ: '', logWarn: false, logOpen: null, history: [], navQ: '',
+    draft: '', version: 0, next: 1, reqId: 0, request: null, splitting: false, shipping: false, ship: 'idle', ready: false, awaiting: null, stopped: false,
+    mode: 'live', panel: null, open: {}, toast: null,
+    ...ALL_LINES, history: [], navQ: '',
     deployments: [],
     cards: [],
     messages: [],
@@ -25,7 +28,7 @@ export function fresh(now = Date.now()): WorkspaceState {
     siteName: ENGINE === 'mock' ? SITE.name : '',
     siteHost: ENGINE === 'mock' ? SITE.host : '',
     sites: [], siteId: null, requests: [], openId: null, load: ENGINE === 'mock' ? 'ready' : 'loading', adding: false, removing: null,
-    model: DEFAULT_MODEL, phase: null, agent: null, agentError: '', offerAgent: false,
+    model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, phase: null, agent: null, agentError: '', offerAgent: false, turning: false, still: 0, warm: null, reloads: {},
     now,
     mc: 0,
     lid: 0,
@@ -36,7 +39,7 @@ export function fresh(now = Date.now()): WorkspaceState {
 /** What survives a page reload in the demo. Timers, the typed text and search fields do not. */
 const saved = (s: WorkspaceState) => ({
   messages: s.messages, logs: s.logs, cards: s.cards, deployments: s.deployments, history: s.history,
-  version: s.version, request: s.request, reqId: s.reqId, next: s.next, mode: s.mode, tab: s.tab,
+  version: s.version, request: s.request, reqId: s.reqId, next: s.next, mode: s.mode,
   awaiting: s.awaiting, ready: s.ready, stopped: s.stopped, previewUrl: s.previewUrl,
   mc: s.mc, lid: s.lid, // last message and log ids: new ones must not repeat them
   mockSite: useMockSite.getState(), // href and the page changes of the mock site
@@ -75,24 +78,18 @@ export const engine: Engine = api ?? createMockEngine({ get, set });
 export const ui = {
   setDraft: (draft: string) => set({ draft }),
   setNavQ: (navQ: string) => set({ navQ }),
-  setLogQ: (logQ: string) => set({ logQ, logOpen: null }),
-  setTab: (tab: Tab) => set({ tab }),
+  openPanel: (panel: Panel) => set({ panel, ...(panel === 'logs' ? ALL_LINES : {}) }),
+  togglePanel: (panel: Panel) => { if (get().panel === panel) ui.closePanel(); else ui.openPanel(panel); },
+  closePanel: () => set({ panel: null }),
   setMode: (mode: Mode) => set({ mode }),
   setOpen: (key: string, value: boolean) => set((s) => ({ open: { ...s.open, [key]: value } })),
-  openLogs: (logSrc: LogSrc) => set({ tab: 'logs', logSrc, logWarn: false, logQ: '', logOpen: null }),
-  pickLogSrc: (logSrc: LogSrc) => set({ logSrc, logOpen: null }),
-  clearLogSrc: () => set({ logSrc: 'agents' }),
-  clearLogFilters: () => set({ logSrc: 'all', logQ: '', logWarn: false }),
-  toggleWarn: () => set((s) => ({ logWarn: !s.logWarn, logOpen: null })),
+  /** The lines of one source, of every request in the chat. */
+  openLogs: (logSrc: LogSrc) => set({ panel: 'logs', ...ALL_LINES, logAll: true, logSrc }),
+  filterLogs: (filter: Partial<Pick<WorkspaceState, 'logAll' | 'logSrc' | 'logQ' | 'logWarn'>>) => set({ ...filter, logOpen: null }),
+  clearLogFilters: () => set((s) => ({ ...ALL_LINES, logAll: s.logAll })),
   toggleLogOpen: (id: number) => set((s) => ({ logOpen: s.logOpen === id ? null : id })),
-  toggleLogs: () => set((s) => ({ tab: s.tab === 'logs' ? 'preview' : 'logs' })),
-  askChanges: () => { set({ asking: true }); focus('composer'); },
-  showLiveSite: () => {
-    set({ tab: 'preview', mode: 'live' });
-    scrollPreviewTop();
-  },
-  /** Bring the Claude card on screen, where its setup goes on. */
-  showAgent: () => { set({ tab: 'preview' }); scrollToAgent(); },
+  /** Bring the draft that waits for approval on screen, in the chat. */
+  showResult,
   answerOption: (n: number) => {
     const s = get();
     const m = s.messages.find((x) => x.id === s.awaiting);
@@ -111,9 +108,9 @@ export const ui = {
   },
   focusSearch: () => focus('search'),
   tick: () => { set({ now: Date.now() }); api?.tick(); },
-  rollbackPrev: () => { const p = get().deployments[1]; if (p) engine.rollback(p.v); },
   setAdding: (adding: boolean) => set({ adding }),
-  setRemoving: (removing: string | null) => set({ removing }),
+  /** The site itself is kept: its window stays open for a moment after the site is gone. */
+  setRemoving: (id: string | null) => set((s) => ({ removing: s.sites.find((x) => x.id === id) ?? null })),
   /** Load the workspace: from the backend, or in the demo from localStorage, which is read synchronously. */
   restore: () => {
     if (api) { void api.load(); return; }
@@ -123,3 +120,6 @@ export const ui = {
   /** Stop timers and polling; the saved workspace stays. */
   leave: () => { engine.dispose(); set({ toast: null }); },
 };
+
+// The windows tell about the open site. With another one they close.
+useWorkspace.subscribe((s, before) => { if (s.siteId !== before.siteId && s.panel) ui.closePanel(); });

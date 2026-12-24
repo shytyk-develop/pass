@@ -1,54 +1,31 @@
 'use client';
 import { ENGINE } from '@/lib/config';
-import { useView } from '@/lib/view';
-import { barView } from '@/lib/view/bar';
-import { logLines, logsView } from '@/lib/view/logs';
-import { diffsView, previewView, topBarView } from '@/lib/view/preview';
-import { bindPreviewScroll } from '@/lib/focus';
 import { useWorkspace } from '@/lib/store';
-import { AgentCard } from './AgentCard';
-import { BottomBar } from './BottomBar';
+import { useView } from '@/lib/view';
+import { previewView, topBarView } from '@/lib/view/preview';
+import { PageBones, Veil } from '../Veil';
 import { CafeSite } from './CafeSite';
-import { SitePreview } from './SitePreview';
-import { ChangesTab } from './ChangesTab';
-import { ChecksCard } from './ChecksCard';
-import { DeploymentsCard } from './DeploymentsCard';
-import { LogsTab } from './LogsTab';
+import { DOCK_ROOM, DockBar } from './Dock';
 import { PreviewTopBar } from './PreviewTopBar';
+import { SitePreview } from './SitePreview';
 
 export function PreviewPanel() {
-  const tab = useWorkspace((s) => s.tab);
-  const site = useWorkspace((s) => s.sites.find((x) => x.id === s.siteId));
-  const v = useView((s, d) => {
-    const diffs = diffsView(d);
-    return {
-      top: topBarView(s, d, diffs.length, logLines(s).length),
-      preview: previewView(s, d),
-      diffs,
-      logs: s.tab === 'logs' ? logsView(s, d) : null,
-      bar: barView(s, d),
-    };
-  });
-  const p = v.preview;
+  const siteId = useWorkspace((s) => s.siteId);
+  const turning = useWorkspace((s) => s.turning);
+  const covered = useWorkspace((s) => s.panel !== null);
+  const v = useView((s, d) => ({ top: topBarView(s, d), pv: previewView(s, d).pv }));
   return (
-    <section className="flex-1 min-w-0 flex flex-col min-h-0 bg-bg">
-      <PreviewTopBar v={v.top} />
-      <div ref={bindPreviewScroll} className="flex-1 min-h-0 overflow-y-auto p-[24px] relative">
-        {tab === 'preview' && (
-          <div className="max-w-[860px] mx-auto">
-            {ENGINE === 'mock' ? <CafeSite /> : <SitePreview pv={p.pv} />}
-            <p className="mt-[12px] text-center text-[13px] text-muted">{p.pv.caption}</p>
-            <div className="mt-[22px] grid grid-cols-[repeat(auto-fit,minmax(min(320px,100%),1fr))] gap-[14px] items-start">
-              {site && <AgentCard key={site.id} site={site} />}
-              <ChecksCard checks={p.checks} checksFor={p.checksFor} checksColor={p.checksColor} />
-              <DeploymentsCard deploys={p.deploys} host={p.host} />
-            </div>
-          </div>
-        )}
-        {tab === 'changes' && <ChangesTab diffs={v.diffs} />}
-        {tab === 'logs' && v.logs && <LogsTab v={v.logs} />}
+    <section aria-label="Site" className="flex-1 min-w-0 flex flex-col min-h-0 bg-bg">
+      <PreviewTopBar v={v.top} turning={turning} />
+      <div className="flex-1 min-h-0 relative" style={{ container: 'dock / size' }}>
+        {/* The bar's room is kept free, so it covers nothing. An open window lies over this without touching its size. */}
+        <div className="absolute inset-x-0 top-0 pt-[16px] px-[16px]" style={{ bottom: DOCK_ROOM }} inert={covered}>
+          {ENGINE === 'mock' ? <CafeSite /> : <SitePreview pv={v.pv} />}
+          <Veil on={turning} className="inset-x-[16px] top-[16px] bottom-0 rounded-[12px] !bg-surface shadow-[0_0_0_1px_var(--line)]"><PageBones /></Veil>
+        </div>
+        {/* Another site's bar is another bar: its words do not turn into these. */}
+        <DockBar key={siteId} />
       </div>
-      <BottomBar bar={v.bar} />
     </section>
   );
 }
