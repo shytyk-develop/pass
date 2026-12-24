@@ -1,13 +1,17 @@
-import type { ClaudeModel } from '../models';
+import type { ActionStatus } from '../action';
+import type { ClaudeEffort, ClaudeModel } from '../models';
 import type { ApiAgent, ApiSite, ApiStatus, ApiSummary } from './client';
 
 export type StepType = 'read' | 'search' | 'edit' | 'check' | 'warn' | 'run';
-export type Step = { type: StepType; text: string };
+/** What goes on between two real steps of Claude's run: see view/activity.ts. */
+export type Stage = 'queue' | 'setup' | 'work' | 'save' | 'deploy' | 'build';
+export type Step = { type: StepType; text: string; /** When it was done. */ t?: number; /** The stage that begins with it. */ starts?: Stage };
 
 export type CardStatus = 'todo' | 'working' | 'review' | 'live' | 'reverted' | 'stopped' | 'discarded';
 
-export type DiffSign = ' ' | '+' | '-';
-export type DiffHunk = { file: string; stats: string; lines: [DiffSign, string][] };
+/** `@` stands where lines are left out; its text is the number of the next line. */
+export type DiffSign = ' ' | '+' | '-' | '@';
+export type DiffHunk = { file: string; stats: string; lines: [DiffSign, string][]; /** The whole file is new, or was deleted. */ is?: 'new' | 'gone' };
 
 export type Card = {
   id: number;
@@ -24,14 +28,14 @@ export type Card = {
   diffHunks?: DiffHunk[];
 };
 
-export type Range = { from: number | null; to: number | null; t0?: number; t1?: number | null; stopped?: true };
+export type Range = { from: number | null; to: number | null; t0?: number; t1?: number | null; stopped?: true; /** Expected seconds of work. */ pace?: number };
 
 export type Option = { key: string; label: string; sub: string; href?: string };
 
 export type PersonMessage = { kind: 'person'; who: string; initials: string; avatar?: string | null; text: string };
 export type ThinkMessage = { kind: 'think'; reqId: number; done: boolean; lines: string[]; shown: number; dur?: number };
 export type AskMessage = { kind: 'ask'; reqId: number; q: string; sub: string; options: Option[]; answer: string | null };
-export type PlanMessage = { kind: 'plan'; reqId: number; text: string; range: Record<number, Range>; revision?: boolean; /** The run on GitHub. */ href?: string };
+export type PlanMessage = { kind: 'plan'; reqId: number; text: string; range: Record<number, Range>; revision?: boolean; /** The run on GitHub. */ href?: string; /** The Claude that works on it, when it is known. */ model?: ClaudeModel };
 export type ResultMessage = {
   kind: 'result';
   reqId: number;
@@ -59,13 +63,14 @@ export type LogGroup = { id: number; t: number; group: true; text: string };
 export type LogLine = { id: number; t: number; group?: false; src: string; text: string; lvl: LogLevel } & LogMeta;
 export type LogEntry = LogGroup | LogLine;
 
-export type Deployment = { v: number; title: string; who: string; at: number; rollback?: boolean };
+export type Deployment = { v: number; /** The request it came from. */ id?: string; title: string; who: string; at: number; rollback?: boolean };
 
 export type Request = { id: number; text: string };
 export type Toast = { text: string; tag: number };
 
 export type Mode = 'live' | 'draft';
-export type Tab = 'preview' | 'changes' | 'logs';
+/** The windows of the bar under the preview. */
+export type Panel = 'claude' | 'changes' | 'preview' | 'deploys' | 'logs';
 export type LogSrc = 'all' | 'pass' | 'agents' | 'build' | 'deploy' | 'claude' | `agent-${number}`;
 
 export type CheckStatus = 'idle' | 'run' | 'wait' | 'pass' | 'fail';
@@ -83,10 +88,10 @@ export type EngineEvent =
   | { type: 'think.progress'; lines: string[] }
   | { type: 'think.done'; lines?: string[] }
   | { type: 'ask'; q: string; sub: string; options: Option[] }
-  | { type: 'plan'; text: string; revision?: boolean; tasks: PlanTaskInput[] }
+  | { type: 'plan'; text: string; revision?: boolean; tasks: PlanTaskInput[]; model?: ClaudeModel }
   /** Where the latest plan is carried out. */
   | { type: 'plan.link'; href: string }
-  | { type: 'task.start'; cardId: number }
+  | { type: 'task.start'; cardId: number; pace?: number }
   | { type: 'task.step'; cardId: number; step: Step }
   | { type: 'task.done'; cardId: number }
   | { type: 'draft.ready'; warns?: string[]; previewUrl?: string | null; chips?: string[]; checkLabel?: string; checkDetail?: string; model?: ClaudeModel }
@@ -114,16 +119,20 @@ export type WorkspaceState = {
   request: Request | null;
   splitting: boolean;
   shipping: boolean;
+  /** The same for the Approve buttons: the result stays on them for a moment. */
+  ship: ActionStatus;
   ready: boolean;
   awaiting: number | null;
   stopped: boolean;
   mode: Mode;
-  tab: Tab;
+  /** The open window; null while there is only the bar. */
+  panel: Panel | null;
   open: Record<string, boolean>;
   toast: Toast | null;
-  asking: boolean;
   history: Request[];
   navQ: string;
+  /** The Logs window shows everything there is, not only the open request. */
+  logAll: boolean;
   logSrc: LogSrc;
   logQ: string;
   logWarn: boolean;
@@ -150,19 +159,28 @@ export type WorkspaceState = {
   /** The request on screen; null for a new one. */
   openId: string | null;
   load: 'loading' | 'ready' | { error: string };
-  /** The Claude for the next message, remembered for each site. */
+  /** Another site takes the place of one that was removed, or a new one was added: its shape is shown for a moment. */
+  turning: boolean;
+  /** The Claude for the next message and how hard it thinks, remembered for each site. */
   model: ClaudeModel;
+  effort: ClaudeEffort;
   /** The backend's status of the request on screen. */
   phase: ApiStatus | null;
   /** Claude in the site's GitHub Actions; null until the backend has looked. */
   agent: ApiAgent | null;
   agentError: string;
+  /** Messages up to this id were there when the conversation was opened. Only later ones come in with motion. */
+  still: number;
+  /** The site the pointer is on: its page is loaded ahead. */
+  warm: string | null;
+  /** How often each site went live since this page was loaded: its live preview is then loaded again. */
+  reloads: Record<string, number>;
   /** A request was not sent because Claude is not set up: offer to do that. */
   offerAgent: boolean;
   /** The “Add site” window is open. */
   adding: boolean;
   /** The site that the “Remove site” window asks about. */
-  removing: string | null;
+  removing: ApiSite | null;
 };
 
 export interface Engine {

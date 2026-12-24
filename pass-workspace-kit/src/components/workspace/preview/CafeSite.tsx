@@ -13,7 +13,7 @@ export function CafeSite() {
   const m = useMockSite();
   const pv = cafeView(s, m);
   return (
-    <div className="ease rounded-[12px] overflow-hidden" style={{ background: '#f7f4ee', color: '#1f1b16', boxShadow: '0 0 0 1px var(--line), 0 30px 80px -30px rgba(0,0,0,0.9)' }}>
+    <div className="ease h-full rounded-[12px] overflow-x-hidden overflow-y-auto" style={{ background: '#f7f4ee', color: '#1f1b16', boxShadow: '0 0 0 1px var(--line), 0 30px 80px -30px rgba(0,0,0,0.9)' }}>
       <div
         className="ease h-[60px] px-[28px] flex items-center gap-[22px] text-[14px]"
         style={{ background: pv.headerBg, color: pv.headerFg, borderBottom: '1px solid rgba(31,27,22,0.08)', outline: pv.darkOl, outlineOffset: '-4px' }}
@@ -61,7 +61,7 @@ export function CafeSite() {
           </div>
         </div>
       )}
-      <div className="px-[28px] pb-[32px] grid grid-cols-[repeat(3,minmax(0,1fr))] gap-[12px] text-[13px]">
+      <div className="px-[28px] pb-[32px] grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-[12px] text-[13px]">
         {MENU.map(([name, price]) => (
           <div key={name} className="p-[14px] rounded-[10px] flex" style={{ background: '#fdfbf7', border: '1px solid rgba(31,27,22,0.07)' }}>
             <span>{name}</span><span className="ml-auto" style={{ color: '#7b7266' }}>{price}</span>

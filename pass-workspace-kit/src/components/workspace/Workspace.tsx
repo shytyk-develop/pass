@@ -13,11 +13,13 @@ const isTyping = (t: EventTarget | null) =>
 
 export function Workspace() {
   const adding = useWorkspace((s) => s.adding);
-  const removing = useWorkspace((s) => s.sites.find((x) => x.id === s.removing));
-  // Shortcuts the UI shows: ⌘K / Ctrl+K search, N new request. 1–3 answer an open question from anywhere.
+  const removing = useWorkspace((s) => s.removing);
+  // Shortcuts the UI shows: ⌘K / Ctrl+K search, N new request, Escape closes the window over the preview. 1–3 answer an open question from anywhere.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (useWorkspace.getState().adding || useWorkspace.getState().removing) return; // the window on top has the keyboard
+      // A menu on top has kept its Escape to itself.
+      if (e.key === 'Escape' && !e.isComposing && useWorkspace.getState().panel) { e.preventDefault(); ui.closePanel(); return; }
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         ui.focusSearch();
@@ -63,7 +65,7 @@ export function Workspace() {
   }, []);
 
   return (
-    <div className="bg-bg text-text h-screen min-h-[640px] flex font-sans text-[14px] leading-[21px] antialiased overflow-hidden">
+    <div className="bg-bg text-text h-dvh flex font-sans text-[14px] leading-[21px] antialiased overflow-hidden">
       <Sidebar />
       <ThreadPanel />
       <PreviewPanel />

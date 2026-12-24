@@ -19,6 +19,7 @@
   --color-ok: var(--ok);
   --color-warn: var(--warn);
   --color-danger: var(--danger);
+  --color-danger-strong: var(--danger-strong);
   --font-sans: var(--font-golos), "Helvetica Neue", Arial, sans-serif;
   --font-mono: var(--font-jetbrains), ui-monospace, monospace;
 }
@@ -30,7 +31,7 @@
   --text:#ededed; --text-2:#c7c7c7; --muted:#a1a1a1; --subtle:#858585;
   --accent:#ededed; --on-accent:#0a0a0a; --accent-text:#d4d4d4;
   --accent-soft:rgba(255,255,255,0.07); --accent-line:rgba(255,255,255,0.28);
-  --ok:#3ecf8e; --warn:#f5a623; --danger:#e5484d;
+  --ok:#3ecf8e; --warn:#f5a623; --danger:#e5484d; --danger-strong:#d13438; /* behind white text */
 }
 /* element resets sit in the base layer so Tailwind utilities (mt-*, text-*) still apply */
 @layer base {
@@ -44,18 +45,200 @@ button:disabled{cursor:default}
 .mono{font-family:var(--font-jetbrains),ui-monospace,monospace}
 .rise{animation:rise .45s cubic-bezier(.22,1,.36,1) both}
 .spin{animation:spin .9s linear infinite}
-.shimmer{background:linear-gradient(90deg,#6b6b6b 0%,#ededed 45%,#6b6b6b 90%);background-size:220% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shimmer 1.8s linear infinite}
+/* Work that is going on. What loops moves by transform alone (see Glow), and all loops keep time (see lib/phase.ts). */
+.glow{position:relative;display:inline-block}
+.glow-window{position:absolute;inset:0;overflow:hidden;color:#fff;-webkit-mask-image:linear-gradient(90deg,transparent,#000 50%,transparent);mask-image:linear-gradient(90deg,transparent,#000 50%,transparent);transition:opacity .45s ease;animation:glow-window 2.4s linear infinite}
+.glow-window::before{content:attr(data-text);position:absolute;inset:0;animation:glow-text 2.4s linear infinite}
+.glow-window[data-on=false]{opacity:0}
+@keyframes glow-window{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+@keyframes glow-text{from{transform:translateX(100%)}to{transform:translateX(-100%)}}
+/* Rows of a list: the room opens and closes on the same curve, so a row that comes and one that goes cancel out. */
+.fold,.grow-row{--glide:cubic-bezier(.32,.72,0,1);transition:grid-template-rows .5s var(--glide)}
+.grow-row[data-added=true]{animation:grow .5s var(--glide)}
+.grow-row[data-added=true] .grow-in{animation:grow-in .55s var(--glide) backwards}
+.grow-in{transition:opacity .3s ease,transform .5s var(--glide)}
+.grow-row[data-gone=true] .grow-in{transform:translateY(-10px)}
+@keyframes grow{from{grid-template-rows:0fr}}
+@keyframes grow-in{from{opacity:0;transform:translateY(12px)}}
+.step-text{transition:color .45s ease}
+.step-dots,.step-spin,.step-icon{transition:opacity .3s ease,transform .45s cubic-bezier(.34,1.45,.64,1)}
+.step-dots[data-on=false]{opacity:0}
+.step-spin[data-on=false],.step-icon[data-on=false]{opacity:0;transform:scale(.4)}
+.step-tick{stroke-dasharray:1 1.2}
+.grow-row[data-added=true] .step-tick{animation:step-tick .45s cubic-bezier(.4,0,.2,1) .18s backwards}
+@keyframes step-tick{from{stroke-dashoffset:1.1}}
+.line{transition:opacity .3s ease,transform .5s cubic-bezier(.32,.72,0,1)}
+.line[data-added=true]{animation:grow-in .5s cubic-bezier(.32,.72,0,1) backwards}
+.line[data-gone=true]{transform:translateY(-12px)}
+.appear{animation:appear .5s ease backwards}
+.backdrop{fill:rgba(255,255,255,.012);stroke:rgba(255,255,255,.13);stroke-width:1;-webkit-mask-image:linear-gradient(#000 20%,transparent 95%);mask-image:linear-gradient(#000 20%,transparent 95%)}
+.backdrop[data-on=false]{opacity:0;transform:scale(1.06)}
+.backdrop[data-leaves=true]{transition:opacity .6s ease,transform .8s cubic-bezier(.22,1,.36,1)}
+@media (prefers-reduced-motion:reduce){.backdrop{transition:none !important}}
+/* The Claude for the next message, see ClaudePicker. The slider opens to the right, and what is there steps aside. */
+.pick-name{grid-area:1/1;opacity:0;transition:opacity .22s ease}
+.pick-name[data-on=true]{opacity:1;transition-delay:.08s}
+/* The name of the effort: only the letters take the colour. */
+.drum{display:grid;justify-items:center;margin:0 -8px;padding:0 8px;perspective:180px;-webkit-mask-image:linear-gradient(transparent,#000 6px,#000 calc(100% - 6px),transparent);mask-image:linear-gradient(transparent,#000 6px,#000 calc(100% - 6px),transparent)}
+.drum>*{grid-area:1/1}
+.level{transform-origin:50% 50% -11px;backface-visibility:hidden}
+.level[data-level=low]{color:var(--muted)}
+.level[data-level=high]{color:#f0b45a}
+.level[data-level=xhigh]{color:#ff8a4c}
+.level[data-level=max]{color:transparent;background:linear-gradient(100deg,#ff5a4f 38%,#ffd6c8 50%,#ff5a4f 62%) 100% 0/260% 100%;-webkit-background-clip:text;background-clip:text;animation:level-shine 2.6s cubic-bezier(.45,0,.25,1) infinite}
+.level[data-turn=in]{animation:level-in .36s cubic-bezier(.22,1,.36,1)}
+.level[data-level=max][data-turn=in]{animation:level-in .36s cubic-bezier(.22,1,.36,1),level-shine 2.6s cubic-bezier(.45,0,.25,1) .4s infinite}
+.level[data-turn=out]{animation:level-out .36s cubic-bezier(.22,1,.36,1) forwards}
+@keyframes level-in{from{opacity:0;transform:rotateX(calc(var(--way)*-88deg))}55%{opacity:1}}
+@keyframes level-out{45%{opacity:.35}to{opacity:0;transform:rotateX(calc(var(--way)*88deg))}}
+@keyframes level-shine{70%,to{background-position:0 0}}
+/* Not overflow: the burst goes over the edges. */
+.effort{width:0;opacity:0;clip-path:inset(-24px 0 -24px -20px);transition:width .42s cubic-bezier(.32,.72,0,1),opacity .2s ease}
+[data-open=true]>.effort{width:145px;opacity:1;clip-path:inset(-24px -24px -24px -20px);transition:width .42s cubic-bezier(.32,.72,0,1),opacity .2s ease,clip-path 0s .42s}
+.effort-track{position:relative;margin:3px 3px 3px 4px;border-radius:5px;background:#121212;cursor:pointer;touch-action:none;outline:none}
+.effort-track:active{cursor:grabbing}
+.effort-track i{position:absolute;top:6.5px;width:2px;height:5px;margin-left:-1px;border-radius:1px;background:rgba(255,255,255,.24);transition:opacity .3s ease}
+.effort-track i[data-usual=true]{top:4.5px;height:9px;background:rgba(255,255,255,.44)}
+.effort-track[data-max=true] i{opacity:.45}
+.effort-track canvas{position:absolute;max-width:none;pointer-events:none}
+.effort-track b{position:absolute;left:0;top:0;height:100%;border-radius:5px;background:var(--text);transition:box-shadow .4s ease}
+.effort-track[data-max=true] b{box-shadow:0 0 0 1px rgba(255,90,79,.55),0 0 12px 1px rgba(255,90,79,.5)}
+.effort-track:focus-visible{box-shadow:0 0 0 1.5px var(--muted)}
+.picker-rest{transition:opacity .2s ease .12s}
+.picker-rest[data-away=true]{opacity:0;transition-delay:0s}
+@media (prefers-reduced-motion:reduce){.pick-name,.effort,.effort-track *,.picker-rest{transition:none}.level{animation-name:none !important}.level[data-turn=out]{display:none}}
+.late{animation:appear .2s ease .3s backwards}
+/* What was done leaves softly. .65s: a little before the result goes from the button, see HOLD_MS. */
+.leaves{animation:leave .25s ease .65s forwards}
+@keyframes leave{to{opacity:0}}
+/* Skeletons, see Veil. */
+.bones{animation:bones 1.3s ease-in-out infinite}
+@keyframes bones{50%{opacity:.5}}
+/* A message that was there when its conversation was opened, see MessageList. */
+.still :is(.rise,.appear){animation:none}
+/* A page of the preview that stays loaded out of sight, see SitePreview. */
+.page[data-on=false]{visibility:hidden;content-visibility:hidden}
+.pop-in{animation:pop-in .45s cubic-bezier(.34,1.45,.64,1) backwards}
+@keyframes appear{from{opacity:0}}
+@keyframes pop-in{from{opacity:0;transform:scale(.4)}}
+/* One line of text that changes, see Swap. */
+.swap-in,.swap-out{grid-area:1/1;min-width:0}
+.swap-in[data-first=false]{animation:swap-in .5s cubic-bezier(.22,1,.36,1) backwards}
+.swap-out{animation:swap-out .28s ease-out forwards;white-space:nowrap;overflow:hidden}
+.swap-line>*{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@keyframes swap-in{from{opacity:0;transform:translateY(9px);filter:blur(3px)}}
+@keyframes swap-out{to{opacity:0;transform:translateY(-9px);filter:blur(3px)}}
+/* The bar under the preview, see Dock. Its cells are buttons: raised, and pressed in while their window is open.
+   The stage of the request that is on now has a light edge. */
+.dock{box-shadow:0 18px 44px -14px rgba(0,0,0,.9)}
+.dock-cell{--edge:#343434;color:var(--text);background:#242424;border:1px solid var(--edge);box-shadow:0 1px 2px rgba(0,0,0,.5);-webkit-tap-highlight-color:transparent;transition:background-color .2s ease,border-color .25s ease,box-shadow .2s ease,transform .35s cubic-bezier(.34,1.45,.64,1)}
+.dock-cell[data-active=true]{--edge:#6a6a6a}
+.dock-cell[aria-expanded=true]{--edge:#5a5a5a;background:#3a3a3a;box-shadow:none}
+.dock-cell:active{transform:scale(.965);transition-duration:.09s}
+.dock-line{transition:opacity .2s ease}
+.dock-line[data-open=false]{opacity:0}
+.dock-chevron{color:var(--subtle);transform:rotate(-90deg);transition:transform .45s cubic-bezier(.32,.72,0,1)}
+.dock-cell[aria-expanded=true] .dock-chevron{transform:rotate(90deg);color:var(--text)}
+:is(.dock,.dock-row) :is(button,a):focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+@media (hover:hover){.dock-cell:not([aria-expanded=true]):hover{--edge:#4a4a4a;background:#2f2f2f}.dock-close:hover{background:var(--line);color:var(--text)}}
+@media (prefers-reduced-motion: reduce){.dock-cell,.dock-chevron{transition:none}.dock-cell:active{transform:none}}
+/* Code, see Code. Rows out of sight cost nothing. */
+.code-row{font-variant-ligatures:none;content-visibility:auto;contain-intrinsic-size:auto 22px}
+.code-mark{border-radius:3px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+/* Drawings made of blocks, see Blocks. */
+/* The sides of a screen that can be pulled, see Stage. */
+.hand{position:absolute;top:0;bottom:0;width:22px;display:grid;place-items:center;cursor:ew-resize;touch-action:none;outline:none}
+.hand::before{content:"";width:4px;height:44px;border-radius:2px;background:#4a4a4a;transition:background-color .2s ease,height .3s cubic-bezier(.22,1,.36,1)}
+.hand:hover::before{background:var(--muted)}
+.hand[data-pulled=true]::before,.hand:focus-visible::before{background:var(--text);height:64px}
+/* The run along its time, see Timeline: the room for the names and the times. */
+.timeline{--names:104px;--times:60px}
+.timeline[data-live=true] ol [style*=clip-path]{transition:clip-path .5s linear}
+@container (min-width:480px){.timeline{--names:128px;--times:64px}.timeline[data-wide=true]{--names:244px}}
+.frame{opacity:0;transition:opacity .4s ease}
+.frame[data-on=true]{opacity:1}
+@media (hover:hover){.card-button:hover{border-color:#4a4a4a}}
+.card-button{transition:border-color .12s ease}
+@media (prefers-reduced-motion: reduce){.hand::before,.frame,.timeline ol [style]{transition:none !important}}
 .ease{transition:background-color .25s ease,border-color .25s ease,color .25s ease,outline-color .3s ease,box-shadow .3s ease}
 .toast{animation:rise .4s cubic-bezier(.22,1,.36,1) both}
 /* Inline backgrounds on rows need !important so hover still shows. */
 .row:not(:disabled):hover{background:var(--surface-2) !important}
+/* The left column, see Sidebar. Only the hover eases in. A press and the open row show at once, nothing travels. */
+.nav-new{color:var(--text);background:var(--surface);border:1px solid var(--line)}
+.nav-new:disabled{color:var(--subtle)}
+:is(.nav-row,.nav-new):focus-visible,.find :focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.nav-scroll{--fade:linear-gradient(transparent,#000 8px,#000 calc(100% - 24px),transparent);-webkit-mask-image:var(--fade);mask-image:var(--fade)}
+@media (hover:hover){
+.nav-row:not([aria-current=true]):hover,.find:hover{background:rgba(255,255,255,.055);transition:background-color .12s ease}
+.nav-new:not(:disabled):hover{background:var(--surface-2);border-color:#383838;transition:background-color .12s ease,border-color .12s ease}
+}
+.nav-row:not([aria-current=true]):active{background:var(--surface-2);transition:none}
+.nav-new:not(:disabled):active{background:var(--line);transition:none}
+/* The search is folded into its magnifier and opens over the whole line. */
+.find{width:30px;cursor:pointer}
+.find input{opacity:0}
+.find input:focus-visible{outline:none}
+.find:is(:focus-within,[data-on=true]){width:100%;background:var(--surface-2);cursor:text;transition:none}
+.find:is(:focus-within,[data-on=true]) input{opacity:1}
+.find-line:has(.find:is(:focus-within,[data-on=true])) .find-name{opacity:0}
+/* A site's icon, see SiteIcon. Its letter waits a little, so an icon on its way is not preceded by it. */
+.site-icon{border-radius:5px}
+.site-icon[data-look=none] .site-letter{background:var(--surface-2);border:1px solid var(--line);border-radius:5px}
+.site-icon[data-look=wait] :is(.site-letter,.site-instead){animation:appear .3s ease .6s backwards}
+.site-icon[data-look=plate]{background:#ededed}
+.site-icon[data-look=plate] .site-picture{padding:2px}
+.site-picture{border-radius:4px;transition:opacity .25s ease}
+.site-icon[data-look=wait] .site-picture{opacity:0}
 .lrow{transition:background-color .2s ease}
-.lrow:hover{background-color:var(--surface-2) !important}
+.lrow{background-color:var(--row,transparent)}
+.lrow:hover{background-color:color-mix(in srgb,var(--row,transparent),var(--surface-2) 70%)}
 .pulse{animation:pulse 1.4s ease-in-out infinite}
+
+/* ActionButton. The component says how each state looks; this is only the way from one to the next.
+   A state's rule describes the way into it. On the way back to idle the sign fades out as it is, and only then,
+   out of sight, does it go back to the start (the 0s transitions with a delay). */
+.act{--out:cubic-bezier(.22,1,.36,1);--spring:cubic-bezier(.34,1.45,.64,1);-webkit-tap-highlight-color:transparent;user-select:none;transition:transform .35s var(--spring),background-color .25s ease,box-shadow .25s ease,color .2s ease,filter .2s ease,opacity .2s ease}
+.act:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.act[aria-disabled]{cursor:default}
+@media (hover:hover){.act:not(:disabled,[aria-disabled]):hover{filter:brightness(.92)}.act[data-look=plain]:not(:disabled,[aria-disabled]):hover,.act[data-look=ghost]:not(:disabled,[aria-disabled]):hover{filter:none;background-color:var(--surface-2)}}
+.act:not(:disabled,[aria-disabled]):active{transform:scale(.965);transition-duration:.09s,.25s,.25s,.2s,.2s,.2s;transition-timing-function:ease-out}
+/* The color of the button itself follows under the spreading one, so that no light edge is left at the corners. */
+.act[data-status=done]{background-color:var(--ok);color:#03140a;transition-duration:.35s,.2s,.25s,.06s,.2s,.2s;transition-delay:0s,.3s,0s,.08s,0s,0s}
+.act[data-status=failed]{background-color:var(--danger-strong) !important;color:#fff;transition-duration:.35s,.2s,.25s,.06s,.2s,.2s;transition-delay:0s,.3s,0s,.08s,0s,0s;animation:act-shake .42s cubic-bezier(.36,.07,.19,.97) .1s}
+.act-label{transition:opacity .14s ease-out,transform .25s var(--out),filter .14s ease-out}
+.act[data-status=idle] .act-label{transition:opacity .24s ease .08s,transform .4s var(--out) .08s,filter .24s ease .08s}
+.act-glyph{transition:opacity .18s ease .07s,transform .4s var(--spring) .07s}
+.act[data-status=idle] .act-glyph{transition:opacity .14s ease-out,transform .2s ease-in}
+.act:not([data-status=idle]) .act-turn{animation:spin .8s linear infinite}
+.act-arc{transition:stroke-dasharray .32s cubic-bezier(.4,0,.2,1)}
+.act-line{transition:stroke-dashoffset .12s ease-in}
+.act[data-status=done] .act-line,.act[data-status=failed] .act-line{transition:stroke-dashoffset .3s var(--out) .2s}
+.act[data-status=failed] .act-line:last-child{transition-delay:.29s}
+.act[data-status=idle] :is(.act-arc,.act-line){transition:stroke-dasharray 0s .3s,stroke-dashoffset 0s .3s}
+.act-fill{transition:opacity .32s ease,background-color 0s .32s}
+.act:is([data-status=done],[data-status=failed]) .act-fill{transition:opacity .32s ease}
+.act-either{transition:opacity .2s ease,transform .3s cubic-bezier(.22,1,.36,1)}
+@keyframes act-shake{0%,100%{transform:none}18%{transform:translateX(-4px)}38%{transform:translateX(3.5px)}58%{transform:translateX(-2px)}78%{transform:translateX(1px)}}
+dialog[open]{animation:dialog-in .22s cubic-bezier(.22,1,.36,1)}
+dialog[open]::backdrop{animation:splash-fade .2s ease-out}
+@keyframes dialog-in{from{opacity:0;transform:translateY(8px) scale(.98)}}
+/* Less motion: states fade into each other. The arc breathes instead of turning, because a still one looks stuck. */
+@media (prefers-reduced-motion: reduce){
+  .act,.act:not(:disabled,[aria-disabled]):active{transform:none;transition:background-color .2s ease,color .2s ease,opacity .2s ease}
+  .act[data-status] :is(.act-label,.act-glyph,.act-fill),.act-either{transform:none !important;filter:none !important;transition:opacity .2s ease}
+  .act[data-status] :is(.act-arc,.act-line){transition:none}
+  .act[data-status=failed],.bones,.leaves,dialog[open],dialog[open]::backdrop{animation:none}
+  .act:not([data-status=idle]) .act-turn{animation:none}
+  .act[data-status=busy] .act-turn{animation:pulse 1.6s ease-in-out infinite}
+}
+
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @keyframes spin{to{transform:rotate(360deg)}}
-@keyframes shimmer{from{background-position:120% 0}to{background-position:-120% 0}}
+
+/* The logo in the chat, see LiveLogo: it turns into other things, or just breathes for those who asked for less motion. */
+@media (prefers-reduced-motion: reduce){.live-logo[data-live=true]{animation:pulse 2.4s ease-in-out infinite}}
 
 /* Splash. One take of 1s. The two parts hang apart in depth, seen from the side. Light runs along their edges from the
    upper gap to the lower one, metal follows it and lights up, and all the while the view turns to the front, where the
@@ -88,7 +271,7 @@ button:disabled{cursor:default}
 @keyframes splash-fade{from{opacity:0}to{opacity:1}}
 @media (prefers-reduced-motion: reduce){.logo-stage,.logo-back,.logo-front,.logo-line,.logo-fill,.logo-shadow,.logo-halo,.splash-note{animation:none}.logo-light{display:none}}
 
-@media (prefers-reduced-motion: reduce){.rise,.spin,.shimmer,.toast,.pulse{animation:none}.shimmer{color:#a1a1a1;background:none}.ease{transition:none}}
+@media (prefers-reduced-motion: reduce){.swap-in[data-first=false]{animation:appear .3s ease}.swap-out{animation-name:splash-fade;animation-direction:reverse}.rise,.spin,.toast,.pulse,.grow-row[data-added=true],.pop-in{animation:none}.glow-window{display:none}.grow-row[data-added=true] .grow-in,.line[data-added=true]{animation:appear .3s ease}.fold,.grow-row{transition:none}.grow-row[data-gone=true] .grow-in,.line[data-gone=true]{transform:none}.ease{transition:none}}
 
 /* Scrollbars: thin and dark like the rest of the UI instead of the system's light bar.
    The thumb brightens while the pointer is over its pane. Chrome/Firefox use the standard

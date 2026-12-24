@@ -1,4 +1,4 @@
-import type { ClaudeModel } from '../models';
+import type { ClaudeEffort, ClaudeModel } from '../models';
 import { setSession, type ApiUser } from '../session';
 
 // HTTP client for the Pass API (backend/). The browser calls this site's own /api, and next.config.ts
@@ -17,8 +17,8 @@ export type ApiRequest = {
   pr_number: number | null;
   /** Claude's latest run on GitHub. */
   run_url: string | null;
-  /** Oldest first: the request itself, then every change to its draft. No model: from before it could be chosen. */
-  runs: { model: ClaudeModel | null }[];
+  /** Oldest first: the request itself, then every change to its draft. Empty: from before it could be chosen. */
+  runs: { model: ClaudeModel | null; effort: ClaudeEffort | null }[];
   /** Stopped by the user, but GitHub has not confirmed yet that the run is over. */
   stopping: boolean;
   created_at: string;
@@ -63,6 +63,11 @@ export type ApiSite = {
 };
 export type ApiRepo = {
   id: number; installation_id: number; full_name: string; private: boolean; default_branch: string; homepage: string | null; can_write: boolean;
+  language: string | null; pushed_at: string | null;
+  /** What Pass has found in its files, see src/lib/stacks.ts. `is_site` is null while that is unknown. */
+  stack: string | null; is_site: boolean | null;
+  /** The sha of its own icon. */
+  icon: string | null;
 };
 export type ApiRepos = { repos: ApiRepo[]; install_url: string | null };
 /**
@@ -87,7 +92,8 @@ export type ApiFileChange = { filename: string; additions: number; deletions: nu
 export const client = {
   me: () => call<ApiUser>('/auth/me'),
   logout: () => call<void>('/auth/logout', { method: 'POST' }),
-  getRepos: () => call<ApiRepos>('/github/repos'),
+  /** `stacks` also reads what each one is built with, which can take seconds. */
+  getRepos: (stacks: boolean) => call<ApiRepos>('/github/repos' + (stacks ? '?stacks=true' : '')),
   getSites: () => call<ApiSite[]>('/sites'),
   connectSite: (site: SiteInput) => call<ApiSite>('/sites', { method: 'POST', body: JSON.stringify(site) }),
   deleteSite: (id: string) => call<void>('/sites/' + encodeURIComponent(id), { method: 'DELETE' }),
@@ -96,10 +102,10 @@ export const client = {
   replaceAgentFile: (siteId: string) => call<ApiAgent>('/sites/' + encodeURIComponent(siteId) + '/agent?replace=true', { method: 'POST' }),
   confirmAgent: (siteId: string) => call<ApiAgent>('/sites/' + encodeURIComponent(siteId) + '/agent/confirm', { method: 'POST' }),
   listRequests: (siteId: string) => call<ApiSummary[]>('/requests?site_id=' + encodeURIComponent(siteId)),
-  createRequest: (siteId: string, text: string, model: ClaudeModel) => call<ApiRequest>('/requests', { method: 'POST', body: JSON.stringify({ site_id: siteId, text, model }) }),
+  createRequest: (siteId: string, text: string, model: ClaudeModel, effort: ClaudeEffort) => call<ApiRequest>('/requests', { method: 'POST', body: JSON.stringify({ site_id: siteId, text, model, effort }) }),
   getRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id)),
   approveRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/approve', { method: 'POST' }),
-  reviseRequest: (id: string, text: string, model: ClaudeModel) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/revise', { method: 'POST', body: JSON.stringify({ text, model }) }),
+  reviseRequest: (id: string, text: string, model: ClaudeModel, effort: ClaudeEffort) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/revise', { method: 'POST', body: JSON.stringify({ text, model, effort }) }),
   stopRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/stop', { method: 'POST' }),
   getChanges: (id: string) => call<ApiFileChange[]>('/requests/' + encodeURIComponent(id) + '/changes'),
 };

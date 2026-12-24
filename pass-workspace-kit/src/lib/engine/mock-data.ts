@@ -1,5 +1,8 @@
 // The scripted Café Linde demo (NEXT_PUBLIC_ENGINE=mock): copy, plans, diffs and history from
 // the prototype (reference/Dashboard.dc.html), verbatim.
+import linde from './mock-icons/linde.svg';
+import mohn from './mock-icons/mohn.svg';
+import ruth from './mock-icons/ruth.svg';
 import type { Card, Deployment, DiffSign, LogEntry, LogLevel, LogMeta, Option, Request, Step, StepType, WorkspaceState } from './types';
 
 export type Kind = 'book' | 'dark' | 'hours' | 'other';
@@ -128,9 +131,9 @@ export function initialDeployments(now: number): Deployment[] {
 export const PAST_REQUESTS: Request[] = initialDeployments(0).map((d, i) => ({ id: -1 - i, text: d.title }));
 
 export const MOCK_SITES = [
-  { id: 'site-1', name: 'Café Linde', initial: 'C', active: true },
-  { id: 'site-2', name: 'Studio Mohn', initial: 'S', active: false },
-  { id: 'site-3', name: 'Bäckerei Ruth', initial: 'B', active: false },
+  { id: 'site-1', name: 'Café Linde', initial: 'C', icon: linde.src as string, active: true },
+  { id: 'site-2', name: 'Studio Mohn', initial: 'S', icon: mohn.src as string, active: false },
+  { id: 'site-3', name: 'Bäckerei Ruth', initial: 'B', icon: ruth.src as string, active: false },
 ];
 
 /** Check results on a ready draft. */

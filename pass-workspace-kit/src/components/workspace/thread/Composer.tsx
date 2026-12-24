@@ -1,14 +1,14 @@
 import { useEffect, useRef, type KeyboardEvent } from 'react';
 import { bindComposer, focusIsFree, focusNow } from '@/lib/focus';
-import type { ClaudeModel } from '@/lib/models';
+import type { ClaudeEffort, ClaudeModel } from '@/lib/models';
 import { engine, ui, useWorkspace } from '@/lib/store';
 import type { TargetVM } from '@/lib/view/composer';
 import { ArrowUp } from '../icons';
-import { ModelPicker } from './ModelPicker';
+import { ClaudePicker } from './ClaudePicker';
 import { TargetChip } from './TargetChip';
 
 type ComposerVM = {
-  draft: string; busy: boolean; canStop: boolean; awaiting: boolean; placeholder: string; composerHint: string; agentsChip: string; model: ClaudeModel | null; target: TargetVM | null;
+  draft: string; busy: boolean; canStop: boolean; awaiting: boolean; placeholder: string; composerHint: string; agentsChip: string; model: ClaudeModel | null; effort: ClaudeEffort; target: TargetVM | null;
   composerBorder: string; composerGlow: string; sendBg: string; sendFg: string;
 };
 
@@ -34,6 +34,8 @@ export function Composer({ c }: { c: ComposerVM }) {
     hadFocus.current = false;
   }, [c.busy]);
 
+  const target = c.target && <TargetChip target={c.target} />;
+  const hint = <span className="hidden @[400px]:inline flex-none whitespace-nowrap ml-auto text-[12px] text-subtle">{c.composerHint}</span>;
   return (
     <div className="flex-none pt-[12px] px-[16px] pb-[16px]">
       <div className="ease border rounded-[14px] bg-surface py-[10px] pr-[10px] pl-[14px]" style={{ borderColor: c.composerBorder, boxShadow: c.composerGlow }}>
@@ -46,18 +48,16 @@ export function Composer({ c }: { c: ComposerVM }) {
         {/* When it gets tight the hint goes first, then the target is cut short. The button always keeps its place. */}
         <div className="@container mt-[8px] flex items-center gap-[8px]">
           {c.model
-            ? <ModelPicker model={c.model} disabled={c.busy} />
-            : <span className="mono ease h-[24px] px-[8px] rounded-[6px] bg-surface-2 text-muted text-[11px] inline-flex items-center flex-none whitespace-nowrap">{c.agentsChip}</span>}
-          {c.target && <TargetChip target={c.target} />}
-          <span className="hidden @[350px]:inline flex-none whitespace-nowrap ml-auto text-[12px] text-subtle">{c.composerHint}</span>
+            ? <ClaudePicker model={c.model} effort={c.effort} disabled={c.busy}>{target}{hint}</ClaudePicker>
+            : <><span className="mono ease h-[24px] px-[8px] rounded-[6px] bg-surface-2 text-muted text-[11px] inline-flex items-center flex-none whitespace-nowrap">{c.agentsChip}</span>{target}{hint}</>}
           {c.canStop ? (
-            <button onClick={() => engine.stop()} aria-label="Stop the agents" title="Stop" className="ease flex-none ml-auto @[350px]:ml-0 w-[32px] h-[32px] rounded-full border-0 bg-text grid place-items-center">
+            <button onClick={() => engine.stop()} aria-label="Stop the agents" title="Stop" className="ease flex-none ml-auto @[400px]:ml-0 w-[32px] h-[32px] rounded-full border-0 bg-text grid place-items-center">
               <span className="w-[10px] h-[10px] rounded-[2px] bg-bg" />
             </button>
           ) : (
             <button
               onClick={() => { engine.submit(useWorkspace.getState().draft); focusNow('composer'); }} aria-label="Send" disabled={c.busy}
-              className="ease flex-none ml-auto @[350px]:ml-0 w-[32px] h-[32px] rounded-full border-0 grid place-items-center"
+              className="ease flex-none ml-auto @[400px]:ml-0 w-[32px] h-[32px] rounded-full border-0 grid place-items-center"
               style={{ background: c.sendBg, color: c.sendFg }}
             >
               <ArrowUp size={15} sw={2.4} />

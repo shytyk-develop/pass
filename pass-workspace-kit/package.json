@@ -9,9 +9,11 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "motion": "^15.0.3",
     "next": "16.5.3",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "shiki": "^4.8.2",
     "zustand": "^5.1.0"
   },
   "devDependencies": {

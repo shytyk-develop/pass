@@ -5,6 +5,7 @@ GitHubClient works with one repository; list_repos finds the repositories a pers
 from __future__ import annotations
 
 import base64
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from functools import partial
@@ -273,11 +274,14 @@ async def list_installation_repos(token: str, installation_id: int) -> list[dict
     return [
         {
             "id": repo["id"],
+            "node_id": repo["node_id"],
             "installation_id": installation_id,
             "full_name": repo["full_name"],
             "private": repo["private"],
             "default_branch": repo["default_branch"],
             "homepage": repo.get("homepage") or None,
+            "language": repo.get("language"),
+            "pushed_at": repo.get("pushed_at"),
             "can_write": bool((repo.get("permissions") or {}).get("push"))
             and not repo.get("archived")
             and not repo.get("disabled"),
@@ -300,3 +304,41 @@ async def list_repos(token: str) -> list[dict[str, Any]]:
                 raise
             logger.warning("Installation %s skipped: %s", installation["id"], exc)
     return sorted(repos, key=lambda repo: repo["full_name"].lower())
+
+
+async def read_objects(
+    token: str, wanted: dict[str, list[str]]
+) -> dict[str, dict[str, dict[str, Any] | None]]:
+    """Files and folders of several repositories in one query: node id → path → what is there.
+
+    "" is the top folder. None: not there, or not for this user.
+    """
+    fields = "... on Blob { text } ... on Tree { entries { name oid size type } }"
+    parts = []
+    for r, (node_id, paths) in enumerate(wanted.items()):
+        objects = " ".join(
+            f"o{o}: object(expression: {json.dumps('HEAD:' + path.rstrip('/'))}) {{ {fields} }}"
+            for o, path in enumerate(paths)
+        )
+        repo = f"node(id: {json.dumps(node_id)}) {{ ... on Repository {{ {objects} }} }}"
+        parts.append(f"r{r}: {repo}")
+    query = "query { " + " ".join(parts) + " }"
+    async with _http() as client:
+        r = await client.post(f"{API}/graphql", headers=_headers(token), json={"query": query})
+    _raise_for_error(r, "POST graphql")
+    answer = r.json()
+    # One repository that is closed to us comes as an error next to the data of the others.
+    if not (data := answer.get("data")):
+        errors = answer.get("errors") or [{}]
+        raise GitHubError(f"GitHub graphql: {errors[0].get('message')}", status=r.status_code)
+    return {
+        node_id: {path: (data.get(f"r{n}") or {}).get(f"o{o}") for o, path in enumerate(paths)}
+        for n, (node_id, paths) in enumerate(wanted.items())
+    }
+
+
+async def read_blob(token: str, repo: str, sha: str) -> bytes:
+    async with _http() as client:
+        r = await client.get(f"{API}/repos/{repo}/git/blobs/{sha}", headers=_headers(token))
+    _raise_for_error(r, "GET blob")
+    return base64.b64decode(r.json()["content"])

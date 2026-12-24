@@ -1,0 +1,76 @@
+// The bar under the preview: five cells, each with one short line on how things stand.
+import { ENGINE } from '../config';
+import type { ApiAgent } from '../engine/client';
+import type { LogLine, Panel, WorkspaceState } from '../engine/types';
+import { plural } from '../format';
+import type { Track } from './activity';
+import type { Derived } from './derive';
+import { requestLogs } from './logs';
+import { pathView, type Path, type PathStep } from './path';
+
+/** `you`: it is the person's turn. `stream`: lines are coming in. */
+export type CellState = 'idle' | 'run' | 'stream' | 'you' | 'ok' | 'warn' | 'bad';
+export type Cell = {
+  key: Panel; label: string; /** For a narrow panel. */ short: string;
+  state: CellState; value: string; /** Shows how long it has been running. */ clock?: Track;
+  /** The stage the request is at now. */ active: boolean;
+};
+type Said = Pick<Cell, 'state' | 'value' | 'clock'>;
+
+const STATE: Record<Exclude<PathStep['state'], 'stop'>, CellState> = { wait: 'idle', run: 'run', you: 'you', done: 'ok' };
+const said = (step: PathStep): Said => ({
+  state: step.state !== 'stop' ? STATE[step.state] : step.value === 'Failed' ? 'bad' : 'warn', value: step.value, clock: step.clock,
+});
+
+const SETUP: Record<Exclude<ApiAgent['state'], 'ready' | 'needs_token'>, string> = {
+  not_connected: 'Enable Claude', changed: 'File changed', blocked: 'Blocked by GitHub',
+};
+
+function claudeCell(s: WorkspaceState, path: Path | null): Said {
+  const running = path?.claude.state === 'run';
+  if (ENGINE === 'api' && !running) {
+    if (!s.siteId) return { state: 'idle', value: 'No site' };
+    if (!s.agent) return s.agentError ? { state: 'bad', value: 'No answer' } : { state: 'run', value: 'Checking' };
+    if (s.agent.state === 'needs_token') {
+      const it = s.agent.secret_name === 'ANTHROPIC_API_KEY' ? 'key' : 'token';
+      const { problem } = s.agent;
+      if (problem) return { state: 'bad', value: problem === 'missing' ? 'No ' + it + ' found' : 'Bad ' + it };
+      return { state: 'warn', value: 'Add your ' + it };
+    }
+    if (s.agent.state !== 'ready') return { state: 'warn', value: SETUP[s.agent.state] };
+  }
+  return path && path.claude.state !== 'done' ? said(path.claude) : { state: 'ok', value: 'Ready' };
+}
+
+function deploysCell(s: WorkspaceState, d: Derived, path: Path | null): Said {
+  if (s.shipping) return { state: 'run', value: 'Publishing' };
+  if (path?.shipReason) return { state: 'bad', value: 'Not published' };
+  if (d.reviewing) return { state: 'you', value: 'Waiting for approval' };
+  if (s.deployments[0]) return { state: 'ok', value: 'v' + s.deployments[0].v + ' · Live now' };
+  return { state: 'idle', value: 'None yet' };
+}
+
+function logsCell(s: WorkspaceState, d: Derived): Said {
+  const lines = requestLogs(s).filter((e): e is LogLine => !e.group);
+  const errors = s.stopped ? lines.filter((e) => e.lvl === 'error').length : 0;
+  if (errors) return { state: 'bad', value: plural(errors, 'error') };
+  return { state: d.busy ? 'stream' : 'idle', value: lines.length ? plural(lines.length, 'line') : 'No lines' };
+}
+
+export function dockView(s: WorkspaceState, d: Derived): Cell[] {
+  const path = pathView(s, d);
+  // Nothing is known about a request before it has come, and nothing is claimed.
+  const unknown: Said | null = s.turning ? { state: 'idle', value: 'Loading' } : s.load === 'ready' ? null : s.load === 'loading' ? { state: 'idle', value: 'Loading' } : { state: 'bad', value: 'Not loaded' };
+  const [changes, preview] = [path?.changes, path?.preview].map((step): Said => (step && step.value !== 'None' ? said(step) : { state: 'idle', value: '' }));
+  const stage: Panel | undefined = !path || unknown ? undefined
+    : (['claude', 'changes', 'preview'] as const).find((k) => ['run', 'you'].includes(path[k].state)) ?? (['run', 'you'].includes(path.live.state) ? 'deploys' : undefined);
+  const cell = (key: Panel, label: string, short: string, what: Said): Cell => ({ key, label, short, active: stage === key, ...what });
+  const agents = ENGINE === 'mock' ? 'Agents' : 'Claude';
+  return [
+    cell('claude', agents, agents, (s.siteId && !s.turning) || ENGINE === 'mock' || !unknown ? claudeCell(s, path) : unknown),
+    cell('changes', 'Changes', 'Changes', unknown ?? { ...changes, value: changes.value || 'No changes' }),
+    cell('preview', 'Preview', 'Preview', unknown ?? { ...preview, value: preview.value || 'No draft' }),
+    cell('deploys', 'Deployments', 'Deploys', unknown && (s.turning || !s.deployments.length) ? unknown : deploysCell(s, d, path)),
+    cell('logs', 'Logs', 'Logs', unknown ?? logsCell(s, d)),
+  ];
+}

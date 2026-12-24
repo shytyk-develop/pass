@@ -40,6 +40,16 @@ class ClaudeModel(str, enum.Enum):
     haiku = "haiku"
 
 
+class ClaudeEffort(str, enum.Enum):
+    """What the workflow's `effort` input takes: how hard Claude thinks. The least is first."""
+
+    low = "low"
+    medium = "medium"
+    high = "high"
+    xhigh = "xhigh"
+    max = "max"
+
+
 class Site(Base):
     """A GitHub repository that a user has connected to Pass."""
 
@@ -134,6 +144,10 @@ class AgentRun(Base):
     # Empty for runs from before the model could be chosen: nobody knows which one they used.
     model: Mapped[ClaudeModel | None] = mapped_column(
         Enum(ClaudeModel, name="claude_model", native_enum=False, length=16), nullable=True
+    )
+    # Empty for runs from before it could be chosen: they had the model's own default.
+    effort: Mapped[ClaudeEffort | None] = mapped_column(
+        Enum(ClaudeEffort, name="claude_effort", native_enum=False, length=16), nullable=True
     )
     # The branch before the run and after it. commit_sha stays empty unless there was a preview.
     base_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
