@@ -203,6 +203,41 @@ async def test_logout_ends_the_session_on_the_server(client, github, db):
     assert (await client.post("/auth/logout", headers=ORIGIN)).status_code == 204
 
 
+@pytest.mark.parametrize("allowed", ["octocat", "someone, OctoCat ,", "OCTOCAT"])
+async def test_allowed_login_in_any_case(client, github, monkeypatch, allowed):
+    monkeypatch.setattr(get_settings(), "allowed_github_logins", allowed)
+    github.user["login"] = "Octocat"
+    await log_in(client, github)
+    assert (await client.get("/auth/me")).status_code == 200
+
+
+@pytest.mark.parametrize("allowed", ["", " , ", "someone", "octocat2,octo"])
+async def test_login_outside_the_list_is_refused(client, github, db, monkeypatch, allowed):
+    monkeypatch.setattr(get_settings(), "allowed_github_logins", allowed)
+    state = await start_login(client, github)
+    response = await callback(client, code="code-1", state=state)
+    assert response.headers["location"].endswith("/workspace?login_error=not_allowed")
+    assert "pass_session" not in client.cookies
+    assert [await count(db, m) for m in (User, UserSession, GitHubToken)] == [0, 0, 0]
+
+
+@pytest.mark.parametrize("allowed", ["", "someone"])
+async def test_removed_login_loses_access_at_once(client, github, db, monkeypatch, allowed):
+    await log_in(client, github)
+    monkeypatch.setattr(get_settings(), "allowed_github_logins", allowed)
+    for method, path in [("GET", "/auth/me"), *_request_routes()]:
+        response = await client.request(method, path, headers=ORIGIN, json={"text": "hi"})
+        assert response.status_code == 401, (method, path)
+    assert await count(db, Request) == 0
+    assert (await client.post("/auth/logout", headers=ORIGIN)).status_code == 204
+
+
+def test_nobody_is_allowed_by_default():
+    from app.config import Settings
+
+    assert Settings.model_fields["allowed_github_logins"].default == ""
+
+
 def _request_routes() -> list[tuple[str, str]]:
     from app.main import app
 

@@ -24,6 +24,9 @@ services:
         sync: false
       - key: GITHUB_APP_CLIENT_SECRET
         sync: false
+      # Who may use Pass: GitHub logins, comma-separated. Empty lets nobody in.
+      - key: ALLOWED_GITHUB_LOGINS
+        sync: false
       # A Fernet key; see backend/.env.example. Render's generateValue does not make a valid one.
       - key: TOKEN_ENCRYPTION_KEY
         sync: false

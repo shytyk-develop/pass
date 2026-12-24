@@ -288,6 +288,11 @@ async def _refresh(session: AsyncSession, row: GitHubToken) -> None:
     await session.commit()
 
 
+def is_allowed(login: str) -> bool:
+    """Whether ALLOWED_GITHUB_LOGINS has this login. An empty list allows nobody."""
+    return login.lower() in get_settings().allowed_logins
+
+
 # --- Sessions -----------------------------------------------------------------------------
 
 
@@ -327,7 +332,11 @@ async def sign_out(session: AsyncSession, token: str) -> None:
 
 
 async def current_user(request: Request, session: AsyncSession = Depends(get_session)) -> User:
-    """The signed-in user, or 401."""
+    """The signed-in user, or 401.
+
+    The list of allowed logins is checked on every request, so removing someone from it also
+    ends the sessions they already have.
+    """
     token = request.cookies.get(SESSION_COOKIE)
     user = None
     if token:
@@ -336,7 +345,7 @@ async def current_user(request: Request, session: AsyncSession = Depends(get_ses
             .join(UserSession, UserSession.user_id == User.id)
             .where(UserSession.token_hash == _hash(token), UserSession.expires_at > _now())
         )
-    if user is None:
+    if user is None or not is_allowed(user.login):
         raise HTTPException(status_code=401, detail="Sign in with GitHub first")
     return user
 

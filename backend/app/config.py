@@ -78,6 +78,8 @@ class Settings(BaseSettings):
     github_app_client_secret: str = ""
     # Fernet key that encrypts the GitHub tokens stored in the database.
     token_encryption_key: str = ""
+    # Who may use Pass: GitHub logins, comma-separated. Empty lets nobody in.
+    allowed_github_logins: str = ""
     # Address of the site in the browser. It proxies /api/* to this API.
     app_url: str = "http://localhost:3000"
 
@@ -96,6 +98,12 @@ class Settings(BaseSettings):
                 if origin not in origins:
                     origins.append(origin)
         return origins
+
+    @property
+    def allowed_logins(self) -> set[str]:
+        """ALLOWED_GITHUB_LOGINS in lower case: GitHub logins do not depend on case."""
+        logins = (raw.strip().lower() for raw in self.allowed_github_logins.split(","))
+        return {login for login in logins if login}
 
     @property
     def public_url(self) -> str:

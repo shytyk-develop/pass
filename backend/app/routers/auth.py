@@ -71,7 +71,8 @@ async def github_callback(
     """GitHub sends the browser back here.
 
     Always redirects to the workspace. On failure it adds ?login_error=: `state` (the attempt is
-    unknown, expired or not from this browser), `denied` (cancelled on GitHub) or `github`.
+    unknown, expired or not from this browser), `denied` (cancelled on GitHub), `not_allowed`
+    (the login is not in ALLOWED_GITHUB_LOGINS) or `github`.
     """
     if not auth.is_configured():
         raise HTTPException(status_code=503, detail="GitHub sign-in is not configured")
@@ -87,6 +88,10 @@ async def github_callback(
     except auth.AuthError as exc:
         logger.warning("GitHub sign-in failed: %s: %s", type(exc).__name__, exc)
         return _to_workspace("github")
+    if not auth.is_allowed(profile["login"]):
+        # Nothing about this person is saved, their GitHub tokens included.
+        logger.warning("Sign-in refused: %s is not in ALLOWED_GITHUB_LOGINS", profile["login"])
+        return _to_workspace("not_allowed")
 
     old_token = request.cookies.get(auth.SESSION_COOKIE)
     if old_token:

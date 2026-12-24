@@ -54,6 +54,7 @@ os.environ.update(
     FRONTEND_ORIGIN="http://localhost:3000,https://site.example",
     GITHUB_APP_CLIENT_ID="test-client-id",
     GITHUB_APP_CLIENT_SECRET="test-client-secret",
+    ALLOWED_GITHUB_LOGINS="octocat,renamed",
     TOKEN_ENCRYPTION_KEY=Fernet.generate_key().decode(),
     APP_URL=APP_URL,
 )
