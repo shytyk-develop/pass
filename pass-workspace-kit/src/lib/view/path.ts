@@ -58,7 +58,7 @@ function barsOf(s: WorkspaceState, plan: MessageOf<'plan'> | undefined, track: T
 }
 
 export function pathView(s: WorkspaceState, d: Derived): Path | null {
-  if (!s.request) return null;
+  if (!s.request || s.restore) return null; // going back to a version is only publishing, without a draft
   const working = d.busy && !s.shipping;
   // What came before the last message belongs to an earlier request, or to the draft before this change.
   const mine = s.messages.slice(s.messages.findLastIndex((m) => m.kind === 'person') + 1);
@@ -67,6 +67,7 @@ export function pathView(s: WorkspaceState, d: Derived): Path | null {
   const track = plan && s.cards.filter((c) => c.id in plan.range).map((c) => trackOf(s, plan, c)).find((t) => t);
   const stage = track?.spans[track.spans.length - 1].stage;
   const failed = s.phase === 'failed' ? 'Failed' : 'Stopped';
+  const unchanged = s.stopped && s.phase === 'unchanged';
   /** The agents are done with this version, whatever comes after. */
   const made = working || s.stopped ? !!stage && LATE.includes(stage) || (!track && !!plan && working && !d.queued.length) : true;
   const live = d.mine.find((c) => c.status === 'live');
@@ -77,13 +78,15 @@ export function pathView(s: WorkspaceState, d: Derived): Path | null {
   const claude: PathStep = { state: 'done', value: 'Finished', sub: '' };
   if (s.awaiting) Object.assign(claude, { state: 'you', value: 'Has a question', sub: 'answer it in the chat' });
   else if (kept) Object.assign(claude, { state: 'stop', value: 'Stopped', sub: 'the draft is kept' });
+  else if (unchanged) { /* finished: there was nothing to do */ }
   else if (!made && s.stopped) Object.assign(claude, { state: 'stop', value: failed, sub: 'the chat says why' });
   else if (!made) Object.assign(claude, { state: 'run', value: !plan ? 'Starting' : stage === 'queue' ? 'In the queue' : 'Working', sub: plan ? '' : 'reading the request', clock: track });
 
   const hunks = d.mine.filter((c) => ['review', 'live'].includes(c.status)).flatMap((c) => c.diffHunks ?? c.diffHunk ?? []);
   const sum = (sign: RegExp) => hunks.reduce((n, h) => n + Number(sign.exec(h.stats)?.[1] ?? 0), 0);
   const changes: PathStep = { state: 'wait', value: 'Waiting', sub: 'for ' + (track || ENGINE === 'api' ? 'Claude' : 'the agents') };
-  if (s.stopped && !made) Object.assign(changes, { value: 'None', sub: 'nothing was saved' });
+  if (unchanged) Object.assign(changes, { state: 'done', value: 'No changes', sub: 'the files are the same' });
+  else if (s.stopped && !made) Object.assign(changes, { value: 'None', sub: 'nothing was saved' });
   else if (!made || s.awaiting) { /* still to come */ }
   else if (working || s.stopped) Object.assign(changes, stage === 'save' && working ? { state: 'run', value: 'Saving', sub: 'to the draft branch' } : { state: 'done', value: 'Saved', sub: 'in the draft branch' });
   else if (reverted) Object.assign(changes, { value: 'Rolled back', sub: 'they are not on the live site' });
@@ -95,7 +98,7 @@ export function pathView(s: WorkspaceState, d: Derived): Path | null {
   const release = s.deployments.find((x) => x.v === live?.ver);
   const passed = s.checks.filter((c) => c.status === 'pass').length;
   const preview: PathStep = { state: 'wait', value: 'Waiting', sub: 'for the changes' };
-  if (s.stopped) Object.assign(preview, made ? { state: 'stop', value: failed, sub: 'the chat says why' } : { value: 'None', sub: 'there is no draft' });
+  if (s.stopped) Object.assign(preview, made && !unchanged ? { state: 'stop', value: failed, sub: 'the chat says why' } : { value: 'None', sub: 'there is no draft' });
   else if (!made || s.awaiting) { /* still to come */ }
   else if (working) {
     if (stage === 'deploy') Object.assign(preview, { state: 'run', value: 'Starting', sub: 'waiting for the hosting' });
@@ -119,7 +122,7 @@ export function pathView(s: WorkspaceState, d: Derived): Path | null {
     model: model && modelName(model),
     time: made ? workTime(plan, track) : undefined, bars: barsOf(s, plan, track),
     run: plan?.href ?? why?.href,
-    reason: s.stopped || kept ? why?.text : undefined,
+    reason: (s.stopped && !unchanged) || kept ? why?.text : undefined,
     shipReason: d.reviewing && !kept && result && why && why.id > result.id ? why.text : undefined,
   };
 }

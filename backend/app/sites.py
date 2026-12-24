@@ -5,8 +5,9 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
-from app.models import Site, User
+from app.models import Request, Site, User
 
 
 async def own_site(session: AsyncSession, site_id: uuid.UUID, user: User) -> Site:
@@ -15,6 +16,22 @@ async def own_site(session: AsyncSession, site_id: uuid.UUID, user: User) -> Sit
     if site is None:
         raise HTTPException(status_code=404, detail="Site not found")
     return site
+
+
+async def load_request(session: AsyncSession, request_id: uuid.UUID, user: User) -> Request:
+    """The user's own request with its events; 404 for anyone else's."""
+    result = await session.execute(
+        select(Request)
+        .join(Site)
+        .where(Request.id == request_id, Site.user_id == user.id)
+        .options(selectinload(Request.events), selectinload(Request.runs))
+        .execution_options(populate_existing=True)
+    )
+    row = result.scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Request not found")
+    row.events.sort(key=lambda e: e.ts)
+    return row
 
 
 def clean_url(value: str | None) -> str | None:

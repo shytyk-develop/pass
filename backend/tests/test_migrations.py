@@ -85,3 +85,43 @@ async def test_existing_database_keeps_its_data(make_engine):
     alembic("downgrade", "base", database="existing")
     alembic("upgrade", "head", database="existing")
     assert await rows() == before
+
+
+async def test_old_versions_get_their_dates_and_addresses(make_engine):
+    """What the events of old requests say, for going back to them (0008)."""
+    engine = make_engine("versions")
+    alembic("upgrade", "0007", database="versions")
+    lived, broke, draft, bare = (uuid.uuid4() for _ in range(4))
+    rows = [(lived, "live"), (broke, "failed"), (draft, "review"), (bare, "live")]
+    said = [
+        (lived, 1, "Merged PR #7 into main · abcdef1"),
+        (lived, 2, "Production is live · https://one.example"),
+        (lived, 3, "Production is live · https://two.example"),
+        (broke, 4, "Merged PR #8 into main · abcdef2"),
+        (draft, 5, "Preview ready"),
+    ]
+    async with engine.begin() as conn:
+        for id_, status in rows:
+            await conn.execute(
+                text("INSERT INTO requests (id, text, status, created_at) VALUES (:i, 'x', :s, '2026-01-01Z')"),
+                {"i": id_, "s": status},
+            )
+        for id_, day, words in said:
+            await conn.execute(
+                text(
+                    "INSERT INTO events (id, request_id, source, level, text, ts) "
+                    "VALUES (:e, :i, 'pass', 'info', :t, make_timestamptz(2026, 2, :d, 0, 0, 0, 'UTC'))"
+                ),
+                {"e": uuid.uuid4(), "i": id_, "t": words, "d": day},
+            )
+    alembic("upgrade", "head", database="versions")
+    async with engine.connect() as conn:
+        found = await conn.execute(text("SELECT id, merged_at, deploy_url, merge_sha FROM requests"))
+        got = {r.id: (r.merged_at and (r.merged_at.month, r.merged_at.day), r.deploy_url) for r in found}
+    assert got == {
+        lived: ((2, 1), "https://two.example"),
+        broke: ((2, 4), None),
+        draft: (None, None),
+        bare: ((1, 1), None),
+    }
+    alembic("downgrade", "0007", database="versions")

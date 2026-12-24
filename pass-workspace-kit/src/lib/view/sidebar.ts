@@ -12,7 +12,7 @@ type Row = { id: string | null; key: string; title: string; k: K; meta: string; 
 
 const API_ROW: Record<Exclude<ApiSummary['status'], 'live'>, [K, string]> = {
   thinking: ['working', 'Working'], queued: ['working', 'Queued'], working: ['working', 'Working'], building: ['working', 'Working'], deploying: ['working', 'Shipping'],
-  review: ['blue', 'Draft'], failed: ['grey', 'Failed'], stopped: ['grey', 'Stopped'],
+  review: ['blue', 'Draft'], failed: ['grey', 'Failed'], stopped: ['grey', 'Stopped'], unchanged: ['grey', 'No changes'],
 };
 
 /** The backend's history. The request on screen is ahead of it, so its state comes from the screen. */
@@ -20,10 +20,11 @@ function apiRows(s: WorkspaceState, d: Derived): Row[] {
   const versions = versionsOf(s.requests);
   return s.requests.map((r) => {
     const cur = r.id === s.openId;
-    let [k, meta]: [K, string] = r.stopping ? ['grey', 'Stopped'] : r.status === 'live' ? ['live', 'v' + versions.get(r.id)] : API_ROW[r.status];
+    let [k, meta]: [K, string] = r.stopping ? ['grey', 'Stopped'] : r.status === 'live' ? ['live', 'v' + versions.get(r.id)] : r.restore && r.status === 'deploying' ? ['working', 'Going back'] : API_ROW[r.status];
     if (cur && s.load === 'ready') {
-      if (d.busy) [k, meta] = ['working', s.shipping ? 'Shipping' : s.phase === 'queued' ? 'Queued' : 'Working'];
+      if (d.busy) [k, meta] = ['working', s.restore ? 'Going back' : s.shipping ? 'Shipping' : s.phase === 'queued' ? 'Queued' : 'Working'];
       else if (d.reviewing) [k, meta] = ['blue', 'Draft'];
+      else if (s.stopped && s.phase === 'unchanged') [k, meta] = API_ROW.unchanged;
       else if (s.stopped && s.phase !== 'failed' && r.status !== 'failed') [k, meta] = ['grey', 'Stopped'];
     }
     return { id: r.id, key: r.id, title: r.text, k, meta, cur };

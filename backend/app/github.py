@@ -104,6 +104,32 @@ class GitHubClient:
         data = await self._request("GET", f"/git/ref/heads/{_ref(ref)}")
         return data["object"]["sha"]
 
+    async def get_commit(self, sha: str) -> dict[str, Any]:
+        """The bare commit: its tree and parents."""
+        return await self._request("GET", f"/git/commits/{sha}")
+
+    async def create_commit(self, message: str, tree: str, parents: list[str]) -> str:
+        """A commit that no branch has yet. Returns its sha."""
+        body = {"message": message, "tree": tree, "parents": parents}
+        return (await self._request("POST", "/git/commits", json=body))["sha"]
+
+    async def get_tree(self, sha: str, recursive: bool = False) -> dict[str, Any]:
+        params = {"recursive": "1"} if recursive else None
+        return await self._request("GET", f"/git/trees/{sha}", params=params)
+
+    async def create_tree(self, entries: list[dict[str, Any]]) -> str:
+        """A folder with exactly these entries. Returns its sha."""
+        return (await self._request("POST", "/git/trees", json={"tree": entries}))["sha"]
+
+    async def list_commits(self, sha: str, page: int) -> list[dict[str, Any]]:
+        """100 commits that lead to this one, newest first."""
+        params = {"sha": sha, "per_page": "100", "page": str(page)}
+        return await self._request("GET", "/commits", params=params) or []
+
+    async def get_changes(self, sha: str) -> list[dict[str, Any]]:
+        """The files that a commit changed, with their diffs."""
+        return (await self._request("GET", f"/commits/{sha}")).get("files") or []
+
     async def create_branch(self, branch: str, from_sha: str) -> None:
         try:
             await self._request(
@@ -218,6 +244,15 @@ class GitHubClient:
         params = {"head": f"{owner}:{head}", "base": base, "state": "open"}
         pulls = await self._request("GET", "/pulls", params=params)
         return pulls[0] if pulls else None
+
+    async def list_pulls(self, head: str, base: str) -> list[dict[str, Any]]:
+        """The latest 100 pull requests of this branch, whatever became of them."""
+        owner = self.repo.split("/")[0]
+        params = {"head": f"{owner}:{head}", "base": base, "state": "all", "per_page": "100"}
+        return await self._request("GET", "/pulls", params=params) or []
+
+    async def close_pull(self, number: int) -> None:
+        await self._request("PATCH", f"/pulls/{number}", json={"state": "closed"})
 
     async def create_pull(self, title: str, body: str, head: str, base: str) -> dict[str, Any]:
         return await self._request(

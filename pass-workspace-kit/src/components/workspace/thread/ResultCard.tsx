@@ -4,6 +4,8 @@ import type { ResultVM } from '@/lib/view/thread';
 import { ActionButton } from '../ActionButton';
 import { ArrowRight, Check, OkBadge, SoftOk, Warn } from '../icons';
 
+const SECOND = 'h-[36px] px-[12px] rounded-[8px] border border-line bg-transparent text-[13px]';
+
 export function ResultCard({ r }: { r: ResultVM }) {
   return (
     <div ref={r.isActive ? bindResult : undefined} tabIndex={-1} className="ease border rounded-[12px] bg-surface overflow-hidden outline-none" style={{ borderColor: r.resBorder }}>
@@ -42,12 +44,29 @@ export function ResultCard({ r }: { r: ResultVM }) {
           <Warn size={13} className="flex-none" /><span className="min-w-0">{w}</span>
         </div>
       ))}
+      {r.fit !== 'ok' && (
+        <div role={r.fit === 'changed' ? undefined : 'alert'} className="min-h-[40px] py-[10px] px-[14px] border-t border-line-soft flex items-start gap-[10px] text-[13px] leading-[20px]" style={{ background: 'rgba(245,166,35,0.05)', color: '#f5c46b' }}>
+          <Warn size={13} className="flex-none mt-[4px]" />
+          <span className="min-w-0">
+            {r.fit === 'conflict'
+              ? 'The site has changed in the same place as this draft, so the draft can’t go live as it is. Claude can make it again on the site as it is now.'
+              : 'The site has changed since this preview. The result may look different.'}
+            {r.fit === 'ask' && <span className="block text-text">Publish it anyway?</span>}
+          </span>
+        </div>
+      )}
       {(r.isActive || r.ship !== 'idle') && (
         <div className={'py-[12px] px-[14px] border-t border-line-soft flex items-center gap-[8px] flex-wrap' + (r.ship === 'done' ? ' leaves' : '')}>
-          <ActionButton status={r.ship} onClick={() => engine.approve()} busy="Shipping…" done={r.shipped} failed="Didn’t ship">
-            <Check size={13} sw={2.6} />Approve and ship
-          </ActionButton>
-          <button onClick={() => ui.openPanel('changes')} className="h-[36px] px-[12px] rounded-[8px] border border-line bg-transparent text-[13px]">View changes</button>
+          {r.fit === 'conflict' && r.ship === 'idle'
+            ? <button onClick={() => ui.act('update')} className="act h-[36px] px-[14px] rounded-[8px] border-0 bg-accent text-on-accent text-[13px] font-semibold">Update the draft</button>
+            : (
+              <ActionButton status={r.ship} onClick={() => engine.approve(r.fit === 'ask')} busy="Shipping…" done={r.shipped} failed="Didn’t ship">
+                {r.fit !== 'ask' && <Check size={13} sw={2.6} />}{r.fit === 'ask' ? 'Publish anyway' : 'Approve and ship'}
+              </ActionButton>
+            )}
+          {r.fit === 'ask'
+            ? <button onClick={() => ui.setSure(false)} className={SECOND}>Not now</button>
+            : <button onClick={() => ui.openPanel('changes')} className={SECOND}>View changes</button>}
         </div>
       )}
       {r.isShipped && r.ship === 'idle' && (

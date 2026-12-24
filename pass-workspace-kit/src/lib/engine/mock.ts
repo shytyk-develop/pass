@@ -127,9 +127,10 @@ export function createMockEngine(store: StoreApi): Engine {
   }
 
   /** Shipping takes a moment here too. A reload in between leaves the draft in review. */
-  function approve() {
+  function approve(sure = false) {
     const s = get();
     if (!s.ready || s.shipping || !mine().some((c) => c.status === 'review')) return;
+    if (s.fit?.changed && !sure) { set({ sure: true }); return; }
     live.ingest({ type: 'ship.start' });
     later(1600, () => {
       emit('build', 'Production build');

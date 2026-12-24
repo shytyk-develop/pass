@@ -22,7 +22,7 @@ export function composerView(s: WorkspaceState, d: Derived) {
   const { busy, reviewing, working } = d;
   // Nothing to write to: no site is connected, or its history is on the way.
   const off = ENGINE === 'api' && (!s.siteId || s.load !== 'ready');
-  const placeholder = off && (!s.siteId || s.openId) ? (s.siteId ? '' : 'Add a site to start') : s.shipping ? 'Shipping the draft to the live site…' : busy ? (ENGINE === 'mock' ? 'Agents are working… press ■ to stop them' : 'Claude is on it… press ■ to stop') : s.awaiting ? 'Pick an option above, or type your own answer' : reviewing ? 'Ask for changes, e.g. “make the button bigger”' : 'Ask Pass to change ' + s.siteHost + '…';
+  const placeholder = off && (!s.siteId || s.openId) ? (s.siteId ? '' : 'Add a site to start') : s.restore && busy ? 'Going back to ' + (s.restore.name === 'before Pass' ? 'the site before Pass' : s.restore.name) + '…' : s.shipping ? 'Shipping the draft to the live site…' : busy ? (ENGINE === 'mock' ? 'Agents are working… press ■ to stop them' : 'Claude is on it… press ■ to stop') : s.awaiting ? 'Pick an option above, or type your own answer' : reviewing ? 'Ask for changes, e.g. “make the button bigger”' : 'Ask Pass to change ' + s.siteHost + '…';
   const composerHint = busy || off ? '' : s.awaiting ? 'Enter to answer' : reviewing ? 'or approve above' : 'Enter to send';
   const canSend = !busy && !off && s.draft.trim().length > 0;
   const agentsChip = working.length ? plural(working.length, 'agent') + ' running' : plural(AGENTS.length, 'agent');

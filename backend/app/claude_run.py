@@ -33,11 +33,24 @@ class RunFailed(Exception):
 
 
 def task_for(req: Request, runs: list[AgentRun]) -> str:
-    """What Claude is told in the latest of the request's runs."""
+    """What Claude is told in the latest of the request's runs. app/reference.py adds to it."""
     *earlier, current = runs
     if not earlier:
         return current.text
-    done = [run.text for run in earlier[1:] if run.commit_sha][-EARLIER_CHANGES:]
+    done = [
+        run.text for run in earlier[1:] if run.commit_sha and not run.updates_draft
+    ][-EARLIER_CHANGES:]
+    if current.updates_draft:
+        parts = [
+            "A draft with a change to this site was made earlier. The site has changed since then in "
+            "the same places, so the draft no longer fits. The files here are the site as it is now, "
+            "without the draft. Make the draft's change again in them, and keep everything else that "
+            "the site has now. The draft was made for this request:",
+            req.text,
+        ]
+        if done:
+            parts += ["These changes were made to it since then:", *done]
+        return "\n\n".join(parts)
     parts = [
         "You are changing a draft that is already in this branch. It was made for this request:",
         req.text,
@@ -46,6 +59,13 @@ def task_for(req: Request, runs: list[AgentRun]) -> str:
         parts += ["These changes were made to it since then:", *done]
     parts += ["Now make this change to the draft and keep the rest:", current.text]
     return "\n\n".join(parts)
+
+
+class NothingChanged(Exception):
+    """Claude finished and left every file as it was. That is an answer, not a failure."""
+
+    def __init__(self) -> None:
+        super().__init__("Nothing changed")
 
 
 class NotSeenYet(RunFailed):

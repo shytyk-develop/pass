@@ -6,16 +6,42 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app import jobs
 from app.agent_setup import can_run
 from app.auth import AuthError, check_origin, current_user
 from app.db import get_session
 from app.github import GitHubError, client_for
-from app.models import STOPPABLE, AgentRun, Event, Request, RequestStatus, Site, User
-from app.schemas import FileChangeOut, RequestCreate, RequestOut, RequestSummaryOut, Revision
-from app.sites import own_site
+from app.models import (
+    STOPPABLE,
+    UNFINISHED,
+    AgentRun,
+    Event,
+    Request,
+    RequestStatus,
+    Site,
+    User,
+)
+from app.restore import refuse_while_busy
+from app.schemas import (
+    Approval,
+    DraftOut,
+    FileChangeOut,
+    RequestCreate,
+    RequestOut,
+    RequestSummaryOut,
+    Revision,
+)
+from app.sites import load_request, own_site
+from app.versions import (
+    draft_state,
+    lock_site,
+    merged_requests,
+    not_built,
+    number,
+    refuse_while_restoring,
+    view_url,
+)
 
 logger = logging.getLogger("pass.requests")
 
@@ -24,22 +50,6 @@ router = APIRouter(
     tags=["requests"],
     dependencies=[Depends(current_user), Depends(check_origin)],
 )
-
-
-async def _load_request(session: AsyncSession, request_id: uuid.UUID, user: User) -> Request:
-    """The user's own request with its events; 404 for anyone else's."""
-    result = await session.execute(
-        select(Request)
-        .join(Site)
-        .where(Request.id == request_id, Site.user_id == user.id)
-        .options(selectinload(Request.events), selectinload(Request.runs))
-        .execution_options(populate_existing=True)
-    )
-    row = result.scalar_one_or_none()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Request not found")
-    row.events.sort(key=lambda e: e.ts)
-    return row
 
 
 def _event(request_id: uuid.UUID, text: str) -> Event:
@@ -76,6 +86,7 @@ async def list_requests(
             Request.text,
             Request.status,
             and_(Request.status.in_(STOPPABLE), stop_requested_at.is_not(None)).label("stopping"),
+            Request.restore_sha.is_not(None).label("restore"),
             Request.created_at,
             func.coalesce(func.max(Event.ts), Request.created_at).label("updated_at"),
         )
@@ -84,13 +95,28 @@ async def list_requests(
         .group_by(Request.id)
         .order_by(Request.created_at.desc(), Request.id)
     )
-    history = [dict(row) for row in rows.mappings()]
+    merged = await merged_requests(session, site.id)
+    known = {r.id: r for r in merged}
+    numbers = number(merged)
+    waiting = {r.id for r in not_built(merged)}
+    history = []
+    for row in rows.mappings():
+        version = known.get(row["id"]) if row["id"] in numbers else None
+        history.append(
+            {
+                **row,
+                "version": numbers.get(row["id"]),
+                "view_url": view_url(site, version.deploy_url) if version else None,
+                "not_built": row["id"] in waiting,
+                "merged": row["id"] in known,
+            }
+        )
 
     # A job can also die without a restart, for example when the database is away for a while.
     # New requests have no deadline yet; give their job the time to start.
     deadline = func.coalesce(Request.watched_until, Request.created_at + jobs.LEASE)
     abandoned = select(Request.id).where(
-        Request.site_id == site.id, Request.status.in_(jobs.UNFINISHED), deadline < func.now()
+        Request.site_id == site.id, Request.status.in_(UNFINISHED), deadline < func.now()
     )
     for request_id in await session.scalars(abandoned):
         jobs.start(request_id)
@@ -106,6 +132,8 @@ async def create_request(
     """Ask Claude for a change. 409 if Claude is not set up for the site."""
     site = await own_site(session, body.site_id, user)
     await _require_agent(site)
+    await lock_site(session, site.id)
+    await refuse_while_restoring(session, site.id)
     text = body.text.strip()
     req = Request(id=uuid.uuid4(), site_id=site.id, text=text, status=RequestStatus.queued)
     session.add(req)
@@ -114,7 +142,7 @@ async def create_request(
     session.add(_event(req.id, f"New request · “{text}”"))
     await session.commit()
     jobs.start(req.id)
-    return await _load_request(session, req.id, user)
+    return await load_request(session, req.id, user)
 
 
 @router.get("/{request_id}", response_model=RequestOut)
@@ -123,12 +151,27 @@ async def get_request(
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> Request:
-    return await _load_request(session, request_id, user)
+    return await load_request(session, request_id, user)
+
+
+@router.get("/{request_id}/draft", response_model=DraftOut)
+async def get_draft(
+    request_id: uuid.UUID,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Whether the draft in review still fits the site. 409 if there is no such draft."""
+    row = await load_request(session, request_id, user)
+    if row.status != RequestStatus.review or row.branch is None:
+        raise HTTPException(status_code=409, detail="There is no draft in review")
+    site = await own_site(session, row.site_id, user)
+    return await draft_state(client_for(site), site, row)
 
 
 @router.post("/{request_id}/approve", response_model=RequestOut, status_code=202)
 async def approve_request(
     request_id: uuid.UUID,
+    body: Approval | None = None,
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> Request:
@@ -136,14 +179,39 @@ async def approve_request(
 
     Returns at once with status `deploying`; poll GET /requests/{id} for `live`. Safe to repeat:
     a request that is already deploying or live is returned unchanged.
+
+    409 `site_changed`: the preview was made from an earlier site. Send `head` back as `seen` once the
+    person has agreed to that.
     """
-    await _load_request(session, request_id, user)
+    row = await load_request(session, request_id, user)
+    if row.status == RequestStatus.review and row.branch and row.preview_url:
+        site = await own_site(session, row.site_id, user)
+        state = await draft_state(client_for(site), site, row)
+        if state["changed"] and (body is None or body.seen != state["head"]):
+            message = "The site has changed since this preview. The result may look different"
+            detail = {"code": "site_changed", "message": message, "head": state["head"]}
+            raise HTTPException(status_code=409, detail=detail)
+    await lock_site(session, row.site_id)
+    if row.status in (RequestStatus.review, RequestStatus.failed):
+        await refuse_while_restoring(session, row.site_id, but=row.id)
+        if row.restore and not row.merged:
+            await refuse_while_busy(session, row.site_id, but=row.id)
+    if row.status == RequestStatus.review:
+        # The site is about to change, so whether the draft still fits it cannot be told yet.
+        shipping = select(Request.id).where(
+            Request.site_id == row.site_id,
+            Request.status == RequestStatus.deploying,
+            Request.id != row.id,
+        )
+        if await session.scalar(shipping.limit(1)):
+            message = "Another change is going live. Approve this one when that is done"
+            raise HTTPException(status_code=409, detail={"code": "busy", "message": message})
     # One conditional UPDATE, so that two clicks cannot start two jobs.
     claimed = await session.execute(
         update(Request)
         .where(
             Request.id == request_id,
-            Request.preview_url.is_not(None),
+            or_(Request.preview_url.is_not(None), Request.restore_sha.is_not(None)),
             or_(
                 Request.status == RequestStatus.review,
                 # Merged, but production did not come up: approving again re-checks it.
@@ -155,7 +223,7 @@ async def approve_request(
     if claimed.rowcount:
         session.add(Event(request_id=request_id, source="pass", level="info", text="Approved"))
     await session.commit()
-    row = await _load_request(session, request_id, user)
+    row = await load_request(session, request_id, user)
     if claimed.rowcount:
         jobs.start(request_id)
     elif row.status == RequestStatus.review:
@@ -176,9 +244,11 @@ async def revise_request(
     session: AsyncSession = Depends(get_session),
 ) -> Request:
     """Ask Claude to change the draft, in the same branch. If that fails, the draft stays."""
-    row = await _load_request(session, request_id, user)
+    row = await load_request(session, request_id, user)
     if row.status == RequestStatus.review:
         await _require_agent(await own_site(session, row.site_id, user))
+        await lock_site(session, row.site_id)
+        await refuse_while_restoring(session, row.site_id)
     # One conditional UPDATE, so that two clicks cannot start two runs.
     claimed = await session.execute(
         update(Request)
@@ -193,11 +263,19 @@ async def revise_request(
     if not claimed.rowcount:
         raise HTTPException(status_code=409, detail="Only a draft in review can be changed")
     text = body.text.strip()
-    session.add(AgentRun(request_id=request_id, text=text, model=body.model, effort=body.effort))
+    session.add(
+        AgentRun(
+            request_id=request_id,
+            text=text,
+            model=body.model,
+            effort=body.effort,
+            updates_draft=body.update,
+        )
+    )
     session.add(_event(request_id, f"Revision · “{text}”"))
     await session.commit()
     jobs.start(request_id)
-    return await _load_request(session, request_id, user)
+    return await load_request(session, request_id, user)
 
 
 @router.post("/{request_id}/stop", response_model=RequestOut, status_code=202)
@@ -210,7 +288,7 @@ async def stop_request(
 
     The answer has `stopping` until GitHub confirms that the run is over; poll GET /requests/{id}.
     """
-    row = await _load_request(session, request_id, user)
+    row = await load_request(session, request_id, user)
     if row.status not in STOPPABLE or not row.runs or row.stopping:
         return row
     run = row.runs[-1]
@@ -224,7 +302,7 @@ async def stop_request(
             await client_for(site).cancel_run(run.workflow_run_id)
         except (GitHubError, AuthError, httpx.HTTPError) as exc:
             logger.warning("Run %s not cancelled at once: %r", run.workflow_run_id, exc)
-    return await _load_request(session, request_id, user)
+    return await load_request(session, request_id, user)
 
 
 @router.get("/{request_id}/changes", response_model=list[FileChangeOut])
@@ -234,7 +312,7 @@ async def get_request_changes(
     session: AsyncSession = Depends(get_session),
 ) -> list[dict]:
     """Files changed on the request's branch compared with the default branch."""
-    row = await _load_request(session, request_id, user)
+    row = await load_request(session, request_id, user)
     if row.branch is None:
         return []  # branch not created yet
     site = await own_site(session, row.site_id, user)

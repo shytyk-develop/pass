@@ -220,8 +220,19 @@ async def test_nothing_changed(client, github, jobs, site):
     request_id = await send(client, site)
     await jobs.pop()
     data = await look(client, request_id)
-    assert data["status"] == "failed" and data["preview_url"] is None
-    assert "didn’t change anything" in data["events"][-1]["text"]
+    assert data["status"] == "unchanged" and data["preview_url"] is None
+    last = data["events"][-1]
+    assert (last["text"], last["level"]) == ("Nothing changed", "info")  # not an error
+
+
+async def test_nothing_changed_keeps_the_draft(client, github, jobs, site):
+    request_id = await draft(client, jobs, site)
+    github.claude_commits = False
+    await revise(client, request_id)
+    await jobs.pop()
+    data = await look(client, request_id)
+    assert data["status"] == "review"
+    assert (data["events"][-1]["text"], data["events"][-1]["level"]) == ("Nothing changed", "info")
 
 
 async def test_failed_preview(client, github, jobs, site):

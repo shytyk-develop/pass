@@ -9,25 +9,26 @@
 // the same code, so a past request looks as it did while it ran, in any browser.
 // Going to another site and back finds the first one as it was left (`left`), and what the backend has since then is
 // filled in afterwards. All of that lives in this page only: after a reload every site opens with a new request.
-// Static for now in this mode: questions from Pass, a second agent, the other checks, rollback.
+// Going back to a version is a request too, without Claude: it is only published (POST /sites/{id}/restore).
+// Static for now in this mode: questions from Pass, a second agent, the other checks.
 import { forgetPick, lastPick, rememberEffort, rememberModel, type ClaudeEffort, type ClaudeModel } from '../models';
 import { learnPace, paceOf } from '../pace';
 import { me, useSession } from '../session';
-import { siteLabel, versionsOf } from '../site';
+import { siteLabel, targetNamed, versionsOf } from '../site';
 import { derive } from '../view/derive';
 import {
-  client, ApiError, type ApiAgent, type ApiEvent, type ApiFileChange, type ApiRequest, type ApiSite, type ApiSummary, type SiteInput,
+  client, ApiError, type ApiAgent, type ApiEvent, type ApiFileChange, type ApiRequest, type ApiRestorePlan, type ApiSite, type ApiSummary, type SiteInput,
 } from './client';
 import { idleChecks } from './data';
 import { createLiveEngine, type StoreApi } from './live';
-import type { Deployment, DiffHunk, DiffSign, Engine, LogLevel, Stage, Step, StepType, WorkspaceState } from './types';
+import type { Action, Deployment, DiffHunk, DiffSign, Engine, LogLevel, Stage, Step, StepType, WorkspaceState } from './types';
 
 const POLL_MS = 1000;
 /** For a request picked up on the way, polls that bring nothing new are spaced out up to this. */
 const MAX_POLL_MS = 10_000;
 /** Consecutive failed polls before the request is reported as lost. */
 const MAX_POLL_ERRORS = 5;
-const FINISHED = new Set(['review', 'live', 'failed', 'stopped']);
+const FINISHED = new Set(['review', 'live', 'failed', 'stopped', 'unchanged']);
 /** Lines of one file's diff shown in the Changes window. */
 const MAX_DIFF_LINES = 2000;
 
@@ -38,7 +39,15 @@ const DRAFT_DONE = /^(Preview ready|No changes to preview)$/;
 const REVISION = /^Revision · “([\s\S]*)”$/;
 const RUN = /^Started a run in GitHub Actions · (\S+)$/;
 /** Claude, or Pass before it, gave up or was stopped. */
-const gaveUp = (e: ApiEvent) => e.level === 'error' || e.text === 'Stopped';
+const gaveUp = (e: ApiEvent) => e.level === 'error' || e.text === 'Stopped' || e.text === UNCHANGED;
+/** Claude is done and found nothing to change. */
+const UNCHANGED = 'Nothing changed';
+/** Why a draft or a version did not go live, when that needs another way on. */
+const CONFLICT = /^The draft conflicts with the site/;
+const MOVED = /^The site has changed since you confirmed/;
+const MISMATCH = /Different files: |too many files to list/;
+/** What the draft is asked when the site has changed in the same place. */
+const UPDATE = 'Update the draft to the site as it is now';
 
 type Job = {
   /** Text sent to the backend. */
@@ -92,21 +101,28 @@ const shipFailed = (why: string, merged: boolean) => (merged
   ? 'The draft is merged, but the live site is not updated yet: ' + sentence(why) + ' Approve again to re-check the deploy.'
   : 'Couldn’t ship the draft: ' + sentence(why) + ' Nothing changed on the live site.');
 
+const shipFailure = (why: string, merged: boolean) => ({
+  type: 'ship.failed' as const, text: shipFailed(why, merged), actions: merged ? ['versions' as const] : CONFLICT.test(why) ? ['update' as const] : undefined,
+});
+
+/** A request that was just sent, as a line of the history. */
+const summaryOf = (r: ApiRequest): ApiSummary => ({ ...r, updated_at: r.created_at, version: null, view_url: null, not_built: false });
+
 /** How long the shape of the next site is seen: as long as the window over it takes to go. */
 const TURN_MS = 600;
 
 /** An empty conversation. Message and card ids go on counting, so late answers cannot hit new ones. */
 const blank = (): Partial<WorkspaceState> => ({
   messages: [], cards: [], logs: [], history: [], request: null, openId: null, draft: '', splitting: false,
-  shipping: false, ship: 'idle', ready: false, awaiting: null, stopped: false, mode: 'live', previewUrl: null, toast: null, open: {},
+  shipping: false, ship: 'idle', ready: false, awaiting: null, stopped: false, mode: 'live', previewUrl: null, toast: null, open: {}, fit: null, sure: false, restore: null,
   logOpen: null, checks: idleChecks(), phase: null, offerAgent: false,
 });
 
 /** What the site's history says about its live versions. */
 function facts(requests: ApiSummary[]): Partial<WorkspaceState> {
   const versions = versionsOf(requests);
-  const deployments: Deployment[] = requests.filter((r) => r.status === 'live')
-    .map((r) => ({ v: versions.get(r.id) as number, id: r.id, title: r.text, who: me().short, at: Date.parse(r.updated_at) }))
+  const deployments: Deployment[] = requests.filter((r) => versions.has(r.id))
+    .map((r) => ({ v: versions.get(r.id) as number, id: r.id, title: r.text, who: me().short, at: Date.parse(r.updated_at), url: r.view_url ?? undefined }))
     .sort((a, b) => b.v - a.v);
   return { requests, deployments, version: deployments.length, reqId: requests.length };
 }
@@ -129,6 +145,7 @@ const screenOf = (s: WorkspaceState): Partial<WorkspaceState> => ({
   messages: s.messages, cards: s.cards, logs: s.logs, history: s.history, request: s.request, openId: s.openId, draft: s.draft,
   splitting: s.splitting, shipping: s.shipping, ship: s.shipping ? 'busy' : 'idle', ready: s.ready, awaiting: s.awaiting, stopped: s.stopped,
   mode: s.mode, previewUrl: s.previewUrl, open: s.open, checks: s.checks, phase: s.phase, offerAgent: s.offerAgent,
+  fit: s.fit, sure: s.sure, restore: s.restore,
 });
 
 /** The same news about a request. */
@@ -162,6 +179,16 @@ export type ApiEngine = Engine & {
   pickEffort(effort: ClaudeEffort): void;
   /** Look at Claude's setup on the open site, or take its next step. The answer is in the store too; null: it failed. */
   askAgent(what?: AgentStep): Promise<ApiAgent | null>;
+  /** What going back to a version undoes. Throws with a reason to show. */
+  planRestore(to: string | null): Promise<ApiRestorePlan>;
+  /** Go back to it, as confirmed. Returns what shows it on screen. */
+  startRestore(to: string | null, head: string): Promise<() => void>;
+  /** A merged version did not come up: look at the hosting once more. */
+  recheck(): void;
+  /** Have Claude make the draft again on the site as it is now. */
+  updateDraft(): void;
+  /** Whether the draft on screen still goes with the site. */
+  checkFit(): Promise<void>;
   /** Now and then: catch up with requests that run in the background. */
   tick(): void;
 };
@@ -379,19 +406,30 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
       return;
     }
     const err = inOrder(r).reverse().find((e) => e.level === 'error');
-    live.ingest({ type: 'ship.failed', text: shipFailed(err ? err.text : 'the request is ' + r.status, r.status === 'failed') });
+    const why = err ? err.text : 'the request is ' + r.status;
+    if (r.restore) { notRestored(r, why); return; }
+    live.ingest(shipFailure(why, r.status === 'failed'));
+  }
+
+  /** `news`: it has just happened, so the person is asked again at once. */
+  function notRestored(r: ApiRequest, why: string, news = true) {
+    const mixed = MISMATCH.test(why);
+    const actions: Action[] = r.merged && !mixed ? ['recheck', 'versions'] : ['restore', 'versions'];
+    live.ingest({ type: 'restore.failed', text: sentence(why) + (mixed ? ' Visitors may already see it like that.' : r.merged ? ' The files are back, but visitors may not see them yet.' : ''), actions });
+    if (news && MOVED.test(why)) set((s) => ({ target: s.restore && targetNamed(s.requests, s.restore.name) }));
   }
 
   function finish(j: Job, r: ApiRequest) {
     drop();
     if (j.shipping) shipped(r);
-    else if (r.status === 'failed' || r.status === 'stopped') notDone(r);
+    else if (r.status === 'failed' || r.status === 'stopped' || r.status === 'unchanged') notDone(r);
     else {
       // A change that came to nothing also ends in review: with the draft from before it.
       const last = inOrder(r).reverse().find((e) => gaveUp(e) || DRAFT_DONE.test(e.text));
       if (last && gaveUp(last)) draftKept(j, r, last); else draftReady(j, r);
     }
     void refresh();
+    void checkFit();
     if (!j.shipping && get().stopped) void askAgent().then(() => { if (get().stopped && get().phase === 'failed') offer(); });
     else if (j.revision) void askAgent();
   }
@@ -399,13 +437,18 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
   function notDone(r: ApiRequest) {
     const href = r.run_url ?? undefined;
     if (r.status === 'stopped') { live.ingest({ type: 'stopped', href }); return; }
+    if (r.status === 'unchanged') { live.ingest({ type: 'unchanged', href, actions: wayOn() }); return; }
     const err = inOrder(r).reverse().find((e) => e.level === 'error');
     live.ingest({ type: 'failed', text: err ? err.text : 'the request was ' + r.status, href });
   }
 
+  /** After “Nothing changed”. Without versions there is nothing to open. */
+  const wayOn = (): Action[] => (get().requests.some((x) => x.merged) ? ['versions', 'edit'] : ['edit']);
+
   function draftKept(j: Job, r: ApiRequest, e: ApiEvent) {
     const href = r.run_url ?? undefined;
-    live.ingest(e.level === 'error' ? { type: 'failed', text: e.text, href, keepDraft: true } : { type: 'stopped', href, keepDraft: true });
+    if (e.text === UNCHANGED) live.ingest({ type: 'unchanged', href, keepDraft: true, actions: wayOn() });
+    else live.ingest(e.level === 'error' ? { type: 'failed', text: e.text, href, keepDraft: true } : { type: 'stopped', href, keepDraft: true });
     draft = j;
   }
 
@@ -557,6 +600,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
 
   /** Show a stored request: its events run through the same code as live ones, at their own times. */
   function replay(r: ApiRequest) {
+    if (r.restore) { replayRestore(r); return; }
     const { requests } = get();
     // Counted from the end: a request from before Claude has no run of its own, only its later changes do.
     let changesLeft = r.events.filter((e) => REVISION.test(e.text)).length;
@@ -589,7 +633,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
           else if (kept && gaveUp(e)) { phase = 'ready'; draftKept(j, r, e); }
         } else if (e.level === 'error') {
           phase = 'ready';
-          live.ingest({ type: 'ship.failed', text: shipFailed(e.text, merged) });
+          live.ingest(shipFailure(e.text, merged));
         } else if (e.text.startsWith('Merged PR')) merged = true;
         else if (e.text.startsWith('Production is live')) {
           phase = 'live';
@@ -597,7 +641,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
         }
       }
       if (phase === 'work') {
-        if (r.status === 'failed' || r.status === 'stopped') notDone(r);
+        if (r.status === 'failed' || r.status === 'stopped' || r.status === 'unchanged') notDone(r);
         else if (r.stopping) halted(j);
         else if (!FINISHED.has(r.status)) {
           follow(j, r);
@@ -614,7 +658,32 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     } finally {
       clock = null;
     }
+    void checkFit();
     // Replaying a deploy counted it once more; the history knows better. Its result is no news either.
+    set({ ...facts(requests), openId: r.id, toast: null, ship: get().shipping ? 'busy' : 'idle', now: Date.now(), still: get().mc });
+  }
+
+  /** The same for going back to a version: only its publishing is there to show. */
+  function replayRestore(r: ApiRequest) {
+    const { requests } = get();
+    const j = newJob(r.text, { id: r.id, shipping: true });
+    const events = inOrder(r);
+    set({ phase: r.status });
+    try {
+      clock = Date.parse(r.created_at);
+      set({ reqId: Math.max(0, requests.length - 1 - requests.findIndex((x) => x.id === r.id)) });
+      live.ingest({ type: 'restore.start', text: r.text, name: r.text.replace(/^Back to /, '') });
+      for (const e of events) {
+        clock = Date.parse(e.ts);
+        j.seen.add(e.id);
+        apply(j, e);
+      }
+      if (r.status === 'deploying') { job = j; poll(j); } else if (r.status === 'live') {
+        live.ingest({ type: 'deployed', v: versionsOf(requests).get(r.id) ?? get().version + 1 });
+      } else notRestored(r, events.findLast((e) => e.level === 'error')?.text ?? 'It did not work out', false);
+    } finally {
+      clock = null;
+    }
     set({ ...facts(requests), openId: r.id, toast: null, ship: get().shipping ? 'busy' : 'idle', now: Date.now(), still: get().mc });
   }
 
@@ -627,7 +696,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
       drop();
       draft = null;
       set({
-        ...blank(), draft: was.draft, open: was.open, offerAgent: was.offerAgent,
+        ...blank(), draft: was.draft, open: was.open, offerAgent: was.offerAgent, fit: was.fit,
         mc: first ? first.id - 1 : was.mc, next: card ? card.id : was.next, lid: was.logs.length ? was.logs[0].id - 1 : was.lid,
       });
       replay(r);
@@ -670,6 +739,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
       return;
     }
     if (!current()) return;
+    if (get().requests.find((x) => x.id === id)?.status !== r.status) void refresh(); // it has gone on since the list was read
     if (!known) atOnce(() => { replay(r); set({ load: 'ready' }); });
     // Something done here in the meantime goes first.
     else if (job === mine && get().request === shown && !sameNews(known, r)) renew(r);
@@ -729,6 +799,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     draft = was?.draft ?? null;
     agentBusy = false;
     void askAgent();
+    void checkFit();
     if (was?.unread) { void refresh(); await show(was.screen.openId as string); return; }
 
     const mine = job, shown = get().request;
@@ -860,9 +931,57 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     } catch { /* next time */ }
   }
 
-  async function approve() {
+  /** Ask how the draft on screen goes with the site. The backend looks once more when it is approved. */
+  async function checkFit() {
+    await null; // the draft may be put on screen right after this call
+    const mine = draft, { siteId } = get();
+    if (!mine?.id || !get().ready || get().shipping) return;
+    try {
+      const fit = await client.getDraft(mine.id);
+      if (draft === mine && siteId === get().siteId && get().ready && !get().shipping) set({ fit });
+    } catch { /* it is looked at when the draft is approved */ }
+  }
+
+  async function startRestore(to: string | null, head: string) {
+    const siteId = get().siteId as string;
+    const r = await client.restore(siteId, to, head);
+    return () => {
+      if (siteId !== get().siteId) return;
+      const { draft: typed } = get();
+      set((s) => ({ requests: [summaryOf(r), ...s.requests.filter((x) => x.id !== r.id)] }));
+      remember(seen, r.id, r);
+      void show(r.id);
+      set({ draft: typed });
+    };
+  }
+
+  async function recheck() {
+    const { openId, restore, shipping } = get();
+    if (!openId || !restore || shipping) return;
+    try {
+      const r = await client.approveRequest(openId);
+      if (get().openId !== openId) return;
+      remember(seen, r.id, r);
+      renew(r);
+      void refresh();
+    } catch (err) {
+      if (get().openId === openId) live.ingest({ type: 'note', text: 'Couldn’t check again: ' + sentence(message(err)) });
+    }
+  }
+
+  function updateDraft() {
+    const before = get();
+    if (!draft || !before.ready || derive(before).busy) return;
+    if (notReady()) { set({ offerAgent: true }); return; }
+    live.submit(UPDATE);
+    set({ draft: before.draft }); // what is typed was not sent
+    void start(UPDATE, before, true);
+  }
+
+  async function approve(sure = false) {
     const s = get();
     if (!draft || !s.ready || s.shipping) return;
+    if (s.fit?.changed && !sure) { set({ sure: true }); return; }
     const j: Job = { ...draft, seen: new Set(draft.seen), errors: 0, shipping: true, resumed: false, delay: POLL_MS };
     drop();
     job = j;
@@ -871,17 +990,24 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     if (job !== j) return;
     if (!asShown) { await show(j.id as string); return; } // the draft is not the one on screen
     try {
-      await client.approveRequest(j.id as string);
+      await client.approveRequest(j.id as string, sure ? s.fit?.head : undefined);
       if (job === j) poll(j);
     } catch (err) {
       if (job !== j) return;
       drop();
+      if (err instanceof ApiError && err.code === 'site_changed') {
+        // Nothing was started. Ask, now that it is known.
+        set({ shipping: false, ship: 'idle', sure: true, fit: { changed: true, conflict: false, head: err.head ?? '' } });
+        live.ingest({ type: 'log', src: 'deploy', text: 'Not published yet · the site has changed since the preview', lvl: 'warn' });
+        void checkFit();
+        return;
+      }
       live.ingest({ type: 'ship.failed', text: 'Couldn’t approve the draft: ' + sentence(message(err)) });
     }
   }
 
   /** Send a request, or a change to the draft under review. `before` is the screen without it. */
-  async function start(text: string, before: WorkspaceState) {
+  async function start(text: string, before: WorkspaceState, update = false) {
     drop();
     const kept = before.ready ? draft : null;
     draft = null;
@@ -897,7 +1023,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
       const asShown = await woundUp(kept.id);
       if (job !== j) return null; // stopped before it was sent
       if (!asShown) { await show(kept.id as string); set({ draft: text }); return null; }
-      return client.reviseRequest(kept.id as string, text, model, effort);
+      return client.reviseRequest(kept.id as string, text, model, effort, update);
     };
     try {
       const sending = send();
@@ -905,7 +1031,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
       const r = await sending;
       if (!r) return;
       if (!kept && get().request === shown) set({ openId: r.id });
-      if (get().siteId === siteId && !kept) set((s) => ({ requests: [{ ...r, updated_at: r.created_at }, ...s.requests.filter((x) => x.id !== r.id)] }));
+      if (get().siteId === siteId && !kept) set((s) => ({ requests: [summaryOf(r), ...s.requests.filter((x) => x.id !== r.id)] }));
       if (job !== j) return;
       if (kept) {
         const events = inOrder(r);
@@ -948,7 +1074,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     answer: (opt) => (typeof opt === 'string' ? submit(opt) : live.answer(opt)),
     // Once approved there is nothing to stop: the draft may already be merged.
     stop: () => { if (job && !get().shipping) halted(job); },
-    approve: () => { void approve(); },
+    approve: (sure) => { void approve(sure); },
     newSession: () => {
       if (get().load !== 'ready') return;
       live.newSession();
@@ -969,6 +1095,11 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     openRequest,
     connectSite,
     removeSite,
+    planRestore: (to) => client.planRestore(get().siteId as string, to),
+    startRestore,
+    recheck: () => { void recheck(); },
+    updateDraft,
+    checkFit,
     pickModel: (model) => {
       const { siteId } = get();
       if (!siteId) return;
