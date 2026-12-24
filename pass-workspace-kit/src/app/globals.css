@@ -56,6 +56,38 @@ button:disabled{cursor:default}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes shimmer{from{background-position:120% 0}to{background-position:-120% 0}}
+
+/* Splash. One take of 1s. The two parts hang apart in depth, seen from the side. Light runs along their edges from the
+   upper gap to the lower one, metal follows it and lights up, and all the while the view turns to the front, where the
+   parts line up into the logo. If the page is still loading after that, the logo slowly opens in depth and closes
+   again. It only ever turns to this side: from the other one the parts cover each other. The flight to the page's own logo is in Splash.tsx.
+   Lines and light move in units of the logo's viewBox (542 is its full width), the view and the parts in pixels. */
+.logo-view{perspective:460px}
+.logo-stage,.logo-back,.logo-front{transform-style:preserve-3d;animation-duration:1s,2.2s;animation-delay:0s,1.15s;animation-iteration-count:1,infinite;animation-fill-mode:both,none;animation-timing-function:cubic-bezier(.4,.15,.1,1),cubic-bezier(.37,0,.63,1)}
+.logo-stage{animation-name:logo-in-stage,logo-wait-stage}
+.logo-back{animation-name:logo-in-back,logo-wait-back}
+.logo-front{animation-name:logo-in-front,logo-wait-front}
+.logo-line{stroke-dasharray:1 1;opacity:0;animation:logo-in-line .5s cubic-bezier(.25,.25,.3,1) both,logo-in-line-off .4s ease-in-out .42s forwards}
+.logo-fill{transform:translate(-640px,411px);animation:logo-in-fill .55s cubic-bezier(.4,.1,.4,1) .14s both}
+.logo-light{animation:logo-in-light .6s cubic-bezier(.45,.05,.35,1) .36s both}
+.logo-shadow{animation:logo-wait-shadow 2.2s cubic-bezier(.37,0,.63,1) 1.15s infinite}
+.logo-halo{opacity:0;background:radial-gradient(closest-side,rgba(255,255,255,.13),rgba(255,255,255,.045) 45%,transparent);animation:logo-in-halo .75s ease-in-out .25s both}
+.splash-note{animation:splash-fade .4s ease-out 2.5s both}
+@keyframes logo-in-stage{from{transform:rotateX(-16deg) rotateY(40deg) scale(.86)}to{transform:none}}
+@keyframes logo-in-back{from{transform:translateZ(-46px)}to{transform:none}}
+@keyframes logo-in-front{from{transform:translateZ(46px)}to{transform:none}}
+@keyframes logo-in-line{from{stroke-dashoffset:1;opacity:1}to{stroke-dashoffset:0;opacity:1}}
+@keyframes logo-in-line-off{from{opacity:1}to{opacity:0}}
+@keyframes logo-in-fill{from{transform:none}to{transform:translate(-640px,411px)}}
+@keyframes logo-in-light{from{transform:none}to{transform:translate(-740px,475px)}}
+@keyframes logo-in-halo{0%,100%{opacity:0}55%{opacity:1}}
+@keyframes logo-wait-stage{0%,100%{transform:none}50%{transform:rotateX(-10deg) rotateY(26deg)}}
+@keyframes logo-wait-back{0%,100%{transform:none}50%{transform:translateZ(-28px)}}
+@keyframes logo-wait-front{0%,100%{transform:none}50%{transform:translateZ(28px)}}
+@keyframes logo-wait-shadow{from{transform:none}to{transform:translate(-960px,616px)}}
+@keyframes splash-fade{from{opacity:0}to{opacity:1}}
+@media (prefers-reduced-motion: reduce){.logo-stage,.logo-back,.logo-front,.logo-line,.logo-fill,.logo-shadow,.logo-halo,.splash-note{animation:none}.logo-light{display:none}}
+
 @media (prefers-reduced-motion: reduce){.rise,.spin,.shimmer,.toast,.pulse{animation:none}.shimmer{color:#a1a1a1;background:none}.ease{transition:none}}
 
 /* Scrollbars: thin and dark like the rest of the UI instead of the system's light bar.

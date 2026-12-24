@@ -300,7 +300,7 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
         say({
           kind: 'result', reqId: r.id, planId: plan.id, revision: !!plan.revision,
           dur: (clock() - start) / 1000, warns: event.warns || [], shipped: null,
-          chips: event.chips, checkLabel: event.checkLabel, checkDetail: event.checkDetail,
+          chips: event.chips, checkLabel: event.checkLabel, checkDetail: event.checkDetail, model: event.model,
         });
         set({
           mode: 'draft', tab: keepLogs('preview'), ready: true, splitting: false, shipping: false,

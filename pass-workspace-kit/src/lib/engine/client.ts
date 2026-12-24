@@ -1,3 +1,4 @@
+import type { ClaudeModel } from '../models';
 import { setSession, type ApiUser } from '../session';
 
 // HTTP client for the Pass API (backend/). The browser calls this site's own /api, and next.config.ts
@@ -16,6 +17,8 @@ export type ApiRequest = {
   pr_number: number | null;
   /** Claude's latest run on GitHub. */
   run_url: string | null;
+  /** Oldest first: the request itself, then every change to its draft. No model: from before it could be chosen. */
+  runs: { model: ClaudeModel | null }[];
   /** Stopped by the user, but GitHub has not confirmed yet that the run is over. */
   stopping: boolean;
   created_at: string;
@@ -87,10 +90,10 @@ export const client = {
   enableAgent: (siteId: string) => call<ApiAgent>('/sites/' + encodeURIComponent(siteId) + '/agent', { method: 'POST' }),
   confirmAgent: (siteId: string) => call<ApiAgent>('/sites/' + encodeURIComponent(siteId) + '/agent/confirm', { method: 'POST' }),
   listRequests: (siteId: string) => call<ApiSummary[]>('/requests?site_id=' + encodeURIComponent(siteId)),
-  createRequest: (siteId: string, text: string) => call<ApiRequest>('/requests', { method: 'POST', body: JSON.stringify({ site_id: siteId, text }) }),
+  createRequest: (siteId: string, text: string, model: ClaudeModel) => call<ApiRequest>('/requests', { method: 'POST', body: JSON.stringify({ site_id: siteId, text, model }) }),
   getRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id)),
   approveRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/approve', { method: 'POST' }),
-  reviseRequest: (id: string, text: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/revise', { method: 'POST', body: JSON.stringify({ text }) }),
+  reviseRequest: (id: string, text: string, model: ClaudeModel) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/revise', { method: 'POST', body: JSON.stringify({ text, model }) }),
   stopRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/stop', { method: 'POST' }),
   getChanges: (id: string) => call<ApiFileChange[]>('/requests/' + encodeURIComponent(id) + '/changes'),
 };

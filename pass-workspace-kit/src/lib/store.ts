@@ -8,6 +8,7 @@ import { createApiEngine } from './engine/api';
 import { createMockEngine } from './engine/mock';
 import type { Engine, LogSrc, Mode, Tab, WorkspaceState } from './engine/types';
 import { focus, scrollPreviewTop, scrollToAgent } from './focus';
+import { DEFAULT_MODEL } from './models';
 
 export function fresh(now = Date.now()): WorkspaceState {
   return {
@@ -24,7 +25,7 @@ export function fresh(now = Date.now()): WorkspaceState {
     siteName: ENGINE === 'mock' ? SITE.name : '',
     siteHost: ENGINE === 'mock' ? SITE.host : '',
     sites: [], siteId: null, requests: [], openId: null, load: ENGINE === 'mock' ? 'ready' : 'loading', adding: false, removing: null,
-    phase: null, agent: null, agentError: '', offerAgent: false,
+    model: DEFAULT_MODEL, phase: null, agent: null, agentError: '', offerAgent: false,
     now,
     mc: 0,
     lid: 0,
@@ -101,6 +102,13 @@ export const ui = {
     return true;
   },
   newRequest: () => { engine.newSession(); focus('composer'); },
+  /** From the draft under review to a new request. What is typed already was meant for it. */
+  leaveDraft: () => {
+    const { draft } = get();
+    engine.newSession();
+    set({ draft });
+    focus('composer');
+  },
   focusSearch: () => focus('search'),
   tick: () => { set({ now: Date.now() }); api?.tick(); },
   rollbackPrev: () => { const p = get().deployments[1]; if (p) engine.rollback(p.v); },

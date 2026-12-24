@@ -1,3 +1,4 @@
+import type { ClaudeModel } from '../models';
 import type { ApiAgent, ApiSite, ApiStatus, ApiSummary } from './client';
 
 export type StepType = 'read' | 'search' | 'edit' | 'check' | 'warn' | 'run';
@@ -42,6 +43,8 @@ export type ResultMessage = {
   chips?: string[];
   checkLabel?: string;
   checkDetail?: string;
+  /** The Claude that made this draft, when it is known. */
+  model?: ClaudeModel;
 };
 export type TextMessage = { kind: 'text'; text: string; chips?: string[]; /** The run on GitHub that this is about. */ href?: string };
 export type DeployMessage = { kind: 'deploy'; text: string; status: 'Deployed'; ver: string; detail: string; who?: string };
@@ -86,7 +89,7 @@ export type EngineEvent =
   | { type: 'task.start'; cardId: number }
   | { type: 'task.step'; cardId: number; step: Step }
   | { type: 'task.done'; cardId: number }
-  | { type: 'draft.ready'; warns?: string[]; previewUrl?: string | null; chips?: string[]; checkLabel?: string; checkDetail?: string }
+  | { type: 'draft.ready'; warns?: string[]; previewUrl?: string | null; chips?: string[]; checkLabel?: string; checkDetail?: string; model?: ClaudeModel }
   | { type: 'log'; src: string; text: string; lvl?: LogLevel; meta?: LogMeta }
   | { type: 'log.group'; text: string }
   | { type: 'checks'; items: CheckItem[] }
@@ -147,6 +150,8 @@ export type WorkspaceState = {
   /** The request on screen; null for a new one. */
   openId: string | null;
   load: 'loading' | 'ready' | { error: string };
+  /** The Claude for the next message, remembered for each site. */
+  model: ClaudeModel;
   /** The backend's status of the request on screen. */
   phase: ApiStatus | null;
   /** Claude in the site's GitHub Actions; null until the backend has looked. */

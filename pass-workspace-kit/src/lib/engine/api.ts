@@ -8,6 +8,7 @@
 // The backend keeps the sites and their history. Opening a request replays its stored events through
 // the same code, so a past request looks as it did while it ran, in any browser.
 // Static for now in this mode: questions from Pass, a second agent, the other checks, rollback.
+import { forgetModel, lastModel, rememberModel, type ClaudeModel } from '../models';
 import { me, useSession } from '../session';
 import { siteLabel, versionsOf } from '../site';
 import { derive } from '../view/derive';
@@ -41,6 +42,8 @@ type Job = {
   text: string;
   /** A change to the draft under review, in the same request: no thinking block, the plan is marked as a revision. */
   revision: boolean;
+  /** The Claude it was given to; null for a run from before it could be chosen. */
+  model: ClaudeModel | null;
   id: string | null;
   seen: Set<string>;
   thoughts: string[];
@@ -64,7 +67,7 @@ type Job = {
 };
 
 const newJob = (text: string, more: Partial<Job> = {}): Job => ({
-  text, revision: false, id: null, seen: new Set(), thoughts: [], cardId: null, started: false, file: '', edited: false,
+  text, revision: false, model: null, id: null, seen: new Set(), thoughts: [], cardId: null, started: false, file: '', edited: false,
   noChanges: false, sent: null, errors: 0, shipping: false, resumed: false, delay: POLL_MS, ...more,
 });
 
@@ -106,6 +109,8 @@ export type ApiEngine = Engine & {
   /** Connect a repository, or change the address of a connected one. Throws with a reason to show. */
   connectSite(input: SiteInput): Promise<void>;
   removeSite(id: string): Promise<void>;
+  /** Which Claude gets the next message on the open site. */
+  pickModel(model: ClaudeModel): void;
   /** Look at Claude's setup on the open site, or take its next step. The answer is in the store. */
   askAgent(what?: 'enable' | 'confirm'): Promise<void>;
   /** Now and then: catch up with requests that run in the background. */
@@ -314,6 +319,7 @@ export function createApiEngine(store: StoreApi): ApiEngine {
       warns: j.noChanges ? ['The agent made no changes'] : [],
       checkLabel: r.preview_url ? 'Preview deployed' : undefined,
       checkDetail: r.preview_url ? r.branch || '' : undefined,
+      model: j.model ?? undefined,
     });
   }
 
@@ -432,7 +438,10 @@ export function createApiEngine(store: StoreApi): ApiEngine {
   /** Show a stored request: its events run through the same code as live ones, at their own times. */
   function replay(r: ApiRequest) {
     const { requests, tab } = get();
-    let j = newJob(r.text, { id: r.id, resumed: true });
+    // Counted from the end: a request from before Claude has no run of its own, only its later changes do.
+    let changesLeft = r.events.filter((e) => REVISION.test(e.text)).length;
+    const modelNow = () => r.runs[r.runs.length - 1 - changesLeft]?.model ?? null;
+    let j = newJob(r.text, { id: r.id, model: modelNow(), resumed: true });
     let phase: 'work' | 'ready' | 'shipping' | 'live' = 'work';
     let merged = false;
     let kept = false; // a draft is there, and the work is a change to it
@@ -447,7 +456,8 @@ export function createApiEngine(store: StoreApi): ApiEngine {
         const revision = phase === 'ready' && e.text.match(REVISION);
         if (revision) {
           live.submit(revision[1]);
-          j = newJob(revision[1], { revision: true, id: r.id, seen: j.seen, resumed: true });
+          changesLeft--;
+          j = newJob(revision[1], { revision: true, id: r.id, model: modelNow(), seen: j.seen, resumed: true });
           phase = 'work';
           kept = true;
           continue;
@@ -541,7 +551,7 @@ export function createApiEngine(store: StoreApi): ApiEngine {
 
   async function showSite(site: ApiSite) {
     rememberSite(site.id);
-    const current = turnTo({ ...facts([]), ...labels(site), siteId: site.id, navQ: '', load: 'loading', agent: null, agentError: '' });
+    const current = turnTo({ ...facts([]), ...labels(site), siteId: site.id, model: lastModel(site.id), navQ: '', load: 'loading', agent: null, agentError: '' });
     agentBusy = false;
     void askAgent();
     try {
@@ -585,6 +595,7 @@ export function createApiEngine(store: StoreApi): ApiEngine {
 
   async function removeSite(id: string) {
     await client.deleteSite(id);
+    forgetModel(id);
     set((s) => ({ sites: s.sites.filter((x) => x.id !== id) }));
     if (id === get().siteId) await load();
   }
@@ -626,17 +637,18 @@ export function createApiEngine(store: StoreApi): ApiEngine {
     const kept = before.ready ? draft : null;
     draft = null;
     const siteId = get().siteId as string;
-    const j = newJob(text, kept ? { revision: true, id: kept.id } : {});
+    const { model } = before;
+    const j = newJob(text, kept ? { revision: true, id: kept.id, model } : { model });
     job = j;
     set({ phase: 'queued', offerAgent: false, ...(kept ? {} : { openId: null }) });
     const shown = get().request;
     const send = async () => {
-      if (!kept) return client.createRequest(siteId, text);
+      if (!kept) return client.createRequest(siteId, text, model);
       // A run that was just stopped may still hold the draft's branch.
       const asShown = await woundUp(kept.id);
       if (job !== j) return null; // stopped before it was sent
       if (!asShown) { await show(kept.id as string); set({ draft: text }); return null; }
-      return client.reviseRequest(kept.id as string, text);
+      return client.reviseRequest(kept.id as string, text, model);
     };
     try {
       const sending = send();
@@ -699,6 +711,12 @@ export function createApiEngine(store: StoreApi): ApiEngine {
     openRequest,
     connectSite,
     removeSite,
+    pickModel: (model) => {
+      const { siteId } = get();
+      if (!siteId) return;
+      rememberModel(siteId, model);
+      set({ model });
+    },
     askAgent,
     tick: () => {
       const { requests, openId } = get();

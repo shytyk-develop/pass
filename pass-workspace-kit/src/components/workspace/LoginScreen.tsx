@@ -23,7 +23,7 @@ export function LoginScreen() {
   return (
     <CenterScreen>
       <div className="rise w-[380px] max-w-full p-[24px] border border-line-soft rounded-[16px] bg-surface flex flex-col gap-[18px]">
-        <Logo size={44} />
+        <Logo size={44} splashTarget />
         <div>
           <h1 className="text-[24px] leading-[30px] font-medium tracking-[-0.02em]">Sign in to Pass</h1>
           <p className="mt-[6px] text-muted">Ask for a change to your website, check the draft and approve it.</p>

@@ -24,6 +24,11 @@ export function ResultCard({ r }: { r: ResultVM }) {
           <ArrowRight size={14} stroke="#6b6b6b" className="flex-none" />
         </button>
       ))}
+      {r.model && (
+        <div className="min-h-[40px] py-[8px] px-[14px] border-t border-line-soft flex items-center gap-[10px] text-[13px]">
+          <span className="text-muted">Made by</span><span className="mono ml-auto text-[11px] whitespace-nowrap">Claude {r.model}</span>
+        </div>
+      )}
       {r.showChecks && (
         <div className="min-h-[40px] py-[8px] px-[14px] border-t border-line-soft flex items-center gap-[10px] text-[13px]">
           <SoftOk /><span>{r.checkLabel}</span>

@@ -3,6 +3,7 @@ import { ENGINE } from '../config';
 import { SRC_COLOR } from '../engine/data';
 import type { Card, CardStatus, Message, MessageOf, Option, StepType, WorkspaceState } from '../engine/types';
 import { hm, plural } from '../format';
+import { modelName } from '../models';
 import { me } from '../session';
 import type { Derived } from './derive';
 
@@ -26,7 +27,7 @@ export type ResultVM = {
   resTitle: string; resDur: string; isShipped: boolean; isActive: boolean; isSuperseded: boolean; isIdle: boolean;
   shippedText: string; supersededText: string; resBorder: string; resHead: string;
   changes: { key: number; file: string; stats: string; title: string; sep: string }[]; warns: string[];
-  showChecks: boolean; checkLabel: string; checkDetail: string;
+  showChecks: boolean; checkLabel: string; checkDetail: string; model: string;
 };
 /** chip text → what to submit (null: nothing) */
 export type ChipsVM = { label: string; items: { text: string; send: string | null }[] };
@@ -161,6 +162,7 @@ export function threadView(s: WorkspaceState, d: Derived) {
           showChecks: !!(m.checkLabel || s.checks.some((c) => c.status === 'pass')),
           checkLabel: m.checkLabel || (s.checks.filter((c) => c.status === 'pass').length ? s.checks.filter((c) => c.status === 'pass').length + ' checks passed' : ''),
           checkDetail: m.checkDetail || '',
+          model: m.model ? modelName(m.model) : '',
         },
         chips: active && m.chips?.length ? { label: 'Try', items: m.chips.map((t) => ({ text: t, send: t })) } : undefined,
       };
