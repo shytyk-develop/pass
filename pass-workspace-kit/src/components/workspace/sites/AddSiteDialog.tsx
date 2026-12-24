@@ -177,7 +177,7 @@ function SiteForm({ choice: { repo, site }, onDone }: { choice: Choice; onDone: 
           </button>
         )}
       </div>
-      {sure && <p className="text-[13px] text-muted">The site and its history will disappear from Pass. The repository on GitHub stays as it is.</p>}
+      {sure && <p className="text-[13px] text-muted">Pass deletes the site with all its requests, drafts and logs. This can’t be undone. The repository on GitHub stays as it is.</p>}
     </form>
   );
 }

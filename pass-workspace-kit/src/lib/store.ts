@@ -23,7 +23,7 @@ export function fresh(now = Date.now()): WorkspaceState {
     prodUrl: null,
     siteName: ENGINE === 'mock' ? SITE.name : '',
     siteHost: ENGINE === 'mock' ? SITE.host : '',
-    sites: [], siteId: null, requests: [], openId: null, load: ENGINE === 'mock' ? 'ready' : 'loading', adding: false,
+    sites: [], siteId: null, requests: [], openId: null, load: ENGINE === 'mock' ? 'ready' : 'loading', adding: false, removing: null,
     phase: null, agent: null, agentError: '', offerAgent: false,
     now,
     mc: 0,
@@ -105,6 +105,7 @@ export const ui = {
   tick: () => { set({ now: Date.now() }); api?.tick(); },
   rollbackPrev: () => { const p = get().deployments[1]; if (p) engine.rollback(p.v); },
   setAdding: (adding: boolean) => set({ adding }),
+  setRemoving: (removing: string | null) => set({ removing }),
   /** Load the workspace: from the backend, or in the demo from localStorage, which is read synchronously. */
   restore: () => {
     if (api) { void api.load(); return; }

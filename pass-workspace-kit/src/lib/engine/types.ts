@@ -156,6 +156,8 @@ export type WorkspaceState = {
   offerAgent: boolean;
   /** The “Add site” window is open. */
   adding: boolean;
+  /** The site that the “Remove site” window asks about. */
+  removing: string | null;
 };
 
 export interface Engine {
