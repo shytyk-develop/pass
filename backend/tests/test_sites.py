@@ -1,10 +1,10 @@
 import uuid
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from app.config import get_settings
-from app.models import Event, Request, RequestStatus
+from app.models import AgentRun, Event, Request, RequestStatus, Site
 from tests.conftest import connect_with_claude, log_in, repo
 
 pytestmark = pytest.mark.anyio
@@ -170,22 +170,51 @@ async def test_other_peoples_sites_and_requests_are_404(client, github, db, jobs
     assert (await client.get(f"/requests?site_id={own}")).json() == []
 
 
-async def test_disconnect_forgets_only_the_site(client, github, db, jobs):
+async def _left(db) -> list[int]:
+    """How many sites, requests, events and runs there are."""
+    await db.commit()
+    return [
+        await db.scalar(select(func.count()).select_from(table))
+        for table in (Site, Request, Event, AgentRun)
+    ]
+
+
+async def test_removing_a_site_deletes_what_belongs_to_it(client, github, db, jobs):
+    github.installations["octocat"] = {
+        1: [repo(10, "octocat/a", branch="trunk"), repo(11, "octocat/b", branch="trunk")]
+    }
+    await log_in(client, github)
+    a, b = [await connect_with_claude(client, github, n) for n in (10, 11)]
+    kept = (await ask(client, b)).json()["id"]
+    request_id = (await ask(client, a)).json()["id"]
+    db.add(Request(text="from before sites", status=RequestStatus.failed))
+    assert await _left(db) == [2, 3, 2, 2]
+    github.calls.clear()
+
+    assert (await client.delete(f"/sites/{a}", headers=ORIGIN)).status_code == 204
+    assert (await client.delete(f"/sites/{a}", headers=ORIGIN)).status_code == 404
+    assert [s["id"] for s in (await client.get("/sites")).json()] == [b]
+    assert (await client.get(f"/requests/{request_id}")).status_code == 404
+    assert (await client.get(f"/requests/{kept}")).status_code == 200
+    assert await _left(db) == [1, 2, 1, 1]
+    await jobs.pop()  # the job of the removed request does nothing
+    assert github.calls == []  # GitHub was not touched
+
+    # The repository can be connected again and starts with an empty history.
+    again = (await connect(client)).json()["id"]
+    assert (await client.get(f"/requests?site_id={again}")).json() == []
+
+
+async def test_a_site_stays_while_its_draft_goes_live(client, github, db, jobs):
     github.installations["octocat"] = {1: [repo(10, "octocat/site", branch="trunk")]}
     await log_in(client, github)
     site_id = await connect_with_claude(client, github)
-    request_id = (await ask(client, site_id)).json()["id"]
-    github.calls.clear()
-
-    assert (await client.delete(f"/sites/{site_id}", headers=ORIGIN)).status_code == 204
-    assert (await client.delete(f"/sites/{site_id}", headers=ORIGIN)).status_code == 404
-    assert (await client.get("/sites")).json() == []
-    assert (await client.get(f"/requests/{request_id}")).status_code == 404
-    kept = await db.scalar(select(Request))
-    assert (str(kept.id), kept.site_id) == (request_id, None)
-    assert github.calls == []  # GitHub was not touched
-    await jobs.pop()  # a job of a disconnected site does nothing
-    assert github.calls == []
+    await ask(client, site_id)
+    await db.execute(update(Request).values(status=RequestStatus.deploying))
+    before = await _left(db)
+    response = await client.delete(f"/sites/{site_id}", headers=ORIGIN)
+    assert response.status_code == 409 and "going live" in response.json()["detail"]
+    assert await _left(db) == before
 
 
 # --- History ------------------------------------------------------------------------------

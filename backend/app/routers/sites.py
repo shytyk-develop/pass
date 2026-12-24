@@ -1,18 +1,22 @@
+import logging
 import uuid
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
-from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent_setup import agent_status, confirm_token, enable_agent
-from app.auth import check_origin, current_user, get_github_token
+from app.auth import AuthError, check_origin, current_user, get_github_token
 from app.config import get_settings
 from app.db import get_session
 from app.github import GitHubError, client_for, list_installation_repos, list_repos
-from app.models import Site, User
+from app.models import STOPPABLE, AgentRun, Request, RequestStatus, Site, User
 from app.schemas import AgentOut, ReposOut, SiteCreate, SiteOut
 from app.sites import clean_url, own_site
+
+logger = logging.getLogger("pass.sites")
 
 router = APIRouter(tags=["sites"], dependencies=[Depends(current_user), Depends(check_origin)])
 
@@ -96,9 +100,43 @@ async def disconnect_site(
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> Response:
-    """Forget the site. Nothing happens to the repository, and its requests stay in the database."""
-    await session.delete(await own_site(session, site_id, user))
+    """Delete the site with its requests, their events and runs. The repository stays as it is.
+
+    Runs that Claude is still busy with are cancelled. 409 while a draft is being shipped.
+    """
+    site = await own_site(session, site_id, user)
+    # Locked, so that nothing is added or approved while everything goes.
+    await session.execute(select(Site.id).where(Site.id == site.id).with_for_update())
+    requests = (
+        await session.execute(
+            select(Request.id, Request.status).where(Request.site_id == site.id).with_for_update()
+        )
+    ).all()
+    if any(r.status == RequestStatus.deploying for r in requests):
+        raise HTTPException(
+            status_code=409,
+            detail="A draft of this site is going live right now. Remove the site after that",
+        )
+    working = [r.id for r in requests if r.status in STOPPABLE]
+    run_ids = list(
+        await session.scalars(
+            select(AgentRun.workflow_run_id)
+            .where(AgentRun.request_id.in_(working), AgentRun.workflow_run_id.is_not(None))
+            .ext(distinct_on(AgentRun.request_id))
+            .order_by(AgentRun.request_id, AgentRun.created_at.desc())
+        )
+    )
+    gh = client_for(site)
+    # The database deletes the events and runs along with their requests.
+    await session.execute(delete(Request).where(Request.site_id == site.id))
+    await session.execute(delete(Site).where(Site.id == site.id))
     await session.commit()
+
+    for run_id in run_ids:
+        try:
+            await gh.cancel_run(run_id)
+        except (GitHubError, AuthError, httpx.HTTPError) as exc:
+            logger.warning("Run %s of a removed site not cancelled: %r", run_id, exc)
     return Response(status_code=204)
 
 

@@ -612,3 +612,38 @@ async def test_not_ready_blocks_revisions_too(client, github, jobs, site):
     assert response.json()["detail"]["code"] == "agent_not_ready"
     assert (await look(client, request_id))["status"] == "review"
     assert (await connect(client)).status_code == 201  # connecting again changes nothing here
+
+
+# --- Removing the site meanwhile ----------------------------------------------------------
+
+
+async def test_removing_the_site_cancels_the_run(
+    client, github, db, jobs, site, monkeypatch, caplog
+):
+    github.run_states = ["in_progress"] * 9
+    await send(client, site)
+
+    async def pause():
+        if await db.scalar(select(Site.id)):
+            await db.commit()
+            assert (await client.delete(f"/sites/{site}", headers=ORIGIN)).status_code == 204
+
+    monkeypatch.setattr("app.worker._pause", pause)
+    await jobs.pop()  # ends by itself
+    assert github.cancels == [(900, "cancel")]
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+
+async def test_removing_the_site_while_the_run_starts(client, github, db, jobs, site, monkeypatch):
+    dispatch = GitHubClient.dispatch_workflow
+
+    async def removed_meanwhile(self, *args):
+        started = await dispatch(self, *args)
+        await client.delete(f"/sites/{site}", headers=ORIGIN)
+        return started
+
+    monkeypatch.setattr(GitHubClient, "dispatch_workflow", removed_meanwhile)
+    await send(client, site)
+    await jobs.pop()
+    assert github.cancels == [(900, "cancel")]
+    assert await db.scalar(select(func.count()).select_from(AgentRun)) == 0

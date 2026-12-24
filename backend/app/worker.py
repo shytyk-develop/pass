@@ -17,7 +17,9 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.auth import AuthError, GitHubLoginRequired, GitHubUnavailable
 from app.claude_run import RunFailed, dispatch, find_run, task_for, why_failed
@@ -64,7 +66,7 @@ async def _load(session, request_id: uuid.UUID) -> tuple[Request, Site] | None:
         )
     ).one_or_none()
     if row is None:
-        logger.error("Request %s not found, or its site is disconnected", request_id)
+        logger.error("Request %s not found, or its site was removed", request_id)
         return None
     return row.Request, row.Site
 
@@ -240,7 +242,12 @@ async def _start_run(session: AsyncSession, gh: GitHubClient, req: Request, base
     if not details:
         raise RunFailed("GitHub didn’t say which run it started. Look in the Actions tab there")
     run.workflow_run_id, run.url = details["workflow_run_id"], details["html_url"]
-    await _add_event(session, req.id, "pass", f"Started a run in GitHub Actions · {run.url}")
+    try:
+        await _add_event(session, req.id, "pass", f"Started a run in GitHub Actions · {run.url}")
+    except (StaleDataError, IntegrityError):
+        # The site was removed in this very moment, so nobody else knows about the run.
+        await gh.cancel_run(details["workflow_run_id"])
+        raise
 
 
 def _is_final(exc: Exception) -> bool:
@@ -373,6 +380,10 @@ async def run_request_job(request_id: uuid.UUID) -> None:
             req.status = RequestStatus.review
             await _add_event(session, request_id, "pass", "Preview ready")
         except Exception as exc:
+            await session.rollback()
+            if await session.scalar(select(Request.id).where(Request.id == request_id)) is None:
+                logger.info("Request %s is gone: its site was removed", request_id)
+                return
             if not isinstance(exc, (Stopped, RunFailed)):
                 logger.exception("Request %s failed", request_id)
             try:

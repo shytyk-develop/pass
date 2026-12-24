@@ -69,8 +69,8 @@ class Request(Base):
     __table_args__ = (Index("ix_requests_site_id_created_at", "site_id", "created_at"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    # Empty for requests from before sites existed and for those of a disconnected site.
-    # Nobody can open them, but they are kept.
+    # Empty for requests from before sites existed. Nobody can open them, but they are kept.
+    # Removing a site deletes its requests (app/routers/sites.py).
     site_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("sites.id", ondelete="SET NULL"), nullable=True
     )
