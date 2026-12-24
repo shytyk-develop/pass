@@ -2,7 +2,18 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Enum, ForeignKey, Index, Integer, String, Text, func
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -20,10 +31,36 @@ class RequestStatus(str, enum.Enum):
     stopped = "stopped"
 
 
-class Request(Base):
-    __tablename__ = "requests"
+class Site(Base):
+    """A GitHub repository that a user has connected to Pass."""
+
+    __tablename__ = "sites"
+    __table_args__ = (UniqueConstraint("user_id", "github_repo_id"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    repo: Mapped[str] = mapped_column(String(255), nullable=False)  # owner/name
+    github_repo_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    installation_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    default_branch: Mapped[str] = mapped_column(String(255), nullable=False)
+    production_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class Request(Base):
+    __tablename__ = "requests"
+    __table_args__ = (Index("ix_requests_site_id_created_at", "site_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # Empty for requests from before sites existed and for those of a disconnected site.
+    # Nobody can open them, but they are kept.
+    site_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sites.id", ondelete="SET NULL"), nullable=True
+    )
     text: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[RequestStatus] = mapped_column(
         Enum(RequestStatus, name="request_status", native_enum=False),

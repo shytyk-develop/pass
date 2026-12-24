@@ -4,11 +4,26 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.db import Base
 from app.main import check_database
 from tests.conftest import alembic, create_database, database_url
 
 pytestmark = pytest.mark.anyio
+
+
+# What create_all made before Alembic.
+OLD_COLUMNS = "id, text, status, branch, preview_url, pr_number, created_at"
+OLD_SCHEMA = [
+    """CREATE TABLE requests (
+        id UUID NOT NULL PRIMARY KEY, text TEXT NOT NULL, status VARCHAR(9) NOT NULL,
+        branch VARCHAR(255), preview_url VARCHAR(1024), pr_number INTEGER,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL)""",
+    """CREATE TABLE events (
+        id UUID NOT NULL PRIMARY KEY,
+        request_id UUID NOT NULL REFERENCES requests (id) ON DELETE CASCADE,
+        ts TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+        source VARCHAR(64) NOT NULL, level VARCHAR(16) NOT NULL, text TEXT NOT NULL)""",
+    "CREATE INDEX ix_events_request_id_ts ON events (request_id, ts)",
+]
 
 
 @pytest.fixture
@@ -37,10 +52,10 @@ async def test_migrations_match_the_models(make_engine):
 async def test_existing_database_keeps_its_data(make_engine):
     """A database that create_all made before Alembic: only requests and events."""
     engine = make_engine("existing")
-    old = [Base.metadata.tables["requests"], Base.metadata.tables["events"]]
     request_id = uuid.uuid4()
     async with engine.begin() as conn:
-        await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=old))
+        for statement in OLD_SCHEMA:
+            await conn.execute(text(statement))
         await conn.execute(
             text("INSERT INTO requests (id, text, status) VALUES (:id, 'old request', 'deploying')"),
             {"id": request_id},
@@ -55,7 +70,7 @@ async def test_existing_database_keeps_its_data(make_engine):
 
     async def rows():
         async with engine.connect() as conn:
-            requests = (await conn.execute(text("SELECT * FROM requests"))).all()
+            requests = (await conn.execute(text(f"SELECT {OLD_COLUMNS} FROM requests"))).all()
             events = (await conn.execute(text("SELECT * FROM events"))).all()
             return requests, events
 

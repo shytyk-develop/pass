@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -7,6 +8,7 @@ from app.models import RequestStatus
 
 
 class RequestCreate(BaseModel):
+    site_id: uuid.UUID
     text: str = Field(min_length=1, max_length=4000)
 
 
@@ -31,6 +33,53 @@ class RequestOut(BaseModel):
     pr_number: int | None
     created_at: datetime
     events: list[EventOut]
+
+
+class RequestSummaryOut(BaseModel):
+    """A line of the site's history. GET /requests/{id} has the events."""
+
+    id: uuid.UUID
+    text: str
+    status: RequestStatus
+    created_at: datetime
+    updated_at: datetime  # time of the last event
+
+
+class RepoOut(BaseModel):
+    id: int
+    installation_id: int
+    full_name: str
+    private: bool
+    default_branch: str
+    homepage: str | None
+    can_write: bool
+
+
+class ReposOut(BaseModel):
+    repos: list[RepoOut]
+    # Where to install Pass or give it more repositories; empty without GITHUB_APP_SLUG.
+    install_url: str | None
+
+
+GitHubId = Annotated[int, Field(ge=1, lt=2**63)]
+
+
+class SiteCreate(BaseModel):
+    installation_id: GitHubId
+    repo_id: GitHubId
+    # Left out: the repository's homepage on GitHub. Empty: the site has no address.
+    production_url: str | None = Field(default=None, max_length=1000)
+
+
+class SiteOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    repo: str
+    github_repo_id: int
+    installation_id: int
+    default_branch: str
+    production_url: str | None
 
 
 class FileChangeOut(BaseModel):

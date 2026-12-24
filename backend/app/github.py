@@ -1,12 +1,39 @@
-"""Minimal GitHub REST helpers (httpx) for branch / contents / trees."""
+"""Minimal GitHub REST helpers (httpx).
+
+GitHubClient works with one repository; list_repos finds the repositories a person can connect.
+"""
 from __future__ import annotations
 
 import base64
+import logging
+from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
-from app.config import get_settings
+from app.auth import get_github_token
+from app.models import Site
+
+logger = logging.getLogger("pass.github")
+
+API = "https://api.github.com"
+
+TokenSource = Callable[[], Awaitable[str]]
+
+
+def _http() -> httpx.AsyncClient:
+    # A renamed or moved repository answers with a redirect.
+    return httpx.AsyncClient(timeout=60.0, follow_redirects=True)
+
+
+def _headers(token: str) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
 
 
 class GitHubError(RuntimeError):
@@ -31,36 +58,44 @@ def _reason(response: httpx.Response) -> str | None:
     return " · ".join(p for p in parts if p) or None
 
 
+def _raise_for_error(r: httpx.Response, what: str) -> None:
+    if r.status_code >= 400:
+        raise GitHubError(
+            f"GitHub {what} → {r.status_code}: {r.text[:500]}",
+            status=r.status_code,
+            reason=_reason(r),
+        )
+
+
+def _ref(name: str) -> str:
+    """A branch name inside a URL path: it may contain `#` or `%`."""
+    return quote(name, safe="/")
+
+
 class GitHubClient:
-    def __init__(self, token: str | None = None, repo: str | None = None) -> None:
-        settings = get_settings()
-        self.token = token or settings.github_token
-        self.repo = repo or settings.github_repo  # owner/name
-        if not self.token or not self.repo:
-            raise GitHubError("GITHUB_TOKEN and GITHUB_REPO must be set")
-        self.base = f"https://api.github.com/repos/{self.repo}"
-        self._headers = {
-            "Authorization": f"Bearer {self.token}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        }
+    """One repository, on behalf of one user.
+
+    `token` is called before every request. Renewing a token revokes the previous one, so a job
+    that kept its first token would break as soon as another request renewed it.
+    """
+
+    def __init__(self, token: TokenSource, repo: str) -> None:
+        self._token = token
+        self.repo = repo  # owner/name
+        self.base = f"{API}/repos/{repo}"
 
     async def _request(self, method: str, path: str, **kwargs: Any) -> Any:
         url = path if path.startswith("http") else f"{self.base}{path}"
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            r = await client.request(method, url, headers=self._headers, **kwargs)
-            if r.status_code >= 400:
-                raise GitHubError(
-                    f"GitHub {method} {path} → {r.status_code}: {r.text[:500]}",
-                    status=r.status_code,
-                    reason=_reason(r),
-                )
+        headers = _headers(await self._token())
+        async with _http() as client:
+            r = await client.request(method, url, headers=headers, **kwargs)
+            _raise_for_error(r, f"{method} {path}")
             if r.status_code == 204 or not r.content:
                 return None
             return r.json()
 
-    async def get_ref_sha(self, ref: str = "main") -> str:
-        data = await self._request("GET", f"/git/ref/heads/{ref}")
+    async def get_ref_sha(self, ref: str) -> str:
+        data = await self._request("GET", f"/git/ref/heads/{_ref(ref)}")
         return data["object"]["sha"]
 
     async def create_branch(self, branch: str, from_sha: str) -> None:
@@ -75,7 +110,7 @@ class GitHubClient:
             if "422" not in str(e):
                 raise
 
-    async def list_file_paths(self, ref: str = "main") -> list[str]:
+    async def list_file_paths(self, ref: str) -> list[str]:
         sha = await self.get_ref_sha(ref)
         data = await self._request("GET", f"/git/trees/{sha}", params={"recursive": "1"})
         paths: list[str] = []
@@ -86,16 +121,14 @@ class GitHubClient:
 
     async def read_file(self, path: str, ref: str) -> tuple[str, str | None]:
         """Return (content, sha). sha is None for missing file (404)."""
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        headers = _headers(await self._token())
+        async with _http() as client:
             r = await client.get(
-                f"{self.base}/contents/{path}",
-                headers=self._headers,
-                params={"ref": ref},
+                f"{self.base}/contents/{path}", headers=headers, params={"ref": ref}
             )
             if r.status_code == 404:
                 return "", None
-            if r.status_code >= 400:
-                raise GitHubError(f"GitHub GET contents/{path} → {r.status_code}: {r.text[:500]}")
+            _raise_for_error(r, f"GET contents/{path}")
             data = r.json()
             if isinstance(data, list):
                 raise GitHubError(f"{path} is a directory")
@@ -156,4 +189,56 @@ class GitHubClient:
         return data["sha"]
 
     async def compare(self, base: str, head: str) -> dict[str, Any]:
-        return await self._request("GET", f"/compare/{base}...{head}")
+        return await self._request("GET", f"/compare/{_ref(base)}...{_ref(head)}")
+
+
+def client_for(site: Site) -> GitHubClient:
+    """The site's repository, with the token of the user who connected it."""
+    return GitHubClient(partial(get_github_token, site.user_id), site.repo)
+
+
+async def _all_pages(token: str, path: str, key: str) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    url: str | None = f"{API}{path}?per_page=100"
+    async with _http() as client:
+        while url:
+            r = await client.get(url, headers=_headers(token))
+            _raise_for_error(r, f"GET {path}")
+            items += r.json()[key]
+            url = r.links.get("next", {}).get("url")
+    return items
+
+
+async def list_installation_repos(token: str, installation_id: int) -> list[dict[str, Any]]:
+    """Repositories that both the user and this installation of the app can reach."""
+    path = f"/user/installations/{installation_id}/repositories"
+    return [
+        {
+            "id": repo["id"],
+            "installation_id": installation_id,
+            "full_name": repo["full_name"],
+            "private": repo["private"],
+            "default_branch": repo["default_branch"],
+            "homepage": repo.get("homepage") or None,
+            "can_write": bool((repo.get("permissions") or {}).get("push"))
+            and not repo.get("archived")
+            and not repo.get("disabled"),
+        }
+        for repo in await _all_pages(token, path, "repositories")
+    ]
+
+
+async def list_repos(token: str) -> list[dict[str, Any]]:
+    """Every repository the user can reach through the app, by name."""
+    repos: list[dict[str, Any]] = []
+    for installation in await _all_pages(token, "/user/installations", "installations"):
+        if installation.get("suspended_at"):
+            continue
+        try:
+            repos += await list_installation_repos(token, installation["id"])
+        except GitHubError as exc:
+            # E.g. an organization that wants a fresh SSO sign-in must not hide the others.
+            if exc.status not in (403, 404):
+                raise
+            logger.warning("Installation %s skipped: %s", installation["id"], exc)
+    return sorted(repos, key=lambda repo: repo["full_name"].lower())

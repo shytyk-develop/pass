@@ -1,7 +1,9 @@
 """Background jobs.
 
 run_request_job: branch → Grok agent → commit → preview → review.
-run_ship_job: pull request → squash merge into main → production deployment → live.
+run_ship_job: pull request → squash merge → production deployment → live.
+
+Each job works in the repository of the request's site, with the token of the site's user.
 """
 from __future__ import annotations
 
@@ -14,9 +16,10 @@ import httpx
 from sqlalchemy import select
 
 from app.agent import run_grok_agent
+from app.auth import AuthError, GitHubLoginRequired, GitHubUnavailable
 from app.db import SessionLocal
-from app.github import GitHubClient, GitHubError
-from app.models import Event, Request, RequestStatus
+from app.github import GitHubClient, GitHubError, client_for
+from app.models import Event, Request, RequestStatus, Site
 
 logger = logging.getLogger("pass.worker")
 
@@ -25,10 +28,25 @@ PAGE_CANDIDATES = ("app/page.tsx", "src/app/page.tsx", "pages/index.tsx")
 PREVIEW_POLL_INTERVAL = 3.0  # seconds
 PREVIEW_TIMEOUT = 180.0  # seconds
 
-BASE_BRANCH = "main"
 PRODUCTION_TIMEOUT = 300.0  # seconds
 MERGEABLE_POLL_INTERVAL = 1.0  # seconds
 MERGEABLE_POLLS = 20
+
+
+# What a failed call to GitHub raises, when trying again may help.
+RETRYABLE = (GitHubError, GitHubUnavailable, httpx.HTTPError)
+
+
+async def _load(session, request_id: uuid.UUID) -> tuple[Request, Site] | None:
+    row = (
+        await session.execute(
+            select(Request, Site).join(Site).where(Request.id == request_id)
+        )
+    ).one_or_none()
+    if row is None:
+        logger.error("Request %s not found, or its site is disconnected", request_id)
+        return None
+    return row.Request, row.Site
 
 
 async def _add_event(
@@ -64,7 +82,7 @@ async def _find_production_deployment(gh: GitHubClient, commit_sha: str) -> dict
     """Newest production deployment of commit_sha.
 
     Looked up by sha, not by ref: Vercel sets the deployment's ref to the commit, so filtering
-    by "main" finds nothing. A preview of the same commit must not count as live. The
+    by the branch finds nothing. A preview of the same commit must not count as live. The
     environment is "Production", or "Production – project" when several projects share the repo.
     """
     deployments = await gh.list_deployments(sha=commit_sha)
@@ -96,7 +114,7 @@ async def _wait_for_deployment(
                         await gh.list_deployment_statuses(deployment["id"]) if deployment else []
                     )
                     last_error = None
-                except (GitHubError, httpx.HTTPError) as exc:
+                except RETRYABLE as exc:
                     # One failed poll should not fail the request; report it if it persists.
                     logger.warning("%s poll failed: %r", label, exc)
                     last_error = exc
@@ -135,11 +153,11 @@ async def wait_for_production(gh: GitHubClient, commit_sha: str) -> str:
 
 async def run_request_job(request_id: uuid.UUID) -> None:
     async with SessionLocal() as session:
-        result = await session.execute(select(Request).where(Request.id == request_id))
-        req = result.scalar_one_or_none()
-        if req is None:
-            logger.error("Request %s not found", request_id)
+        loaded = await _load(session, request_id)
+        if loaded is None:
             return
+        req, site = loaded
+        base = site.default_branch
 
         short = str(request_id).replace("-", "")[:12]
         branch = f"pass/req-{short}"
@@ -151,14 +169,14 @@ async def run_request_job(request_id: uuid.UUID) -> None:
             await on_event("pass", f"New request · “{req.text}”")
             await _set_status(session, req, RequestStatus.thinking)
 
-            gh = GitHubClient()
-            main_sha = await gh.get_ref_sha("main")
-            await on_event("pass", f"Creating branch {branch} from main")
-            await gh.create_branch(branch, main_sha)
+            gh = client_for(site)
+            base_sha = await gh.get_ref_sha(base)
+            await on_event("pass", f"Creating branch {branch} from {base}")
+            await gh.create_branch(branch, base_sha)
             req.branch = branch
             await session.commit()
 
-            paths = await gh.list_file_paths("main")
+            paths = await gh.list_file_paths(base)
             page_path = next((p for p in PAGE_CANDIDATES if p in paths), None)
             if page_path is None:
                 # fall back to first *page.tsx*
@@ -218,10 +236,7 @@ async def run_request_job(request_id: uuid.UUID) -> None:
                 if req is not None:
                     req.status = RequestStatus.failed
                     await session.commit()
-                msg = str(exc)
-                if isinstance(exc, GitHubError):
-                    msg = f"GitHub error: {exc}"
-                await _add_event(session, request_id, "pass", msg, level="error")
+                await _add_event(session, request_id, "pass", _error_text(exc), level="error")
             except Exception:
                 logger.exception("Failed to record error for %s", request_id)
 
@@ -231,25 +246,25 @@ def _pull_title(text: str) -> str:
     return line if len(line) <= 72 else line[:71].rstrip() + "…"
 
 
-async def _ensure_pull(gh: GitHubClient, req: Request) -> dict:
+async def _ensure_pull(gh: GitHubClient, req: Request, base: str) -> dict:
     """The request's pull request; a retried approval reuses the one it already opened."""
     if req.pr_number is not None:
         pull = await gh.get_pull(req.pr_number)
         if pull["merged"] or pull["state"] == "open":
             return pull
-    pull = await gh.find_open_pull(head=req.branch, base=BASE_BRANCH)
+    pull = await gh.find_open_pull(head=req.branch, base=base)
     if pull is not None:
         return pull
     body = f"{req.text}\n\nApproved in Pass."
     if req.preview_url:
         body += f"\n\nPreview: {req.preview_url}"
     return await gh.create_pull(
-        title=_pull_title(req.text), body=body, head=req.branch, base=BASE_BRANCH
+        title=_pull_title(req.text), body=body, head=req.branch, base=base
     )
 
 
-async def _merge_pull(gh: GitHubClient, number: int, title: str) -> str:
-    """Squash-merge the pull request unless it already is. Returns the commit on main."""
+async def _merge_pull(gh: GitHubClient, number: int, title: str, base: str) -> str:
+    """Squash-merge the pull request unless it already is. Returns the commit on `base`."""
     for _ in range(MERGEABLE_POLLS):
         pull = await gh.get_pull(number)
         # GitHub works out `mergeable` in the background and returns null until it knows.
@@ -259,10 +274,10 @@ async def _merge_pull(gh: GitHubClient, number: int, title: str) -> str:
     if pull["merged"]:
         return pull["merge_commit_sha"]
     if pull["mergeable"] is False:
-        raise RuntimeError(f"PR #{number} conflicts with {BASE_BRANCH}")
+        raise RuntimeError(f"PR #{number} conflicts with {base}")
     try:
         return await gh.squash_pull(number, f"{title} (#{number})", pull["head"]["sha"])
-    except (GitHubError, httpx.HTTPError):
+    except RETRYABLE:
         # The merge may have gone through even though its response was lost.
         pull = await gh.get_pull(number)
         if pull["merged"]:
@@ -270,11 +285,16 @@ async def _merge_pull(gh: GitHubClient, number: int, title: str) -> str:
         raise
 
 
-def _ship_error(exc: Exception) -> str:
+def _error_text(exc: Exception) -> str:
+    """Why a job failed, in words for the chat."""
+    if isinstance(exc, GitHubLoginRequired):
+        return "Pass can't use your GitHub account any more. Sign out, sign in again and retry"
+    if isinstance(exc, AuthError):
+        return f"Can't get a GitHub token ({exc})"
     if isinstance(exc, GitHubError):
         if exc.status == 403:
             return (
-                "GitHub refused access. The token needs Contents and Pull requests: "
+                "GitHub refused access. The GitHub App needs Contents and Pull requests: "
                 f"read and write · {exc.reason or exc}"
             )
         return f"GitHub: {exc.reason or exc}"
@@ -286,30 +306,31 @@ def _ship_error(exc: Exception) -> str:
 async def run_ship_job(request_id: uuid.UUID, merged: bool = False) -> None:
     """Ship an approved draft. The request is already `deploying`.
 
-    A failure before the merge puts it back to `review`, because nothing has changed on main.
+    A failure before the merge puts it back to `review`, because nothing has changed on the site.
     After the merge it becomes `failed`; approving again then only re-checks the deployment,
     and `merged` says that an earlier approval got that far.
     """
     async with SessionLocal() as session:
-        req = await session.get(Request, request_id)
-        if req is None:
-            logger.error("Request %s not found", request_id)
+        loaded = await _load(session, request_id)
+        if loaded is None:
             return
+        req, site = loaded
+        base = site.default_branch
 
         async def on_event(text: str, level: str = "info") -> None:
             await _add_event(session, request_id, "pass", text, level)
 
         try:
-            gh = GitHubClient()
-            pull = await _ensure_pull(gh, req)
+            gh = client_for(site)
+            pull = await _ensure_pull(gh, req, base)
             number = pull["number"]
             if req.pr_number != number:
                 req.pr_number = number
-                await on_event(f"Opened PR #{number} · {req.branch} → {BASE_BRANCH}")
+                await on_event(f"Opened PR #{number} · {req.branch} → {base}")
 
-            merge_sha = await _merge_pull(gh, number, _pull_title(req.text))
+            merge_sha = await _merge_pull(gh, number, _pull_title(req.text), base)
             merged = True
-            await on_event(f"Merged PR #{number} into {BASE_BRANCH} · {merge_sha[:7]}")
+            await on_event(f"Merged PR #{number} into {base} · {merge_sha[:7]}")
 
             await on_event("Waiting for the production deployment")
             url = await wait_for_production(gh, merge_sha)
@@ -323,6 +344,6 @@ async def run_ship_job(request_id: uuid.UUID, merged: bool = False) -> None:
                 await session.rollback()
                 await session.refresh(req)
                 req.status = RequestStatus.failed if merged else RequestStatus.review
-                await on_event(_ship_error(exc), level="error")
+                await on_event(_error_text(exc), level="error")
             except Exception:
                 logger.exception("Failed to record error for %s", request_id)

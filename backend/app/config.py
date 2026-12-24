@@ -1,6 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -64,8 +64,6 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    github_token: str = ""
-    github_repo: str = ""  # owner/name
     xai_api_key: str = ""
     grok_model: str = "grok-4.3"  # cheapest xAI text model with tool calling
     # When true, skip xAI and apply a deterministic local edit (for smoke without credits).
@@ -76,6 +74,8 @@ class Settings(BaseSettings):
     # Sign-in with the GitHub App (app/auth.py).
     github_app_client_id: str = ""
     github_app_client_secret: str = ""
+    # The app's name in github.com/apps/<slug>: where people install it on their repositories.
+    github_app_slug: str = ""
     # Fernet key that encrypts the GitHub tokens stored in the database.
     token_encryption_key: str = ""
     # Who may use Pass: GitHub logins, comma-separated. Empty lets nobody in.
@@ -113,6 +113,11 @@ class Settings(BaseSettings):
     @property
     def github_callback_url(self) -> str:
         return f"{self.public_url}/api/auth/github/callback"
+
+    @property
+    def github_install_url(self) -> str | None:
+        slug = self.github_app_slug.strip()
+        return f"https://github.com/apps/{quote(slug, safe='')}/installations/new" if slug else None
 
     @property
     def secure_cookies(self) -> bool:

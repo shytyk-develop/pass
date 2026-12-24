@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import logging
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
@@ -11,6 +12,7 @@ from sqlalchemy import func, select, update
 from app import auth
 from app.config import get_settings
 from app.models import GitHubToken, Request, User, UserSession
+from tests.conftest import log_in, repo, start_login
 
 pytestmark = pytest.mark.anyio
 
@@ -21,23 +23,8 @@ def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-async def start_login(client, github, code: str = "code-1") -> str:
-    """Open /login and approve on the fake GitHub. Returns the state."""
-    response = await client.get("/auth/github/login")
-    query = {k: v[0] for k, v in parse_qs(urlparse(response.headers["location"]).query).items()}
-    github.challenges[code] = query["code_challenge"]
-    return query["state"]
-
-
 async def callback(client, **params):
     return await client.get("/auth/github/callback", params=params)
-
-
-async def log_in(client, github, code: str = "code-1"):
-    state = await start_login(client, github, code)
-    response = await callback(client, code=code, state=state)
-    assert response.headers["location"] == "http://localhost:3000/workspace"
-    return response
 
 
 async def count(db, model) -> int:
@@ -225,7 +212,7 @@ async def test_login_outside_the_list_is_refused(client, github, db, monkeypatch
 async def test_removed_login_loses_access_at_once(client, github, db, monkeypatch, allowed):
     await log_in(client, github)
     monkeypatch.setattr(get_settings(), "allowed_github_logins", allowed)
-    for method, path in [("GET", "/auth/me"), *_request_routes()]:
+    for method, path in [("GET", "/auth/me"), *_closed_routes()]:
         response = await client.request(method, path, headers=ORIGIN, json={"text": "hi"})
         assert response.status_code == 401, (method, path)
     assert await count(db, Request) == 0
@@ -238,48 +225,44 @@ def test_nobody_is_allowed_by_default():
     assert Settings.model_fields["allowed_github_logins"].default == ""
 
 
-def _request_routes() -> list[tuple[str, str]]:
+def _closed_routes() -> list[tuple[str, str]]:
     from app.main import app
 
     return [
-        (method.upper(), path.replace("{request_id}", str(uuid.uuid4())))
+        (method.upper(), re.sub(r"{\w+}", str(uuid.uuid4()), path))
         for path, methods in app.openapi()["paths"].items()
-        if path.startswith("/requests")
+        if path.startswith(("/requests", "/sites", "/github"))
         for method in methods
     ]
 
 
-async def test_every_requests_route_needs_sign_in(client, db):
-    routes = _request_routes()
-    assert len(routes) == 4
+async def test_every_route_needs_sign_in(client, db):
+    routes = _closed_routes()
+    assert len(routes) == 9
     for method, path in routes:
         response = await client.request(method, path, headers=ORIGIN)
         assert response.status_code == 401, (method, path)
     assert await count(db, Request) == 0
 
 
-async def test_requests_work_when_signed_in(client, github, db, monkeypatch):
-    jobs = []
-
-    def record(job):
-        jobs.append(job)
-        job.close()
-
-    monkeypatch.setattr("app.routers.requests._start_job", record)
+async def test_changing_requests_need_our_origin(client, github, db, jobs):
+    github.installations["octocat"] = {1: [repo(10, "octocat/site")]}
     await log_in(client, github)
-
+    connect = {"installation_id": 1, "repo_id": 10}
     for headers in ({}, {"Origin": "https://evil.example"}, {"Origin": "null"}):
-        response = await client.post("/requests", json={"text": "hi"}, headers=headers)
-        assert response.status_code == 403
+        assert (await client.post("/sites", json=connect, headers=headers)).status_code == 403
+    site_id = (await client.post("/sites", json=connect, headers=ORIGIN)).json()["id"]
+
+    body = {"text": "hi", "site_id": site_id}
+    for headers in ({}, {"Origin": "https://evil.example"}, {"Origin": "null"}):
+        assert (await client.post("/requests", json=body, headers=headers)).status_code == 403
+        assert (await client.delete(f"/sites/{site_id}", headers=headers)).status_code == 403
     assert jobs == [] and await count(db, Request) == 0
 
     for origin in ("http://localhost:3000", "https://site.example"):
-        response = await client.post("/requests", json={"text": "hi"}, headers={"Origin": origin})
+        response = await client.post("/requests", json=body, headers={"Origin": origin})
         assert response.status_code == 201
     assert len(jobs) == 2
-    request_id = response.json()["id"]
-    assert (await client.get(f"/requests/{request_id}")).json()["text"] == "hi"
-    assert (await client.get(f"/requests/{request_id}/changes")).json() == []
 
 
 # --- GitHub tokens ------------------------------------------------------------------------

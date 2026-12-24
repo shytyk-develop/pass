@@ -3,16 +3,20 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import httpx
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.auth import AuthError, GitHubLoginRequired
 from app.config import get_settings
 from app.db import engine
-from app.routers import auth, health, requests
+from app.github import GitHubError
+from app.routers import auth, health, requests, sites
 
 logger = logging.getLogger("pass.api")
 
@@ -71,4 +75,19 @@ app.add_middleware(
 )
 app.include_router(health.router)
 app.include_router(auth.router)
+app.include_router(sites.router)
 app.include_router(requests.router)
+
+
+@app.exception_handler(GitHubError)
+@app.exception_handler(AuthError)
+@app.exception_handler(httpx.HTTPError)
+async def github_failed(request: Request, exc: Exception) -> JSONResponse:
+    """A route could not get what it needed from GitHub."""
+    logger.warning("%s %s: %s: %s", request.method, request.url.path, type(exc).__name__, exc)
+    if isinstance(exc, GitHubLoginRequired) or getattr(exc, "status", None) == 401:
+        # The token was revoked or has run out; the site shows the sign-in screen on a 401.
+        return JSONResponse({"detail": "Sign in with GitHub again"}, status_code=401)
+    reason = getattr(exc, "reason", None)
+    detail = f"GitHub: {reason}" if reason else "Can't reach GitHub. Try again in a minute"
+    return JSONResponse({"detail": detail}, status_code=502)

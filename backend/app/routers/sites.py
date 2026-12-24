@@ -1,0 +1,101 @@
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth import check_origin, current_user, get_github_token
+from app.config import get_settings
+from app.db import get_session
+from app.github import GitHubError, list_installation_repos, list_repos
+from app.models import Site, User
+from app.schemas import ReposOut, SiteCreate, SiteOut
+from app.sites import clean_url, own_site
+
+router = APIRouter(tags=["sites"], dependencies=[Depends(current_user), Depends(check_origin)])
+
+
+@router.get("/github/repos", response_model=ReposOut)
+async def get_repos(user: User = Depends(current_user)) -> dict:
+    """Repositories the user has given Pass access to on GitHub."""
+    repos = await list_repos(await get_github_token(user.id))
+    return {"repos": repos, "install_url": get_settings().github_install_url}
+
+
+@router.get("/sites", response_model=list[SiteOut])
+async def list_sites(
+    user: User = Depends(current_user), session: AsyncSession = Depends(get_session)
+) -> list[Site]:
+    rows = await session.scalars(
+        select(Site).where(Site.user_id == user.id).order_by(Site.created_at, Site.id)
+    )
+    return list(rows)
+
+
+@router.post("/sites", response_model=SiteOut, status_code=201)
+async def connect_site(
+    body: SiteCreate,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> Site:
+    """Connect a repository. Doing it again updates the site's address and its GitHub details."""
+    production_url = clean_url(body.production_url)
+    if (body.production_url or "").strip() and production_url is None:
+        raise HTTPException(status_code=422, detail="The site's address is not a valid URL")
+
+    # Everything about the repository comes from GitHub; the browser only says which one.
+    try:
+        repos = await list_installation_repos(
+            await get_github_token(user.id), body.installation_id
+        )
+    except GitHubError as exc:
+        if exc.status not in (403, 404):
+            raise
+        repos = []  # not an installation of this user
+    repo = next((r for r in repos if r["id"] == body.repo_id), None)
+    if repo is None:
+        raise HTTPException(
+            status_code=404, detail="Repository not found. Give Pass access to it on GitHub first"
+        )
+    if not repo["can_write"]:
+        raise HTTPException(
+            status_code=403, detail=f"You need write access to {repo['full_name']} on GitHub"
+        )
+
+    values = {
+        "repo": repo["full_name"],
+        "installation_id": repo["installation_id"],
+        "default_branch": repo["default_branch"],
+    }
+    changes = dict(values)
+    if body.production_url is not None:
+        changes["production_url"] = production_url
+    else:
+        production_url = clean_url(repo["homepage"])
+    site_id = await session.scalar(
+        insert(Site)
+        .values(
+            id=uuid.uuid4(),
+            user_id=user.id,
+            github_repo_id=repo["id"],
+            production_url=production_url,
+            **values,
+        )
+        .on_conflict_do_update(index_elements=[Site.user_id, Site.github_repo_id], set_=changes)
+        .returning(Site.id)
+    )
+    await session.commit()
+    return await own_site(session, site_id, user)
+
+
+@router.delete("/sites/{site_id}", status_code=204)
+async def disconnect_site(
+    site_id: uuid.UUID,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    """Forget the site. Nothing happens to the repository, and its requests stay in the database."""
+    await session.delete(await own_site(session, site_id, user))
+    await session.commit()
+    return Response(status_code=204)
