@@ -4,20 +4,35 @@ import { useId, type CSSProperties } from 'react';
 type P = { size?: number; className?: string; style?: CSSProperties; stroke?: string; sw?: number };
 
 /** Pass logo, traced from pass-logo.png. The same shape is in src/app/icon.svg. Made for dark backgrounds. */
-export function Logo({ size = 24 }: { size?: number }) {
+export const LOGO_VIEW_BOX = '355 332 542 542';
+export const LOGO_BACK = 'M613 337Q628 328 643 336L875 464Q882 468 885 473L781 525Q768 532 755 525L643 463Q628 455 613 463L514 517Q498 526 498 545L498 660Q498 677 512 684L524 690L524 819L386 743Q367 732 367 711L367 491Q367 470 386 460Z';
+export const LOGO_FRONT = 'M885 498L885 713Q885 735 867 745L650 868Q632 878 614 868L550 834L550 707L617 745Q636 753 636 735L636 640Q636 622 652 614Z';
+
+/** Fills of the two parts: `id`a for the back, `id`b for the front. Goes inside <defs>. */
+export function LogoGradients({ id }: { id: string }) {
+  return (
+    <>
+      <linearGradient id={id + 'a'} gradientUnits="userSpaceOnUse" x1="440" y1="430" x2="690" y2="680">
+        <stop offset="0.45" stopColor="#f8f8f8" /><stop offset="1" stopColor="#b4b4b4" />
+      </linearGradient>
+      <linearGradient id={id + 'b'} gradientUnits="userSpaceOnUse" x1="620" y1="620" x2="800" y2="800">
+        <stop offset="0.3" stopColor="#f6f6f6" /><stop offset="1" stopColor="#b8b8b8" />
+      </linearGradient>
+    </>
+  );
+}
+
+/** Marks the logo that the loading splash turns into. */
+export const SPLASH_TARGET = 'data-splash-target';
+
+/** `splashTarget`: the main logo of its screen, one per screen. */
+export function Logo({ size = 24, splashTarget = false }: { size?: number; splashTarget?: boolean }) {
   const id = useId();
   return (
-    <svg width={size} height={size} viewBox="355 332 542 542" aria-hidden="true">
-      <defs>
-        <linearGradient id={id + 'a'} gradientUnits="userSpaceOnUse" x1="440" y1="430" x2="690" y2="680">
-          <stop offset="0.45" stopColor="#f8f8f8" /><stop offset="1" stopColor="#b4b4b4" />
-        </linearGradient>
-        <linearGradient id={id + 'b'} gradientUnits="userSpaceOnUse" x1="620" y1="620" x2="800" y2="800">
-          <stop offset="0.3" stopColor="#f6f6f6" /><stop offset="1" stopColor="#b8b8b8" />
-        </linearGradient>
-      </defs>
-      <path d="M613 337Q628 328 643 336L875 464Q882 468 885 473L781 525Q768 532 755 525L643 463Q628 455 613 463L514 517Q498 526 498 545L498 660Q498 677 512 684L524 690L524 819L386 743Q367 732 367 711L367 491Q367 470 386 460Z" fill={`url(#${id}a)`} />
-      <path d="M885 498L885 713Q885 735 867 745L650 868Q632 878 614 868L550 834L550 707L617 745Q636 753 636 735L636 640Q636 622 652 614Z" fill={`url(#${id}b)`} />
+    <svg width={size} height={size} viewBox={LOGO_VIEW_BOX} aria-hidden="true" {...(splashTarget && { [SPLASH_TARGET]: '' })}>
+      <defs><LogoGradients id={id} /></defs>
+      <path d={LOGO_BACK} fill={`url(#${id}a)`} />
+      <path d={LOGO_FRONT} fill={`url(#${id}b)`} />
     </svg>
   );
 }
@@ -68,6 +83,17 @@ export const Revert = (p: P) => <Stroke d={['M3 12a9 9 0 1 0 3-6.7L3 8', 'M3 3v5
 export const ArrowUp = (p: P) => <Stroke d="M12 19V5M5 12l7-7 7 7" {...p} />;
 export const ArrowUpRight = (p: P) => <Stroke d="M7 17 17 7M8 7h9v9" join={false} {...p} />;
 export const Close = (p: P & { ariaLabel?: string }) => <Stroke d="M18 6 6 18M6 6l12 12" join={false} {...p} />;
+export const ArrowLeft = (p: P) => <Stroke d="M19 12H5M11 6l-6 6 6 6" join={false} {...p} />;
+export const Trash = (p: P) => <Stroke d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5" {...p} />;
+export const SignOut = (p: P) => <Stroke d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" {...p} />;
+
+export function GitHubMark({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+    </svg>
+  );
+}
 
 export function Lock() {
   return (

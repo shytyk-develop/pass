@@ -1,9 +1,12 @@
-import { API_URL } from '../config';
+import type { ClaudeModel } from '../models';
+import { setSession, type ApiUser } from '../session';
 
-// HTTP client for the Pass API (backend/).
+// HTTP client for the Pass API (backend/). The browser calls this site's own /api, and next.config.ts
+// forwards it to the API, so that the sign-in cookie belongs to this site.
+const API = '/api';
 
 /** Shapes of backend/app/schemas.py. */
-export type ApiStatus = 'thinking' | 'working' | 'building' | 'review' | 'deploying' | 'live' | 'failed' | 'stopped';
+export type ApiStatus = 'thinking' | 'queued' | 'working' | 'building' | 'review' | 'deploying' | 'live' | 'failed' | 'stopped';
 export type ApiEvent = { id: string; ts: string; source: string; level: string; text: string };
 export type ApiRequest = {
   id: string;
@@ -12,37 +15,85 @@ export type ApiRequest = {
   branch: string | null;
   preview_url: string | null;
   pr_number: number | null;
+  /** Claude's latest run on GitHub. */
+  run_url: string | null;
+  /** Oldest first: the request itself, then every change to its draft. No model: from before it could be chosen. */
+  runs: { model: ClaudeModel | null }[];
+  /** Stopped by the user, but GitHub has not confirmed yet that the run is over. */
+  stopping: boolean;
   created_at: string;
   events: ApiEvent[];
 };
 
 /** A failure worth showing in the chat as is. */
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  /** For a failure that the screen handles in its own way. */
+  constructor(message: string, readonly code?: string) { super(message); }
+}
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(API_URL + path, { ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } });
+    res = await fetch(API + path, { ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } });
   } catch {
-    throw new ApiError('Can’t reach the Pass API at ' + API_URL + '.');
+    throw new ApiError('Can’t reach the Pass API.');
+  }
+  if (res.status === 401) {
+    setSession({ status: 'out' }); // never signed in, expired, or signed out in another tab
+    throw new ApiError('You are signed out. Sign in and try again.');
   }
   if (!res.ok) {
     let detail = res.statusText;
+    let code: string | undefined;
     try {
       const body = await res.json();
       if (typeof body?.detail === 'string') detail = body.detail;
       else if (Array.isArray(body?.detail)) detail = body.detail.map((d: { msg?: string }) => d.msg).filter(Boolean).join('; ');
+      else if (typeof body?.detail?.message === 'string') { detail = body.detail.message; code = body.detail.code; }
     } catch { /* not JSON */ }
-    throw new ApiError('Pass API ' + res.status + (detail ? ' · ' + detail : ''));
+    throw new ApiError('Pass API ' + res.status + (detail ? ' · ' + detail : ''), code);
   }
-  return res.json() as Promise<T>;
+  return (res.status === 204 ? undefined : await res.json()) as T;
 }
+
+/** A line of the site's history, without the events. */
+export type ApiSummary = Pick<ApiRequest, 'id' | 'text' | 'status' | 'stopping' | 'created_at'> & { updated_at: string };
+export type ApiSite = {
+  id: string; repo: string; github_repo_id: number; installation_id: number; default_branch: string; production_url: string | null;
+};
+export type ApiRepo = {
+  id: number; installation_id: number; full_name: string; private: boolean; default_branch: string; homepage: string | null; can_write: boolean;
+};
+export type ApiRepos = { repos: ApiRepo[]; install_url: string | null };
+/** Claude in the site's own GitHub Actions. `outdated`: the workflow file is there but differs from Pass's. */
+export type ApiAgent = {
+  state: 'not_connected' | 'waiting_merge' | 'needs_token' | 'ready';
+  outdated: boolean; secret_name: string; pr_number: number | null; pr_url: string | null;
+  /** Why the token is needed again, when a run found that out. */
+  problem: 'missing' | 'rejected' | null;
+  /** Anyone can read the repository, and with it the tasks and logs of the runs. */
+  public: boolean;
+};
+/** An empty production_url means that the site has no address. */
+export type SiteInput = { installation_id: number; repo_id: number; production_url: string };
 
 export type ApiFileChange = { filename: string; additions: number; deletions: number; patch: string | null };
 
 export const client = {
-  createRequest: (text: string) => call<ApiRequest>('/requests', { method: 'POST', body: JSON.stringify({ text }) }),
+  me: () => call<ApiUser>('/auth/me'),
+  logout: () => call<void>('/auth/logout', { method: 'POST' }),
+  getRepos: () => call<ApiRepos>('/github/repos'),
+  getSites: () => call<ApiSite[]>('/sites'),
+  connectSite: (site: SiteInput) => call<ApiSite>('/sites', { method: 'POST', body: JSON.stringify(site) }),
+  deleteSite: (id: string) => call<void>('/sites/' + encodeURIComponent(id), { method: 'DELETE' }),
+  getAgent: (siteId: string) => call<ApiAgent>('/sites/' + encodeURIComponent(siteId) + '/agent'),
+  enableAgent: (siteId: string) => call<ApiAgent>('/sites/' + encodeURIComponent(siteId) + '/agent', { method: 'POST' }),
+  confirmAgent: (siteId: string) => call<ApiAgent>('/sites/' + encodeURIComponent(siteId) + '/agent/confirm', { method: 'POST' }),
+  listRequests: (siteId: string) => call<ApiSummary[]>('/requests?site_id=' + encodeURIComponent(siteId)),
+  createRequest: (siteId: string, text: string, model: ClaudeModel) => call<ApiRequest>('/requests', { method: 'POST', body: JSON.stringify({ site_id: siteId, text, model }) }),
   getRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id)),
   approveRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/approve', { method: 'POST' }),
+  reviseRequest: (id: string, text: string, model: ClaudeModel) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/revise', { method: 'POST', body: JSON.stringify({ text, model }) }),
+  stopRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/stop', { method: 'POST' }),
   getChanges: (id: string) => call<ApiFileChange[]>('/requests/' + encodeURIComponent(id) + '/changes'),
 };

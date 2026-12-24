@@ -1,0 +1,171 @@
+import logging
+import uuid
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Response
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import distinct_on, insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agent_setup import agent_status, confirm_token, enable_agent
+from app.auth import AuthError, check_origin, current_user, get_github_token
+from app.config import get_settings
+from app.db import get_session
+from app.github import GitHubError, client_for, list_installation_repos, list_repos
+from app.models import STOPPABLE, AgentRun, Request, RequestStatus, Site, User
+from app.schemas import AgentOut, ReposOut, SiteCreate, SiteOut
+from app.sites import clean_url, own_site
+
+logger = logging.getLogger("pass.sites")
+
+router = APIRouter(tags=["sites"], dependencies=[Depends(current_user), Depends(check_origin)])
+
+
+@router.get("/github/repos", response_model=ReposOut)
+async def get_repos(user: User = Depends(current_user)) -> dict:
+    """Repositories the user has given Pass access to on GitHub."""
+    repos = await list_repos(await get_github_token(user.id))
+    return {"repos": repos, "install_url": get_settings().github_install_url}
+
+
+@router.get("/sites", response_model=list[SiteOut])
+async def list_sites(
+    user: User = Depends(current_user), session: AsyncSession = Depends(get_session)
+) -> list[Site]:
+    rows = await session.scalars(
+        select(Site).where(Site.user_id == user.id).order_by(Site.created_at, Site.id)
+    )
+    return list(rows)
+
+
+@router.post("/sites", response_model=SiteOut, status_code=201)
+async def connect_site(
+    body: SiteCreate,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> Site:
+    """Connect a repository. Doing it again updates the site's address and its GitHub details."""
+    production_url = clean_url(body.production_url)
+    if (body.production_url or "").strip() and production_url is None:
+        raise HTTPException(status_code=422, detail="The site's address is not a valid URL")
+
+    # Everything about the repository comes from GitHub; the browser only says which one.
+    try:
+        repos = await list_installation_repos(
+            await get_github_token(user.id), body.installation_id
+        )
+    except GitHubError as exc:
+        if exc.status not in (403, 404):
+            raise
+        repos = []  # not an installation of this user
+    repo = next((r for r in repos if r["id"] == body.repo_id), None)
+    if repo is None:
+        raise HTTPException(
+            status_code=404, detail="Repository not found. Give Pass access to it on GitHub first"
+        )
+    if not repo["can_write"]:
+        raise HTTPException(
+            status_code=403, detail=f"You need write access to {repo['full_name']} on GitHub"
+        )
+
+    values = {
+        "repo": repo["full_name"],
+        "installation_id": repo["installation_id"],
+        "default_branch": repo["default_branch"],
+    }
+    changes = dict(values)
+    if body.production_url is not None:
+        changes["production_url"] = production_url
+    else:
+        production_url = clean_url(repo["homepage"])
+    site_id = await session.scalar(
+        insert(Site)
+        .values(
+            id=uuid.uuid4(),
+            user_id=user.id,
+            github_repo_id=repo["id"],
+            production_url=production_url,
+            **values,
+        )
+        .on_conflict_do_update(index_elements=[Site.user_id, Site.github_repo_id], set_=changes)
+        .returning(Site.id)
+    )
+    await session.commit()
+    return await own_site(session, site_id, user)
+
+
+@router.delete("/sites/{site_id}", status_code=204)
+async def disconnect_site(
+    site_id: uuid.UUID,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    """Delete the site with its requests, their events and runs. The repository stays as it is.
+
+    Runs that Claude is still busy with are cancelled. 409 while a draft is being shipped.
+    """
+    site = await own_site(session, site_id, user)
+    # Locked, so that nothing is added or approved while everything goes.
+    await session.execute(select(Site.id).where(Site.id == site.id).with_for_update())
+    requests = (
+        await session.execute(
+            select(Request.id, Request.status).where(Request.site_id == site.id).with_for_update()
+        )
+    ).all()
+    if any(r.status == RequestStatus.deploying for r in requests):
+        raise HTTPException(
+            status_code=409,
+            detail="A draft of this site is going live right now. Remove the site after that",
+        )
+    working = [r.id for r in requests if r.status in STOPPABLE]
+    run_ids = list(
+        await session.scalars(
+            select(AgentRun.workflow_run_id)
+            .where(AgentRun.request_id.in_(working), AgentRun.workflow_run_id.is_not(None))
+            .ext(distinct_on(AgentRun.request_id))
+            .order_by(AgentRun.request_id, AgentRun.created_at.desc())
+        )
+    )
+    gh = client_for(site)
+    # The database deletes the events and runs along with their requests.
+    await session.execute(delete(Request).where(Request.site_id == site.id))
+    await session.execute(delete(Site).where(Site.id == site.id))
+    await session.commit()
+
+    for run_id in run_ids:
+        try:
+            await gh.cancel_run(run_id)
+        except (GitHubError, AuthError, httpx.HTTPError) as exc:
+            logger.warning("Run %s of a removed site not cancelled: %r", run_id, exc)
+    return Response(status_code=204)
+
+
+@router.get("/sites/{site_id}/agent", response_model=AgentOut)
+async def get_agent(
+    site_id: uuid.UUID,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Whether Claude is set up in the site's repository."""
+    site = await own_site(session, site_id, user)
+    return await agent_status(client_for(site), site)
+
+
+@router.post("/sites/{site_id}/agent", response_model=AgentOut)
+async def set_up_agent(
+    site_id: uuid.UUID,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Open a pull request with the workflow file. Asking again returns the same one."""
+    return await enable_agent(session, await own_site(session, site_id, user))
+
+
+@router.post("/sites/{site_id}/agent/confirm", response_model=AgentOut)
+async def confirm_agent(
+    site_id: uuid.UUID,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """“I've added it”. Takes no token: that goes into the repository's secrets, never to Pass."""
+    return await confirm_token(session, await own_site(session, site_id, user))

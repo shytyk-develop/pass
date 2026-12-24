@@ -1,5 +1,5 @@
 // Logs tab: filters, rows, details, footer.
-import { LOG_COLOR } from '../engine/data';
+import { isAgent, LOG_COLOR } from '../engine/data';
 import type { LogGroup, LogLine, LogSrc, WorkspaceState } from '../engine/types';
 import { clock, pad, plural } from '../format';
 import type { Derived } from './derive';
@@ -14,7 +14,7 @@ export type LogRowVM =
 /** Lines that report a finished step, in the words of the backend and the live engine. */
 const DONE = /^(Finish ·|Done ·|Preview ready|Draft (ready|updated)|Merged PR|Production is live|Deployed v)/;
 
-const inF = (k: LogSrc, e: LogLine) => k === 'all' || (k === 'pass' && (e.src === 'pass' || e.src === 'review')) || (k === 'agents' && e.src.indexOf('agent-') === 0) || (k === 'build' && (e.src === 'build' || e.src === 'checks')) || (k === 'deploy' && e.src === 'deploy');
+const inF = (k: LogSrc, e: LogLine) => k === 'all' || (k === 'pass' && (e.src === 'pass' || e.src === 'review')) || (k === 'agents' && isAgent(e.src)) || (k === 'build' && (e.src === 'build' || e.src === 'checks')) || (k === 'deploy' && e.src === 'deploy');
 
 const TAB_DOT: Partial<Record<LogSrc, string>> = {
   pass: LOG_COLOR.pass, agents: LOG_COLOR['agent-1'], build: LOG_COLOR.build, deploy: LOG_COLOR.deploy,
@@ -26,7 +26,7 @@ export function logLines(s: WorkspaceState) {
 
 export function logsView(s: WorkspaceState, d: Derived) {
   const lines = logLines(s);
-  const agentOnly = s.logSrc.indexOf('agent-') === 0;
+  const agentOnly = isAgent(s.logSrc);
   const q = s.logQ.trim().toLowerCase();
   const match = (e: LogLine) => (agentOnly ? e.src === s.logSrc : inF(s.logSrc, e)) && (!s.logWarn || e.lvl !== 'info') && (!q || (e.text + ' ' + e.src + ' ' + (e.task || '')).toLowerCase().indexOf(q) >= 0);
   const rowsAll: ({ g: LogGroup } | { e: LogLine })[] = [];

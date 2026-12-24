@@ -1,6 +1,7 @@
 import { ui } from '@/lib/store';
 import type { PlanVM } from '@/lib/view/thread';
 import { Chevron } from '../icons';
+import { RunLink } from './RunLink';
 import { TaskRow } from './TaskRow';
 
 export function PlanCard({ p }: { p: PlanVM }) {
@@ -20,6 +21,7 @@ export function PlanCard({ p }: { p: PlanVM }) {
         />
       </button>
       {p.planOpen && p.tasks.map((tk) => <TaskRow key={tk.key} tk={tk} />)}
+      {p.planOpen && p.href && <div className="py-[9px] px-[12px] border-t border-line-soft flex"><RunLink href={p.href} /></div>}
     </div>
   );
 }

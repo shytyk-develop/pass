@@ -1,4 +1,4 @@
-import { USER } from '../config';
+import { me } from '../session';
 import { idleChecks } from './data';
 import type {
   Card, Deployment, Engine, EngineEvent, LogLevel, LogMeta, Message, MessageBody, MessageOf, Option, Range, Request, WorkspaceState,
@@ -16,7 +16,8 @@ export function unfinished(s: WorkspaceState) {
   return !s.cards.some((c) => c.reqId === r.id && (c.status === 'live' || c.status === 'reverted'));
 }
 
-export function createLiveEngine({ get, set }: StoreApi): Engine {
+/** `clock` gives the time of what happens; the api engine sets it back to replay a past request. */
+export function createLiveEngine({ get, set }: StoreApi, clock: () => number = Date.now): Engine {
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   const clearToastTimer = () => { if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; } };
 
@@ -26,9 +27,10 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
 
   const say = (body: MessageBody): number => {
     let id = 0;
-    set((s) => { id = s.mc + 1; return { mc: id, messages: s.messages.concat({ id, t: Date.now(), ...body } as Message) }; });
+    set((s) => { id = s.mc + 1; return { mc: id, messages: s.messages.concat({ id, t: clock(), ...body } as Message) }; });
     return id;
   };
+  const author = () => { const p = me(); return { who: p.who, initials: p.initials, avatar: p.avatar }; };
   const patch = <K extends Message['kind']>(id: number, kind: K, fn: (m: MessageOf<K>) => MessageOf<K>) =>
     set((s) => ({ messages: s.messages.map((m) => (m.id === id && m.kind === kind ? fn({ ...(m as MessageOf<K>) }) : m)) }));
   const msg = <K extends Message['kind']>(id: number | null, kind: K) =>
@@ -43,9 +45,9 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
   };
 
   const emit = (src: string, text: string, meta?: LogMeta | null, lvl?: LogLevel) =>
-    set((s) => { const id = s.lid + 1; return { lid: id, logs: s.logs.concat({ id, t: Date.now(), src, text, lvl: lvl || 'info', ...(meta || {}) }) }; });
+    set((s) => { const id = s.lid + 1; return { lid: id, logs: s.logs.concat({ id, t: clock(), src, text, lvl: lvl || 'info', ...(meta || {}) }) }; });
   const group = (text: string) =>
-    set((s) => { const id = s.lid + 1; return { lid: id, logs: s.logs.concat({ id, t: Date.now(), group: true, text }) }; });
+    set((s) => { const id = s.lid + 1; return { lid: id, logs: s.logs.concat({ id, t: clock(), group: true, text }) }; });
   const rmeta = (req?: Request | null): LogMeta => {
     const r = req || get().request;
     return r ? { reqLabel: 'Request #' + r.id + ' · “' + r.text + '”', branch: 'draft/req-' + r.id } : {};
@@ -61,7 +63,7 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
   const reviewing = () => get().ready && mine().some((c) => c.status === 'review');
 
   const toast = (text: string) => {
-    const tag = Date.now();
+    const tag = clock();
     set({ toast: { text, tag } });
     clearToastTimer();
     toastTimer = setTimeout(() => { const t = get().toast; if (t && t.tag === tag) set({ toast: null }); }, 3200);
@@ -70,7 +72,7 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
   const closeThink = () => {
     const th = lastThink();
     if (th && !th.done) {
-      patch(th.id, 'think', (m) => ({ ...m, done: true, shown: m.lines.length, dur: (Date.now() - m.t) / 1000 }));
+      patch(th.id, 'think', (m) => ({ ...m, done: true, shown: m.lines.length, dur: (clock() - m.t) / 1000 }));
     }
   };
 
@@ -87,11 +89,11 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
       history: [req].concat(s.history), reqId, request: req, splitting: false, shipping: false, ready: false, stopped: false,
       draft: '', asking: false, mode: 'live', tab: keepLogs('preview'), checks: idleChecks().map((c, i) => ({ ...c, status: i === 0 ? 'run' : 'wait', detail: i === 0 ? 'running…' : 'waiting' })),
     });
-    say({ kind: 'person', who: USER.who, initials: USER.initials, text });
+    say({ kind: 'person', ...author(), text });
     say({ kind: 'think', reqId, done: false, lines: [], shown: 0 });
     const rm = rmeta(req);
     group('Request #' + reqId + ' · ' + text);
-    emit('pass', 'New request from ' + USER.short + ' · “' + text + '”', rm);
+    emit('pass', 'New request from ' + me().short + ' · “' + text + '”', rm);
     emit('pass', 'Reading ' + s.siteHost, rm);
   }
 
@@ -101,18 +103,18 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
     if (!m || m.answer || get().awaiting !== askId) return;
     const r = get().request as Request;
     patch(m.id, 'ask', (x) => ({ ...x, answer: opt.label }));
-    if (typed) say({ kind: 'person', who: USER.who, initials: USER.initials, text: opt.label });
+    if (typed) say({ kind: 'person', ...author(), text: opt.label });
     set({ awaiting: null, splitting: true, draft: '' });
-    emit('review', USER.short + ' answered · ' + opt.label, rmeta());
+    emit('review', me().short + ' answered · ' + opt.label, rmeta());
     void r;
   }
 
   function revise(text: string) {
     const r = get().request as Request;
     set({ draft: '', asking: false, mode: 'live', ready: false, splitting: true, checks: idleChecks().map((c, i) => ({ ...c, status: i === 0 ? 'run' : 'wait', detail: i === 0 ? 'running…' : 'waiting' })) });
-    say({ kind: 'person', who: USER.who, initials: USER.initials, text });
+    say({ kind: 'person', ...author(), text });
     group('Revision · ' + text);
-    emit('review', USER.short + ' asked for changes · “' + text + '”', rmeta());
+    emit('review', me().short + ' asked for changes · “' + text + '”', rmeta());
     void r;
   }
 
@@ -132,21 +134,22 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
     const res = s.messages.filter((m) => m.kind === 'result' && m.reqId === s.request?.id).pop();
     if (res) patch(res.id, 'result', (m) => ({ ...m, shipped: v }));
     const tab = keepLogs('preview');
-    const at = Date.now();
+    const at = clock();
     set((st) => ({
       cards: st.cards.map((c) => (ids.includes(c.id) ? { ...c, status: 'live' as const, ver: v } : c)),
       version: v, mode: 'live', tab, asking: false, ready: false, shipping: false, previewUrl: null,
-      deployments: [{ v, title: title || (st.request ? st.request.text : 'Update'), who: who || USER.short, at } satisfies Deployment, ...st.deployments],
+      deployments: [{ v, title: title || (st.request ? st.request.text : 'Update'), who: who || me().short, at } satisfies Deployment, ...st.deployments],
       now: at,
     }));
     emit('deploy', 'Deployed v' + v + ' to ' + host, rmeta());
-    say({ kind: 'deploy', text: 'Deployed v' + v + ' to ' + host, status: 'Deployed', ver: 'v' + v, detail: host });
+    say({ kind: 'deploy', text: 'Deployed v' + v + ' to ' + host, status: 'Deployed', ver: 'v' + v, detail: host, who: who || me().short });
     toast('v' + v + ' is live on ' + host);
   }
 
-  /** Ends the running work: closes thinking and open plan ranges, stops unfinished cards, says why. */
-  function halt(text: string) {
-    const now = Date.now();
+  /** Ends the running work: closes thinking and open plan ranges, stops unfinished cards, says why.
+   *  With `keepDraft` the draft from before this work goes back to review. */
+  function halt(text: string, { href, keepDraft = false }: { href?: string; keepDraft?: boolean } = {}) {
+    const now = clock();
     set((s) => ({
       messages: s.messages.map((m) => {
         if (m.kind === 'think' && !m.done) return { ...m, done: true, shown: m.lines.length, dur: (now - m.t) / 1000 };
@@ -162,19 +165,19 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
         return m;
       }),
     }));
-    const ids = mine().filter((c) => c.status === 'todo' || c.status === 'working' || c.status === 'review').map((c) => c.id);
+    const ids = mine().filter((c) => c.status === 'todo' || c.status === 'working' || (c.status === 'review' && !keepDraft)).map((c) => c.id);
     set((s) => ({
       cards: s.cards.map((c) => (ids.includes(c.id) ? { ...c, status: 'stopped' as const } : c)),
-      splitting: false, shipping: false, ready: false, stopped: true, toast: null, mode: 'live', awaiting: null,
+      splitting: false, shipping: false, ready: keepDraft, stopped: !keepDraft, toast: null, mode: keepDraft ? 'draft' : 'live', awaiting: null,
       checks: idleChecks(),
     }));
-    say({ kind: 'text', text, chips: ['Run again'] });
+    say({ kind: 'text', text, href, chips: keepDraft ? undefined : ['Run again'] });
   }
 
   function stop() {
     if (!busy() || get().shipping) return; // an approved draft may already be merged
     halt('Stopped. Nothing changed on the live site, and the unfinished draft was thrown away.');
-    emit('pass', 'Stopped by ' + USER.short + ' · live site unchanged', rmeta(), 'warn');
+    emit('pass', 'Stopped by ' + me().short + ' · live site unchanged', rmeta(), 'warn');
   }
 
   function newSession() {
@@ -192,18 +195,18 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
     if (busy() || target >= get().version) return;
     const v = get().version + 1;
     const tab = keepLogs('preview');
-    const at = Date.now();
+    const at = clock();
     const host = get().siteHost;
     set((s) => ({
       now: at,
       cards: s.cards.map((c) => (c.status === 'live' && (c.ver || 0) > target ? { ...c, status: 'reverted' as const } : c.status === 'reverted' && (c.ver || 0) <= target ? { ...c, status: 'live' as const } : c)),
-      deployments: [{ v, title: 'Rollback to v' + target, who: USER.short, at, rollback: true } satisfies Deployment, ...s.deployments],
+      deployments: [{ v, title: 'Rollback to v' + target, who: me().short, at, rollback: true } satisfies Deployment, ...s.deployments],
       version: v, mode: 'live', tab, previewUrl: null,
     }));
     group('Rollback to v' + target);
-    emit('deploy', 'Rollback requested by ' + USER.short + ' · v' + (v - 1) + ' → v' + target);
+    emit('deploy', 'Rollback requested by ' + me().short + ' · v' + (v - 1) + ' → v' + target);
     emit('deploy', 'Deployed v' + v + ' (same as v' + target + ') to ' + host);
-    say({ kind: 'deploy', text: 'Rolled back to v' + target + ' · deployed as v' + v, status: 'Deployed', ver: 'v' + v, detail: 'rollback to v' + target + ' · ' + host });
+    say({ kind: 'deploy', text: 'Rolled back to v' + target + ' · deployed as v' + v, status: 'Deployed', ver: 'v' + v, detail: 'rollback to v' + target + ' · ' + host, who: me().short });
     toast('Rolled back · v' + v + ' is live');
   }
 
@@ -221,7 +224,7 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
         const th = lastThink();
         if (!th || th.done) return;
         const lines = event.lines ?? th.lines;
-        patch(th.id, 'think', (m) => ({ ...m, lines, shown: lines.length, done: true, dur: (Date.now() - m.t) / 1000 }));
+        patch(th.id, 'think', (m) => ({ ...m, lines, shown: lines.length, done: true, dur: (clock() - m.t) / 1000 }));
         set({ splitting: false });
         return;
       }
@@ -252,14 +255,19 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
         say({ kind: 'plan', reqId: r.id, range, revision: event.revision, text: event.text });
         return;
       }
+      case 'plan.link': {
+        const plan = lastPlan();
+        if (plan) patch(plan.id, 'plan', (m) => ({ ...m, href: event.href }));
+        return;
+      }
       case 'task.start': {
         const c0 = card(event.cardId);
         const plan = lastPlan();
         if (!c0 || !plan) return;
-        const started = Date.now();
+        const started = clock();
         upd(event.cardId, (c) => ({ ...c, status: 'working' }));
         patch(plan.id, 'plan', (m) => ({ ...m, range: { ...m.range, [event.cardId]: { from: c0.log.length, to: null, t0: started, t1: null } } }));
-        emit(c0.agent, 'Started · ' + c0.file + ' on ' + (rm.branch || 'draft'), { ...rm, task: c0.title, file: c0.file });
+        emit(c0.agent, 'Started · ' + (c0.file ? c0.file + ' on ' : '') + (rm.branch || 'draft'), { ...rm, task: c0.title, file: c0.file });
         return;
       }
       case 'task.step': {
@@ -277,7 +285,7 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
         upd(event.cardId, (c) => ({ ...c, status: 'review' }));
         patch(plan.id, 'plan', (m) => {
           const rg = m.range[event.cardId] || { from: 0, to: null };
-          return { ...m, range: { ...m.range, [event.cardId]: { ...rg, to: len, t1: Date.now() } } };
+          return { ...m, range: { ...m.range, [event.cardId]: { ...rg, to: len, t1: clock() } } };
         });
         emit(c0.agent, 'Done · ' + (rm.branch || 'draft'), { ...rm, task: c0.title, file: c0.file });
         return;
@@ -291,8 +299,8 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
         emit('pass', (plan.revision ? 'Draft updated' : 'Draft ready') + ' waiting for review', rm);
         say({
           kind: 'result', reqId: r.id, planId: plan.id, revision: !!plan.revision,
-          dur: (Date.now() - start) / 1000, warns: event.warns || [], shipped: null,
-          chips: event.chips, checkLabel: event.checkLabel, checkDetail: event.checkDetail,
+          dur: (clock() - start) / 1000, warns: event.warns || [], shipped: null,
+          chips: event.chips, checkLabel: event.checkLabel, checkDetail: event.checkDetail, model: event.model,
         });
         set({
           mode: 'draft', tab: keepLogs('preview'), ready: true, splitting: false, shipping: false,
@@ -322,12 +330,23 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
         return;
       case 'failed':
         if (!s.request) return;
-        halt('Couldn’t finish: ' + event.text.replace(/\.?$/, '.') + ' Nothing changed on the live site.');
+        halt(
+          (event.keepDraft ? 'Couldn’t change the draft: ' : 'Couldn’t finish: ') + event.text.replace(/\.?$/, '.')
+            + (event.keepDraft ? ' The previous draft is still here.' : ' Nothing changed on the live site.'),
+          event,
+        );
+        return;
+      case 'stopped':
+        if (!s.request) return;
+        halt('Stopped. ' + (event.keepDraft ? 'The previous draft is still here.' : 'Nothing changed on the live site.'), event);
+        return;
+      case 'note':
+        say({ kind: 'text', text: event.text });
         return;
       case 'ship.start':
         set({ shipping: true, asking: false });
         group('Deploy v' + (s.version + 1));
-        emit('deploy', 'Approved by ' + USER.short + ' · promoting ' + (rm.branch || 'draft') + ' to production', rm);
+        emit('deploy', 'Approved by ' + me().short + ' · promoting ' + (rm.branch || 'draft') + ' to production', rm);
         return;
       case 'ship.failed':
         set({ shipping: false });

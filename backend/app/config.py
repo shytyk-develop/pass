@@ -1,6 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -64,14 +64,24 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    github_token: str = ""
-    github_repo: str = ""  # owner/name
     xai_api_key: str = ""
     grok_model: str = "grok-4.3"  # cheapest xAI text model with tool calling
     # When true, skip xAI and apply a deterministic local edit (for smoke without credits).
     pass_agent_stub: bool = False
     database_url: str = "postgresql+asyncpg://localhost/pass"
     frontend_origin: str = "http://localhost:3000"
+
+    # Sign-in with the GitHub App (app/auth.py).
+    github_app_client_id: str = ""
+    github_app_client_secret: str = ""
+    # The app's name in github.com/apps/<slug>: where people install it on their repositories.
+    github_app_slug: str = ""
+    # Fernet key that encrypts the GitHub tokens stored in the database.
+    token_encryption_key: str = ""
+    # Who may use Pass: GitHub logins, comma-separated. Empty lets nobody in.
+    allowed_github_logins: str = ""
+    # Address of the site in the browser. It proxies /api/* to this API.
+    app_url: str = "http://localhost:3000"
 
     @property
     def frontend_origins(self) -> list[str]:
@@ -88,6 +98,37 @@ class Settings(BaseSettings):
                 if origin not in origins:
                     origins.append(origin)
         return origins
+
+    @property
+    def allowed_logins(self) -> set[str]:
+        """ALLOWED_GITHUB_LOGINS in lower case: GitHub logins do not depend on case."""
+        logins = (raw.strip().lower() for raw in self.allowed_github_logins.split(","))
+        return {login for login in logins if login}
+
+    @property
+    def public_url(self) -> str:
+        """APP_URL without a trailing slash."""
+        return self.app_url.strip().rstrip("/")
+
+    @property
+    def github_callback_url(self) -> str:
+        return f"{self.public_url}/api/auth/github/callback"
+
+    @property
+    def github_install_url(self) -> str | None:
+        slug = self.github_app_slug.strip()
+        return f"https://github.com/apps/{quote(slug, safe='')}/installations/new" if slug else None
+
+    @property
+    def secure_cookies(self) -> bool:
+        """Browsers drop Secure cookies on plain http, so local runs go without."""
+        return urlparse(self.public_url).scheme == "https"
+
+    @property
+    def trusted_origins(self) -> set[str]:
+        """Sites allowed to send POST requests."""
+        app = urlparse(self.public_url)
+        return {f"{app.scheme}://{app.netloc}", *self.frontend_origins}
 
     @property
     def sqlalchemy_url(self) -> str:

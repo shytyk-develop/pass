@@ -1,4 +1,10 @@
+import type { ApiStatus } from '../engine/client';
 import type { WorkspaceState } from '../engine/types';
+
+/** What the backend is busy with, as the screen says it. */
+const PHASE: Partial<Record<ApiStatus, string>> = {
+  queued: 'Queued', working: 'Claude is working', building: 'Building the preview',
+};
 
 export function derive(s: WorkspaceState) {
   const r = s.request;
@@ -12,7 +18,9 @@ export function derive(s: WorkspaceState) {
   const draftOn = s.mode === 'draft';
   const hasDraftChanges = reviewing || (draftOn && review.length > 0);
 
-  return { mine, busy, working, queued, review, reviewing, thinkingNow, draftOn, hasDraftChanges };
+  const phase = !busy || s.shipping ? undefined : s.phase ? PHASE[s.phase] : undefined;
+
+  return { phase, mine, busy, working, queued, review, reviewing, thinkingNow, draftOn, hasDraftChanges };
 }
 
 export type Derived = ReturnType<typeof derive>;

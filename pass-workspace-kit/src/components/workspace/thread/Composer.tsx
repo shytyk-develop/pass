@@ -1,10 +1,14 @@
 import { useEffect, useRef, type KeyboardEvent } from 'react';
 import { bindComposer, focusIsFree, focusNow } from '@/lib/focus';
+import type { ClaudeModel } from '@/lib/models';
 import { engine, ui, useWorkspace } from '@/lib/store';
+import type { TargetVM } from '@/lib/view/composer';
 import { ArrowUp } from '../icons';
+import { ModelPicker } from './ModelPicker';
+import { TargetChip } from './TargetChip';
 
 type ComposerVM = {
-  draft: string; busy: boolean; canStop: boolean; awaiting: boolean; placeholder: string; composerHint: string; agentsChip: string;
+  draft: string; busy: boolean; canStop: boolean; awaiting: boolean; placeholder: string; composerHint: string; agentsChip: string; model: ClaudeModel | null; target: TargetVM | null;
   composerBorder: string; composerGlow: string; sendBg: string; sendFg: string;
 };
 
@@ -39,18 +43,21 @@ export function Composer({ c }: { c: ComposerVM }) {
           placeholder={c.placeholder} disabled={c.busy}
           className="w-full h-[30px] border-0 bg-transparent outline-none text-text text-[15px]"
         />
-        <div className="mt-[8px] flex items-center gap-[8px]">
-          <span className="mono ease h-[24px] px-[8px] rounded-[6px] bg-surface-2 text-muted text-[11px] inline-flex items-center">{c.agentsChip}</span>
-          <span className="mono h-[24px] px-[8px] rounded-[6px] bg-surface-2 text-muted text-[11px] inline-flex items-center">branch: draft</span>
-          <span className="ml-auto text-[12px] text-subtle">{c.composerHint}</span>
+        {/* When it gets tight the hint goes first, then the target is cut short. The button always keeps its place. */}
+        <div className="@container mt-[8px] flex items-center gap-[8px]">
+          {c.model
+            ? <ModelPicker model={c.model} disabled={c.busy} />
+            : <span className="mono ease h-[24px] px-[8px] rounded-[6px] bg-surface-2 text-muted text-[11px] inline-flex items-center flex-none whitespace-nowrap">{c.agentsChip}</span>}
+          {c.target && <TargetChip target={c.target} />}
+          <span className="hidden @[350px]:inline flex-none whitespace-nowrap ml-auto text-[12px] text-subtle">{c.composerHint}</span>
           {c.canStop ? (
-            <button onClick={() => engine.stop()} aria-label="Stop the agents" title="Stop" className="ease w-[32px] h-[32px] rounded-full border-0 bg-text grid place-items-center">
+            <button onClick={() => engine.stop()} aria-label="Stop the agents" title="Stop" className="ease flex-none ml-auto @[350px]:ml-0 w-[32px] h-[32px] rounded-full border-0 bg-text grid place-items-center">
               <span className="w-[10px] h-[10px] rounded-[2px] bg-bg" />
             </button>
           ) : (
             <button
               onClick={() => { engine.submit(useWorkspace.getState().draft); focusNow('composer'); }} aria-label="Send" disabled={c.busy}
-              className="ease w-[32px] h-[32px] rounded-full border-0 grid place-items-center"
+              className="ease flex-none ml-auto @[350px]:ml-0 w-[32px] h-[32px] rounded-full border-0 grid place-items-center"
               style={{ background: c.sendBg, color: c.sendFg }}
             >
               <ArrowUp size={15} sw={2.4} />

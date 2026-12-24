@@ -6,6 +6,7 @@ type PV = {
   caption: string;
   empty: boolean;
   host: string;
+  hasSite: boolean;
 };
 
 export function SitePreview({ pv }: { pv: PV }) {
@@ -25,9 +26,11 @@ export function SitePreview({ pv }: { pv: PV }) {
       ) : (
         <div className="min-h-[420px] grid place-items-center px-[28px] text-center">
           <div>
-            <p className="text-[15px] text-text-2">No preview URL yet</p>
+            <p className="text-[15px] text-text-2">{!pv.hasSite ? 'Your site will be here' : pv.draftOn ? 'No preview yet' : 'This site has no address yet'}</p>
             <p className="mt-[6px] text-[13px] text-muted max-w-[22rem]">
-              When a draft is ready, Pass will load it here. Live stays on {pv.host} until you approve.
+              {!pv.hasSite ? 'Connect a repository, and Pass will show the live site and its drafts.'
+                : pv.draftOn ? 'When a draft is ready, Pass will load it here. Live stays on ' + pv.host + ' until you approve.'
+                  : 'Open Add site, choose ' + pv.host + ' and enter the address visitors use.'}
             </p>
           </div>
         </div>

@@ -1,7 +1,10 @@
 // Thread part of renderVals(): messages, status chip, title.
+import { ENGINE } from '../config';
 import { SRC_COLOR } from '../engine/data';
 import type { Card, CardStatus, Message, MessageOf, Option, StepType, WorkspaceState } from '../engine/types';
 import { hm, plural } from '../format';
+import { modelName } from '../models';
+import { me } from '../session';
 import type { Derived } from './derive';
 
 const PASS_KINDS = ['think', 'ask', 'plan', 'result', 'text'];
@@ -19,21 +22,21 @@ export type TaskVM = {
 
 export type ThinkVM = { key: string; thinking: boolean; thought: boolean; dur: string; open: boolean; openRaw: boolean; chev: string; lines: string[] };
 export type AskVM = { q: string; sub: string; pending: boolean; answered: boolean; answer: string; askBorder: string; askHead: string; askGlow: string; options: (Option & { n: string })[] };
-export type PlanVM = { key: string; planOpen: boolean; planChev: string; planHeadLine: string; planTitle: string; planSub: string; planDone: string; planDoneColor: string; planPct: string; planBar: string; tasks: TaskVM[] };
+export type PlanVM = { key: string; planOpen: boolean; planChev: string; planHeadLine: string; planTitle: string; planSub: string; planDone: string; planDoneColor: string; planPct: string; planBar: string; href?: string; tasks: TaskVM[] };
 export type ResultVM = {
   resTitle: string; resDur: string; isShipped: boolean; isActive: boolean; isSuperseded: boolean; isIdle: boolean;
   shippedText: string; supersededText: string; resBorder: string; resHead: string;
   changes: { key: number; file: string; stats: string; title: string; sep: string }[]; warns: string[];
-  showChecks: boolean; checkLabel: string; checkDetail: string;
+  showChecks: boolean; checkLabel: string; checkDetail: string; model: string;
 };
 /** chip text → what to submit (null: nothing) */
 export type ChipsVM = { label: string; items: { text: string; send: string | null }[] };
 
 type Base = { id: number; mt: string; time: string };
 export type MessageVM =
-  | (Base & { type: 'person'; who: string; initials: string; text: string })
-  | (Base & { type: 'deploy'; status: string; ver: string; detail: string })
-  | (Base & { type: 'pass'; showHead: boolean; think?: ThinkVM; ask?: AskVM; text?: string; plan?: PlanVM; result?: ResultVM; chips?: ChipsVM });
+  | (Base & { type: 'person'; who: string; initials: string; avatar?: string | null; text: string })
+  | (Base & { type: 'deploy'; status: string; ver: string; detail: string; who: string })
+  | (Base & { type: 'pass'; showHead: boolean; think?: ThinkVM; ask?: AskVM; text?: string; href?: string; plan?: PlanVM; result?: ResultVM; chips?: ChipsVM });
 
 export function threadView(s: WorkspaceState, d: Derived) {
   const { busy, reviewing, working } = d;
@@ -49,8 +52,8 @@ export function threadView(s: WorkspaceState, d: Derived) {
     const head = isPassKind(m) && !isPassKind(prev);
     const base: Base = { id: m.id, mt: isPassKind(m) && !head ? '-8px' : '0', time: hm(m.t) };
 
-    if (m.kind === 'person') return { ...base, type: 'person', who: m.who, initials: m.initials, text: m.text };
-    if (m.kind === 'deploy') return { ...base, type: 'deploy', status: m.status, ver: m.ver, detail: m.detail };
+    if (m.kind === 'person') return { ...base, type: 'person', who: m.who, initials: m.initials, avatar: m.avatar, text: m.text };
+    if (m.kind === 'deploy') return { ...base, type: 'deploy', status: m.status, ver: m.ver, detail: m.detail, who: m.who || me().short };
 
     const pass = { ...base, type: 'pass' as const, showHead: head };
 
@@ -100,7 +103,7 @@ export function threadView(s: WorkspaceState, d: Derived) {
         }));
         if (runningHere && c.status === 'working') {
           const nextLine = c.queue[src.length];
-          steps.push({ running: true, type: null, text: nextLine ? nextLine.text.replace(/ ·.*$/, '') + '…' : 'Committing to the draft branch…', color: 'var(--text)' });
+          steps.push({ running: true, type: null, text: nextLine ? nextLine.text.replace(/ ·.*$/, '') + '…' : c.agent === 'claude' ? (s.phase === 'building' ? 'Waiting for the preview…' : 'Changing the code…') : 'Committing to the draft branch…', color: 'var(--text)' });
         }
         const st = STATE[status] || STATE.todo;
         const key = c.id + ':' + m.id;
@@ -111,9 +114,9 @@ export function threadView(s: WorkspaceState, d: Derived) {
         return {
           key, title: c.title, agent: c.agent, agentColor: SRC_COLOR[c.agent] || 'var(--muted)', sep: i === 0 ? '0' : '1px solid var(--line-soft)',
           status,
-          state: status === 'working' ? (c.queue.length ? 'Step ' + Math.min(src.length + 1, c.queue.length) + ' of ' + c.queue.length : 'Working…') : (status === 'review' || status === 'live') && stats ? '' : st[0],
+          state: status === 'working' ? (c.agent === 'claude' ? (s.phase === 'building' ? 'Building preview' : 'Working…') : c.queue.length ? 'Step ' + Math.min(src.length + 1, c.queue.length) + ' of ' + c.queue.length : 'Working…') : (status === 'review' || status === 'live') && stats ? '' : st[0],
           stateColor: st[1], titleColor: st[2], bg: status === 'working' ? 'var(--surface-2)' : 'transparent',
-          meta: took || c.file, stats, hasStats: !!stats,
+          meta: took || c.file || 'draft branch', stats, hasStats: !!stats,
           open: open && steps.length > 0, openRaw: open, chev: open && steps.length > 0 ? '90deg' : '0deg', steps,
           hasLog: src.length > 0, logLabel: 'Full log · ' + c.agent,
         };
@@ -126,7 +129,7 @@ export function threadView(s: WorkspaceState, d: Derived) {
         ...pass,
         text: m.text,
         plan: {
-          key: pkey, tasks,
+          key: pkey, tasks, href: m.href,
           planOpen, planChev: planOpen ? '90deg' : '0deg', planHeadLine: planOpen ? '1px solid var(--line-soft)' : '0',
           planTitle: m.revision ? 'Revision' : 'Plan', planSub: n > 1 ? plural(n, 'task') + ' · in parallel' : '1 task',
           planDone: stoppedAny ? 'Stopped · ' + doneN + ' of ' + n + ' done' : doneN === n ? 'All done' : doneN + ' of ' + n + ' done',
@@ -159,6 +162,7 @@ export function threadView(s: WorkspaceState, d: Derived) {
           showChecks: !!(m.checkLabel || s.checks.some((c) => c.status === 'pass')),
           checkLabel: m.checkLabel || (s.checks.filter((c) => c.status === 'pass').length ? s.checks.filter((c) => c.status === 'pass').length + ' checks passed' : ''),
           checkDetail: m.checkDetail || '',
+          model: m.model ? modelName(m.model) : '',
         },
         chips: active && m.chips?.length ? { label: 'Try', items: m.chips.map((t) => ({ text: t, send: t })) } : undefined,
       };
@@ -169,6 +173,7 @@ export function threadView(s: WorkspaceState, d: Derived) {
     return {
       ...pass,
       text: m.text,
+      href: m.href,
       chips: live && m.chips ? { label: '', items: m.chips.map((t) => ({ text: t, send: s.request ? s.request.text : null })) } : undefined,
     };
   });
@@ -176,12 +181,14 @@ export function threadView(s: WorkspaceState, d: Derived) {
   // status chip
   type Chip = { text: string; color: string; border: string; spin: boolean; dot: boolean };
   let chip: Chip = { text: 'Ready', color: 'var(--muted)', border: 'var(--line)', spin: false, dot: true };
-  if (d.thinkingNow) chip = { text: 'Thinking…', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: true, dot: false };
+  if (d.phase) chip = { text: d.phase, color: 'var(--accent-text)', border: 'var(--accent-line)', spin: true, dot: false };
+  else if (d.thinkingNow) chip = { text: 'Thinking…', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: true, dot: false };
   else if (s.splitting) chip = { text: 'Planning…', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: true, dot: false };
   else if (s.awaiting) chip = { text: 'Needs your answer', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: false, dot: true };
   else if (working.length) chip = { text: 'Working · ' + plural(working.length, 'agent'), color: 'var(--accent-text)', border: 'var(--accent-line)', spin: true, dot: false };
   else if (busy) chip = { text: s.shipping ? 'Shipping…' : 'Finishing…', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: true, dot: false };
   else if (reviewing) chip = { text: 'Waiting for your review', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: false, dot: true };
+  else if (s.stopped && s.phase === 'failed') chip = { text: 'Failed', color: 'var(--danger)', border: 'rgba(229,72,77,0.35)', spin: false, dot: true };
   else if (s.stopped) chip = { text: 'Stopped', color: 'var(--muted)', border: 'var(--line)', spin: false, dot: true };
   else if (s.request && s.version) chip = { text: 'Live · v' + s.version, color: 'var(--ok)', border: 'rgba(62,207,142,0.35)', spin: false, dot: true };
 
@@ -190,6 +197,6 @@ export function threadView(s: WorkspaceState, d: Derived) {
     messages,
     chip,
     threadTitle: s.request ? s.request.text : 'New request',
-    siteHost: s.siteHost,
+    siteHost: s.siteHost, load: s.load, hasSite: ENGINE === 'mock' || !!s.siteId,
   };
 }

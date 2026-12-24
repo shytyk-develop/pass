@@ -1,4 +1,5 @@
-import type { SavedJob } from './api';
+import type { ClaudeModel } from '../models';
+import type { ApiAgent, ApiSite, ApiStatus, ApiSummary } from './client';
 
 export type StepType = 'read' | 'search' | 'edit' | 'check' | 'warn' | 'run';
 export type Step = { type: StepType; text: string };
@@ -27,10 +28,10 @@ export type Range = { from: number | null; to: number | null; t0?: number; t1?: 
 
 export type Option = { key: string; label: string; sub: string; href?: string };
 
-export type PersonMessage = { kind: 'person'; who: string; initials: string; text: string };
+export type PersonMessage = { kind: 'person'; who: string; initials: string; avatar?: string | null; text: string };
 export type ThinkMessage = { kind: 'think'; reqId: number; done: boolean; lines: string[]; shown: number; dur?: number };
 export type AskMessage = { kind: 'ask'; reqId: number; q: string; sub: string; options: Option[]; answer: string | null };
-export type PlanMessage = { kind: 'plan'; reqId: number; text: string; range: Record<number, Range>; revision?: boolean };
+export type PlanMessage = { kind: 'plan'; reqId: number; text: string; range: Record<number, Range>; revision?: boolean; /** The run on GitHub. */ href?: string };
 export type ResultMessage = {
   kind: 'result';
   reqId: number;
@@ -42,9 +43,11 @@ export type ResultMessage = {
   chips?: string[];
   checkLabel?: string;
   checkDetail?: string;
+  /** The Claude that made this draft, when it is known. */
+  model?: ClaudeModel;
 };
-export type TextMessage = { kind: 'text'; text: string; chips?: string[] };
-export type DeployMessage = { kind: 'deploy'; text: string; status: 'Deployed'; ver: string; detail: string };
+export type TextMessage = { kind: 'text'; text: string; chips?: string[]; /** The run on GitHub that this is about. */ href?: string };
+export type DeployMessage = { kind: 'deploy'; text: string; status: 'Deployed'; ver: string; detail: string; who?: string };
 
 export type MessageBody = PersonMessage | ThinkMessage | AskMessage | PlanMessage | ResultMessage | TextMessage | DeployMessage;
 export type Message = { id: number; t: number } & MessageBody;
@@ -63,7 +66,7 @@ export type Toast = { text: string; tag: number };
 
 export type Mode = 'live' | 'draft';
 export type Tab = 'preview' | 'changes' | 'logs';
-export type LogSrc = 'all' | 'pass' | 'agents' | 'build' | 'deploy' | `agent-${number}`;
+export type LogSrc = 'all' | 'pass' | 'agents' | 'build' | 'deploy' | 'claude' | `agent-${number}`;
 
 export type CheckStatus = 'idle' | 'run' | 'wait' | 'pass' | 'fail';
 export type CheckItem = { name: string; detail: string; status: CheckStatus };
@@ -81,10 +84,12 @@ export type EngineEvent =
   | { type: 'think.done'; lines?: string[] }
   | { type: 'ask'; q: string; sub: string; options: Option[] }
   | { type: 'plan'; text: string; revision?: boolean; tasks: PlanTaskInput[] }
+  /** Where the latest plan is carried out. */
+  | { type: 'plan.link'; href: string }
   | { type: 'task.start'; cardId: number }
   | { type: 'task.step'; cardId: number; step: Step }
   | { type: 'task.done'; cardId: number }
-  | { type: 'draft.ready'; warns?: string[]; previewUrl?: string | null; chips?: string[]; checkLabel?: string; checkDetail?: string }
+  | { type: 'draft.ready'; warns?: string[]; previewUrl?: string | null; chips?: string[]; checkLabel?: string; checkDetail?: string; model?: ClaudeModel }
   | { type: 'log'; src: string; text: string; lvl?: LogLevel; meta?: LogMeta }
   | { type: 'log.group'; text: string }
   | { type: 'checks'; items: CheckItem[] }
@@ -94,8 +99,12 @@ export type EngineEvent =
   /** It did not get there; the draft stays up for another approval. `text` is shown in the chat. */
   | { type: 'ship.failed'; text: string }
   | { type: 'deployed'; v: number; title?: string; who?: string }
-  /** The agents could not finish; `text` is the reason shown in the chat. */
-  | { type: 'failed'; text: string };
+  /** The agents could not finish; `text` is the reason shown in the chat. `keepDraft`: it was a change
+   *  to a draft, and the draft from before it stays up for review. */
+  | { type: 'failed'; text: string; href?: string; keepDraft?: boolean }
+  /** Stopped by the user. */
+  | { type: 'stopped'; href?: string; keepDraft?: boolean }
+  | { type: 'note'; text: string };
 
 export type WorkspaceState = {
   draft: string;
@@ -130,8 +139,30 @@ export type WorkspaceState = {
   now: number;
   mc: number;
   lid: number;
-  /** The backend request the api engine follows, so that a reloaded page can pick it up. */
-  job: SavedJob | null;
+  /** Name of the site on screen; siteHost is its address. Empty while no site is connected. */
+  siteName: string;
+
+  // The rest is filled by the api engine only.
+  sites: ApiSite[];
+  siteId: string | null;
+  /** The site's history as the backend keeps it, newest first. */
+  requests: ApiSummary[];
+  /** The request on screen; null for a new one. */
+  openId: string | null;
+  load: 'loading' | 'ready' | { error: string };
+  /** The Claude for the next message, remembered for each site. */
+  model: ClaudeModel;
+  /** The backend's status of the request on screen. */
+  phase: ApiStatus | null;
+  /** Claude in the site's GitHub Actions; null until the backend has looked. */
+  agent: ApiAgent | null;
+  agentError: string;
+  /** A request was not sent because Claude is not set up: offer to do that. */
+  offerAgent: boolean;
+  /** The “Add site” window is open. */
+  adding: boolean;
+  /** The site that the “Remove site” window asks about. */
+  removing: string | null;
 };
 
 export interface Engine {
@@ -143,7 +174,7 @@ export interface Engine {
   newSession(): void;
   rollback(v: number): void;
   ingest(event: EngineEvent): void;
-  /** Carry on from the state restored after a page reload. */
+  /** The demo after a page reload: end what was cut off. */
   resume(): void;
   dispose(): void;
 }

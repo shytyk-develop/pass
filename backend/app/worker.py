@@ -1,7 +1,11 @@
 """Background jobs.
 
-run_request_job: branch → Grok agent → commit → preview → review.
-run_ship_job: pull request → squash merge into main → production deployment → live.
+run_request_job: branch → Claude in GitHub Actions → preview → review.
+run_ship_job: pull request → squash merge → production deployment → live.
+
+Each job works in the repository of the request's site, with the token of the site's user. Either
+can be cut off at any point and run again: it goes by what the database and GitHub say.
+app/jobs.py starts the jobs and picks them up after a restart.
 """
 from __future__ import annotations
 
@@ -9,26 +13,62 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta, timezone
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.exc import StaleDataError
 
-from app.agent import run_grok_agent
+from app.auth import AuthError, GitHubLoginRequired, GitHubUnavailable
+from app.claude_run import RunFailed, dispatch, find_run, task_for, why_failed
 from app.db import SessionLocal
-from app.github import GitHubClient, GitHubError
-from app.models import Event, Request, RequestStatus
+from app.github import GitHubClient, GitHubError, client_for
+from app.models import AgentRun, ClaudeModel, Event, Request, RequestStatus, Site
 
 logger = logging.getLogger("pass.worker")
 
-PAGE_CANDIDATES = ("app/page.tsx", "src/app/page.tsx", "pages/index.tsx")
+# GitHub is never asked about the same thing more often than this.
+POLL_INTERVAL = 5.0  # seconds
 
-PREVIEW_POLL_INTERVAL = 3.0  # seconds
+DISPATCH_TRIES = 3
+FIND_RUN_TRIES = 3  # a new run may take a moment to show up in the list
+GITHUB_SILENCE = timedelta(minutes=10)  # how long GitHub may be unreachable during a run
+FORCE_CANCEL_AFTER = timedelta(minutes=1)
+
 PREVIEW_TIMEOUT = 180.0  # seconds
 
-BASE_BRANCH = "main"
 PRODUCTION_TIMEOUT = 300.0  # seconds
-MERGEABLE_POLL_INTERVAL = 1.0  # seconds
-MERGEABLE_POLLS = 20
+MERGEABLE_POLLS = 6
+
+
+# What a failed call to GitHub raises, when trying again may help.
+RETRYABLE = (GitHubError, GitHubUnavailable, httpx.HTTPError)
+
+
+class Stopped(Exception):
+    """The user pressed Stop."""
+
+
+async def _pause() -> None:
+    await asyncio.sleep(POLL_INTERVAL)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+async def _load(session, request_id: uuid.UUID) -> tuple[Request, Site] | None:
+    row = (
+        await session.execute(
+            select(Request, Site).join(Site).where(Request.id == request_id)
+        )
+    ).one_or_none()
+    if row is None:
+        logger.error("Request %s not found, or its site was removed", request_id)
+        return None
+    return row.Request, row.Site
 
 
 async def _add_event(
@@ -64,7 +104,7 @@ async def _find_production_deployment(gh: GitHubClient, commit_sha: str) -> dict
     """Newest production deployment of commit_sha.
 
     Looked up by sha, not by ref: Vercel sets the deployment's ref to the commit, so filtering
-    by "main" finds nothing. A preview of the same commit must not count as live. The
+    by the branch finds nothing. A preview of the same commit must not count as live. The
     environment is "Production", or "Production – project" when several projects share the repo.
     """
     deployments = await gh.list_deployments(sha=commit_sha)
@@ -84,19 +124,25 @@ async def _wait_for_deployment(
     find: Callable[[], Awaitable[dict | None]],
     label: str,
     timeout: float,
+    check: Callable[[], Awaitable[None]] | None = None,
 ) -> str:
-    """Poll GitHub until the deployment `find` returns succeeds. Returns its URL."""
+    """Poll GitHub until the deployment `find` returns succeeds. Returns its URL.
+
+    `check` runs before every poll and may raise to end the waiting.
+    """
     last_error: Exception | None = None
     try:
         async with asyncio.timeout(timeout):
             while True:
+                if check:
+                    await check()
                 try:
                     deployment = await find()
                     statuses = (
                         await gh.list_deployment_statuses(deployment["id"]) if deployment else []
                     )
                     last_error = None
-                except (GitHubError, httpx.HTTPError) as exc:
+                except RETRYABLE as exc:
                     # One failed poll should not fail the request; report it if it persists.
                     logger.warning("%s poll failed: %r", label, exc)
                     last_error = exc
@@ -111,7 +157,7 @@ async def _wait_for_deployment(
                         reason = latest.get("description") or latest["state"]
                         raise RuntimeError(f"{label} deployment failed: {reason}")
 
-                await asyncio.sleep(PREVIEW_POLL_INTERVAL)
+                await _pause()
     except TimeoutError:
         detail = f" · last error: {last_error!r}" if last_error else ""
         raise RuntimeError(
@@ -119,10 +165,16 @@ async def _wait_for_deployment(
         ) from last_error
 
 
-async def wait_for_preview(gh: GitHubClient, branch: str, commit_sha: str) -> str:
+async def wait_for_preview(
+    gh: GitHubClient, branch: str, commit_sha: str, check: Callable[[], Awaitable[None]]
+) -> str:
     """Wait for the draft commit's deployment. Returns the preview URL."""
     return await _wait_for_deployment(
-        gh, lambda: _find_deployment(gh, branch, commit_sha), "Preview", PREVIEW_TIMEOUT
+        gh,
+        lambda: _find_deployment(gh, branch, commit_sha),
+        "Preview",
+        PREVIEW_TIMEOUT,
+        check,
     )
 
 
@@ -133,97 +185,215 @@ async def wait_for_production(gh: GitHubClient, commit_sha: str) -> str:
     )
 
 
-async def run_request_job(request_id: uuid.UUID) -> None:
-    async with SessionLocal() as session:
-        result = await session.execute(select(Request).where(Request.id == request_id))
-        req = result.scalar_one_or_none()
-        if req is None:
-            logger.error("Request %s not found", request_id)
-            return
+# --- A request: Claude makes a draft ------------------------------------------------------
 
-        short = str(request_id).replace("-", "")[:12]
-        branch = f"pass/req-{short}"
 
-        async def on_event(source: str, text: str, level: str = "info") -> None:
-            await _add_event(session, request_id, source, text, level)
+async def _check_stop(session: AsyncSession, run: AgentRun) -> None:
+    await session.refresh(run, ["stop_requested_at"])
+    await session.commit()  # do not keep a database connection while waiting
+    if run.stop_requested_at:
+        raise Stopped
 
-        try:
-            await on_event("pass", f"New request · “{req.text}”")
-            await _set_status(session, req, RequestStatus.thinking)
 
-            gh = GitHubClient()
-            main_sha = await gh.get_ref_sha("main")
-            await on_event("pass", f"Creating branch {branch} from main")
-            await gh.create_branch(branch, main_sha)
+async def _start_run(session: AsyncSession, gh: GitHubClient, req: Request, base: str) -> None:
+    """Start the request's latest run on GitHub, exactly once."""
+    runs = list(
+        await session.scalars(
+            select(AgentRun).where(AgentRun.request_id == req.id).order_by(AgentRun.created_at)
+        )
+    )
+    run = runs[-1]
+    if run.dispatched_at is None:
+        await _check_stop(session, run)
+        if req.branch is None:
+            branch = f"pass/req-{req.id.hex[:12]}"
+            await _add_event(session, req.id, "pass", f"Creating branch {branch} from {base}")
+            await gh.create_branch(branch, await gh.get_ref_sha(base))
             req.branch = branch
-            await session.commit()
+        run.base_sha = await gh.get_ref_sha(req.branch)
+        if req.draft_sha is None and req.preview_url:
+            req.draft_sha = run.base_sha  # a draft from before Pass kept its commit
+        await session.commit()
 
-            paths = await gh.list_file_paths("main")
-            page_path = next((p for p in PAGE_CANDIDATES if p in paths), None)
-            if page_path is None:
-                # fall back to first *page.tsx*
-                page_path = next((p for p in paths if p.endswith("page.tsx")), "app/page.tsx")
-            page_content, _ = await gh.read_file(page_path, ref=branch)
-            await on_event("pass", f"Loaded repo tree · {len(paths)} files · focus {page_path}")
+    known = {r.workflow_run_id for r in runs if r.workflow_run_id}
+    details = None
+    for attempt in range(DISPATCH_TRIES):
+        if run.dispatched_at is not None:
+            # GitHub was asked, but the answer got lost. Two runs would write to one branch.
+            for _ in range(FIND_RUN_TRIES):
+                await _pause()
+                found = await find_run(gh, req.branch, known)
+                if found:
+                    break
+            if found:
+                details = {"workflow_run_id": found["id"], "html_url": found["html_url"]}
+                break
+        await _check_stop(session, run)
+        run.dispatched_at = _now()
+        run.model = run.model or ClaudeModel.sonnet  # empty: queued before Pass was updated
+        await session.commit()
+        try:
+            details = await dispatch(gh, base, req.branch, task_for(req, runs), run.model)
+        except RETRYABLE as exc:
+            if _is_final(exc) or attempt == DISPATCH_TRIES - 1:
+                raise
+            logger.warning("Request %s: dispatch failed: %r", req.id, exc)
+        if details:
+            break
+    if not details:
+        raise RunFailed("GitHub didn’t say which run it started. Look in the Actions tab there")
+    run.workflow_run_id, run.url = details["workflow_run_id"], details["html_url"]
+    try:
+        await _add_event(session, req.id, "pass", f"Started a run in GitHub Actions · {run.url}")
+    except (StaleDataError, IntegrityError):
+        # The site was removed in this very moment, so nobody else knows about the run.
+        await gh.cancel_run(details["workflow_run_id"])
+        raise
 
-            await _set_status(session, req, RequestStatus.working)
-            await on_event("pass", "Starting agent-1")
 
-            pending, summary = await run_grok_agent(
-                user_request=req.text,
-                branch=branch,
-                gh=gh,
-                file_paths=paths,
-                page_tsx=page_content or "(missing)",
-                page_tsx_path=page_path,
-                on_event=on_event,
+def _is_final(exc: Exception) -> bool:
+    """Asking GitHub again will not help."""
+    return (
+        isinstance(exc, GitHubError)
+        and exc.status is not None
+        and exc.status < 500
+        and not exc.is_rate_limit
+    )
+
+
+async def _finished_run(
+    session: AsyncSession, gh: GitHubClient, req: Request, run: AgentRun
+) -> dict:
+    """Follow the run until GitHub says that it is over, and cancel it if the user wants that."""
+    cancelled = False
+    silent_since: datetime | None = None
+    while True:
+        await session.refresh(run, ["stop_requested_at"])
+        await session.commit()
+        stop = run.stop_requested_at
+        data = None
+        try:
+            if stop and (not cancelled or _now() - stop > FORCE_CANCEL_AFTER):
+                try:
+                    await gh.cancel_run(run.workflow_run_id, force=cancelled)
+                except GitHubError as exc:
+                    if exc.status != 409:  # 409: it is over already
+                        raise
+                cancelled = True
+            data = await gh.get_run(run.workflow_run_id)
+            silent_since = None
+        except RETRYABLE as exc:
+            silent_since = silent_since or _now()
+            if _is_final(exc) or _now() - silent_since > GITHUB_SILENCE:
+                raise
+            logger.warning("Run %s: poll failed: %r", run.workflow_run_id, exc)
+        if data and data["status"] == "completed":
+            if stop:
+                raise Stopped
+            return data
+        started = data and data["status"] == "in_progress"
+        if started and not stop and req.status == RequestStatus.queued:
+            req.status = RequestStatus.working
+            await _add_event(session, req.id, "claude", "Claude started working")
+        await _pause()
+
+
+async def _forget_token(session: AsyncSession, site: Site, run: AgentRun, problem: str) -> None:
+    """The run disproved “I've added it”, unless the user has said so again since it started."""
+    await session.execute(
+        update(Site)
+        .where(Site.id == site.id, Site.agent_confirmed_at < run.dispatched_at)
+        .values(agent_confirmed_at=None, agent_problem=problem)
+        .execution_options(synchronize_session=False)
+    )
+    await session.commit()
+
+
+async def _end_without_draft(
+    session: AsyncSession, gh: GitHubClient, req: Request, run: AgentRun | None, exc: Exception
+) -> None:
+    """Record why there is nothing new. A draft from before this run stays up for review."""
+    stopped = isinstance(exc, Stopped)
+    await session.rollback()
+    await session.refresh(req)
+    if run is not None:
+        await session.refresh(run)
+    await session.commit()
+    if req.draft_sha:
+        # The run may have saved something before it ended. Nobody has seen that in a preview.
+        try:
+            if run and run.base_sha and await gh.get_ref_sha(req.branch) != run.base_sha:
+                await gh.reset_branch(req.branch, run.base_sha)
+        except (GitHubError, AuthError, httpx.HTTPError) as error:
+            logger.warning("Branch %s not put back: %r", req.branch, error)
+        req.status = RequestStatus.review
+    else:
+        req.status = RequestStatus.stopped if stopped else RequestStatus.failed
+    # _add_event commits, so the status and the event become visible together.
+    if stopped:
+        await _add_event(session, req.id, "pass", "Stopped", level="warn")
+    else:
+        await _add_event(session, req.id, "pass", _error_text(exc), level="error")
+
+
+async def run_request_job(request_id: uuid.UUID) -> None:
+    """From a request, or a change to its draft, to a preview that can be approved."""
+    async with SessionLocal() as session:
+        loaded = await _load(session, request_id)
+        if loaded is None:
+            return
+        req, site = loaded
+        gh = client_for(site)
+        run = None
+        try:
+            run = await session.scalar(
+                select(AgentRun)
+                .where(AgentRun.request_id == request_id)
+                .order_by(AgentRun.created_at.desc())
+                .limit(1)
             )
+            if run is None:
+                raise RunFailed("Pass was updated while working on this. Send it again")
+            if run.workflow_run_id is None:
+                await _start_run(session, gh, req, site.default_branch)
 
-            await _set_status(session, req, RequestStatus.building)
-            await on_event("pass", f"Committing {len(pending)} file(s) to {branch}")
+            result = await _finished_run(session, gh, req, run)
+            if result["conclusion"] != "success":
+                failure = await why_failed(gh, result)
+                if failure.token_problem:
+                    await _forget_token(session, site, run, failure.token_problem)
+                raise failure
 
-            commit_sha: str | None = None
-            for path, content in pending.items():
-                _, sha = await gh.read_file(path, ref=branch)
-                written = await gh.write_file(
-                    path=path,
-                    content=content,
-                    branch=branch,
-                    message=f"pass: {summary[:72]}",
-                    sha=sha,
+            commit_sha = await gh.get_ref_sha(req.branch)
+            if commit_sha == run.base_sha:
+                raise RunFailed("Claude didn’t change anything. Describe the task in more detail")
+
+            if req.status != RequestStatus.building:
+                req.status = RequestStatus.building
+                await _add_event(
+                    session, request_id, "pass", f"Committed {commit_sha[:7]} to {req.branch}"
                 )
-                commit_sha = written["commit"]["sha"]
-                await on_event("pass", f"Committed {path}")
-
-            await on_event("pass", f"Draft ready on {branch} · {summary}")
-
-            if commit_sha is None:
-                # Nothing was committed, so there is no deployment to wait for.
-                req.status = RequestStatus.review
-                await on_event("pass", "No changes to preview")
-                return
-
-            url = await wait_for_preview(gh, branch, commit_sha)
-            # on_event commits, so the URL, status and event become visible together.
+            url = await wait_for_preview(
+                gh, req.branch, commit_sha, lambda: _check_stop(session, run)
+            )
+            run.commit_sha = req.draft_sha = commit_sha
             req.preview_url = url
             req.status = RequestStatus.review
-            await on_event("pass", "Preview ready")
-
+            await _add_event(session, request_id, "pass", "Preview ready")
         except Exception as exc:
-            logger.exception("Request %s failed", request_id)
+            await session.rollback()
+            if await session.scalar(select(Request.id).where(Request.id == request_id)) is None:
+                logger.info("Request %s is gone: its site was removed", request_id)
+                return
+            if not isinstance(exc, (Stopped, RunFailed)):
+                logger.exception("Request %s failed", request_id)
             try:
-                await session.rollback()
-                result = await session.execute(select(Request).where(Request.id == request_id))
-                req = result.scalar_one_or_none()
-                if req is not None:
-                    req.status = RequestStatus.failed
-                    await session.commit()
-                msg = str(exc)
-                if isinstance(exc, GitHubError):
-                    msg = f"GitHub error: {exc}"
-                await _add_event(session, request_id, "pass", msg, level="error")
+                await _end_without_draft(session, gh, req, run, exc)
             except Exception:
                 logger.exception("Failed to record error for %s", request_id)
+
+
+# --- Shipping -----------------------------------------------------------------------------
 
 
 def _pull_title(text: str) -> str:
@@ -231,38 +401,49 @@ def _pull_title(text: str) -> str:
     return line if len(line) <= 72 else line[:71].rstrip() + "…"
 
 
-async def _ensure_pull(gh: GitHubClient, req: Request) -> dict:
+async def _ensure_pull(gh: GitHubClient, req: Request, base: str) -> dict:
     """The request's pull request; a retried approval reuses the one it already opened."""
     if req.pr_number is not None:
         pull = await gh.get_pull(req.pr_number)
         if pull["merged"] or pull["state"] == "open":
             return pull
-    pull = await gh.find_open_pull(head=req.branch, base=BASE_BRANCH)
+    pull = await gh.find_open_pull(head=req.branch, base=base)
     if pull is not None:
         return pull
     body = f"{req.text}\n\nApproved in Pass."
     if req.preview_url:
         body += f"\n\nPreview: {req.preview_url}"
     return await gh.create_pull(
-        title=_pull_title(req.text), body=body, head=req.branch, base=BASE_BRANCH
+        title=_pull_title(req.text), body=body, head=req.branch, base=base
     )
 
 
-async def _merge_pull(gh: GitHubClient, number: int, title: str) -> str:
-    """Squash-merge the pull request unless it already is. Returns the commit on main."""
+async def _merge_pull(
+    gh: GitHubClient, number: int, title: str, base: str, draft_sha: str | None
+) -> str:
+    """Squash-merge the pull request unless it already is. Returns the commit on `base`.
+
+    Only the commit that was in the preview is merged. draft_sha is empty for old drafts.
+    """
     for _ in range(MERGEABLE_POLLS):
         pull = await gh.get_pull(number)
         # GitHub works out `mergeable` in the background and returns null until it knows.
         if pull["merged"] or pull["mergeable"] is not None:
             break
-        await asyncio.sleep(MERGEABLE_POLL_INTERVAL)
+        await _pause()
     if pull["merged"]:
         return pull["merge_commit_sha"]
     if pull["mergeable"] is False:
-        raise RuntimeError(f"PR #{number} conflicts with {BASE_BRANCH}")
+        raise RuntimeError(f"PR #{number} conflicts with {base}")
+    head_sha = pull["head"]["sha"]
+    if draft_sha and head_sha != draft_sha:
+        raise RuntimeError(
+            "The draft branch has commits that were not in the preview. "
+            "Ask for a change to get a new preview"
+        )
     try:
-        return await gh.squash_pull(number, f"{title} (#{number})", pull["head"]["sha"])
-    except (GitHubError, httpx.HTTPError):
+        return await gh.squash_pull(number, f"{title} (#{number})", head_sha)
+    except RETRYABLE:
         # The merge may have gone through even though its response was lost.
         pull = await gh.get_pull(number)
         if pull["merged"]:
@@ -270,11 +451,16 @@ async def _merge_pull(gh: GitHubClient, number: int, title: str) -> str:
         raise
 
 
-def _ship_error(exc: Exception) -> str:
+def _error_text(exc: Exception) -> str:
+    """Why a job failed, in words for the chat."""
+    if isinstance(exc, GitHubLoginRequired):
+        return "Pass can't use your GitHub account any more. Sign out, sign in again and retry"
+    if isinstance(exc, AuthError):
+        return f"Can't get a GitHub token ({exc})"
     if isinstance(exc, GitHubError):
         if exc.status == 403:
             return (
-                "GitHub refused access. The token needs Contents and Pull requests: "
+                "GitHub refused access. The GitHub App needs Actions, Contents and Pull requests: "
                 f"read and write · {exc.reason or exc}"
             )
         return f"GitHub: {exc.reason or exc}"
@@ -283,33 +469,43 @@ def _ship_error(exc: Exception) -> str:
     return str(exc)
 
 
-async def run_ship_job(request_id: uuid.UUID, merged: bool = False) -> None:
+async def run_ship_job(request_id: uuid.UUID) -> None:
     """Ship an approved draft. The request is already `deploying`.
 
-    A failure before the merge puts it back to `review`, because nothing has changed on main.
-    After the merge it becomes `failed`; approving again then only re-checks the deployment,
-    and `merged` says that an earlier approval got that far.
+    A failure before the merge puts it back to `review`, because nothing has changed on the site.
+    After the merge it becomes `failed`; approving again then only re-checks the deployment.
     """
     async with SessionLocal() as session:
-        req = await session.get(Request, request_id)
-        if req is None:
-            logger.error("Request %s not found", request_id)
+        loaded = await _load(session, request_id)
+        if loaded is None:
             return
+        req, site = loaded
+        base = site.default_branch
+        # An earlier approval, or this job before a restart, may have got that far.
+        merged = bool(
+            await session.scalar(
+                select(Event.id)
+                .where(Event.request_id == request_id, Event.text.startswith("Merged PR"))
+                .limit(1)
+            )
+        )
+        await session.commit()
 
         async def on_event(text: str, level: str = "info") -> None:
             await _add_event(session, request_id, "pass", text, level)
 
         try:
-            gh = GitHubClient()
-            pull = await _ensure_pull(gh, req)
+            gh = client_for(site)
+            pull = await _ensure_pull(gh, req, base)
             number = pull["number"]
             if req.pr_number != number:
                 req.pr_number = number
-                await on_event(f"Opened PR #{number} · {req.branch} → {BASE_BRANCH}")
+                await on_event(f"Opened PR #{number} · {req.branch} → {base}")
 
-            merge_sha = await _merge_pull(gh, number, _pull_title(req.text))
-            merged = True
-            await on_event(f"Merged PR #{number} into {BASE_BRANCH} · {merge_sha[:7]}")
+            merge_sha = await _merge_pull(gh, number, _pull_title(req.text), base, req.draft_sha)
+            if not merged:
+                merged = True
+                await on_event(f"Merged PR #{number} into {base} · {merge_sha[:7]}")
 
             await on_event("Waiting for the production deployment")
             url = await wait_for_production(gh, merge_sha)
@@ -323,6 +519,6 @@ async def run_ship_job(request_id: uuid.UUID, merged: bool = False) -> None:
                 await session.rollback()
                 await session.refresh(req)
                 req.status = RequestStatus.failed if merged else RequestStatus.review
-                await on_event(_ship_error(exc), level="error")
+                await on_event(_error_text(exc), level="error")
             except Exception:
                 logger.exception("Failed to record error for %s", request_id)
