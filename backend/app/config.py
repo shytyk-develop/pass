@@ -73,6 +73,14 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://localhost/pass"
     frontend_origin: str = "http://localhost:3000"
 
+    # Sign-in with the GitHub App (app/auth.py).
+    github_app_client_id: str = ""
+    github_app_client_secret: str = ""
+    # Fernet key that encrypts the GitHub tokens stored in the database.
+    token_encryption_key: str = ""
+    # Address of the site in the browser. It proxies /api/* to this API.
+    app_url: str = "http://localhost:3000"
+
     @property
     def frontend_origins(self) -> list[str]:
         """FRONTEND_ORIGIN may list several origins, comma-separated.
@@ -88,6 +96,26 @@ class Settings(BaseSettings):
                 if origin not in origins:
                     origins.append(origin)
         return origins
+
+    @property
+    def public_url(self) -> str:
+        """APP_URL without a trailing slash."""
+        return self.app_url.strip().rstrip("/")
+
+    @property
+    def github_callback_url(self) -> str:
+        return f"{self.public_url}/api/auth/github/callback"
+
+    @property
+    def secure_cookies(self) -> bool:
+        """Browsers drop Secure cookies on plain http, so local runs go without."""
+        return urlparse(self.public_url).scheme == "https"
+
+    @property
+    def trusted_origins(self) -> set[str]:
+        """Sites allowed to send POST requests."""
+        app = urlparse(self.public_url)
+        return {f"{app.scheme}://{app.netloc}", *self.frontend_origins}
 
     @property
     def sqlalchemy_url(self) -> str:

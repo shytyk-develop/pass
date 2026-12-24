@@ -38,3 +38,12 @@ class FileChangeOut(BaseModel):
     additions: int
     deletions: int
     patch: str | None = None  # GitHub omits it for binary and very large files
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    login: str
+    name: str | None
+    avatar_url: str | None

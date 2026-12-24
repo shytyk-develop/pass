@@ -10,6 +10,7 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.auth import check_origin, current_user
 from app.db import get_session
 from app.github import GitHubClient, GitHubError
 from app.models import Request, RequestStatus
@@ -17,7 +18,11 @@ from app.schemas import FileChangeOut, RequestCreate, RequestOut
 from app.worker import run_request_job, run_ship_job
 
 logger = logging.getLogger("pass.api")
-router = APIRouter(prefix="/requests", tags=["requests"])
+router = APIRouter(
+    prefix="/requests",
+    tags=["requests"],
+    dependencies=[Depends(current_user), Depends(check_origin)],
+)
 
 # asyncio keeps only weak references to tasks; hold them until they finish.
 _jobs: set[asyncio.Task] = set()

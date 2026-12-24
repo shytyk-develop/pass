@@ -4,7 +4,8 @@ services:
     runtime: python
     rootDir: backend
     plan: free
-    buildCommand: pip install -r requirements.txt
+    # A failed migration fails the build, and the previous version keeps running.
+    buildCommand: pip install -r requirements.txt && alembic upgrade head
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     envVars:
       - key: GITHUB_TOKEN
@@ -18,4 +19,14 @@ services:
       - key: DATABASE_URL
         sync: false
       - key: FRONTEND_ORIGIN
+        sync: false
+      - key: GITHUB_APP_CLIENT_ID
+        sync: false
+      - key: GITHUB_APP_CLIENT_SECRET
+        sync: false
+      # A Fernet key; see backend/.env.example. Render's generateValue does not make a valid one.
+      - key: TOKEN_ENCRYPTION_KEY
+        sync: false
+      # The site's address, e.g. https://passvienna.vercel.app
+      - key: APP_URL
         sync: false
