@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
-import { effortsOf, fullName, keyWord, missing, modelOf, siteKey, type Choice, type Effort, type Model, type Provider } from '@/lib/models';
+import { effortsOf, fullName, keyWord, missing, modelOf, providerOf, siteKey, type Choice, type Effort } from '@/lib/models';
 import { api, ui, useWorkspace } from '@/lib/store';
 import { AgentMark, Check, Chevron } from '../icons';
-import { Code, secretsOf } from '../preview/ProviderKeys';
-import { Out } from '../preview/WindowParts';
 import { EffortTrack } from './EffortTrack';
 
 const CHIP = 'mono h-[24px] rounded-[6px] text-[11px] leading-[24px] whitespace-nowrap ';
@@ -24,26 +22,20 @@ function useDismiss(root: RefObject<HTMLElement | null>, open: boolean, setOpen:
   }, [root, open, setOpen]);
 }
 
-/** Who does the next change. The list of all providers opens above it. */
+/** Who does the next change. The providers and their models open above it. */
 function ModelButton({ choice, disabled, open, setOpen }: { choice: Choice; disabled: boolean; open: boolean; setOpen: (open: boolean) => void }) {
   const list = useWorkspace((s) => s.catalogue);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
   useDismiss(root, open, setOpen);
-  useEffect(() => {
-    if (open) (menu.current?.querySelector<HTMLElement>('[aria-checked=true]') ?? menu.current?.querySelector<HTMLElement>('button'))?.focus();
-  }, [open]);
 
   function onKey(e: KeyboardEvent) {
     if (!open || e.metaKey || e.ctrlKey || e.altKey) return;
     e.stopPropagation(); // on the rest of the screen Escape, N and 1–3 mean something else
-    if (e.key === 'Escape') { e.preventDefault(); setOpen(false); button.current?.focus(); return; }
-    const way = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-    if (!way) return;
+    if (e.key !== 'Escape') return;
     e.preventDefault();
-    const all = [...(menu.current?.querySelectorAll<HTMLElement>('button, a') ?? [])];
-    all[(all.indexOf(document.activeElement as HTMLElement) + way + all.length) % all.length]?.focus();
+    setOpen(false);
+    button.current?.focus();
   }
 
   const name = modelOf(list, choice)?.name ?? choice.model;
@@ -58,51 +50,93 @@ function ModelButton({ choice, disabled, open, setOpen }: { choice: Choice; disa
         <AgentMark provider={choice.provider} size={12} on={works && !disabled} />{name}
         <Chevron size={10} sw={2.2} className="flex-none text-muted" style={{ transform: 'rotate(-90deg)' }} />
       </button>
-      {open && (
-        <div ref={menu} role="dialog" aria-label="Choose a model" className="menu absolute left-[-6px] bottom-[calc(100%+10px)] z-30 w-[312px] max-h-[min(480px,64vh)] overflow-y-auto overscroll-contain rounded-[12px] border border-line bg-surface p-[6px] font-sans">
-          {list?.providers.map((p, i) => <Group key={p.id} provider={p} choice={choice} first={!i} done={() => { setOpen(false); button.current?.focus(); }} />)}
-        </div>
-      )}
+      {open && <ModelMenu choice={choice} done={() => { setOpen(false); button.current?.focus(); }} />}
     </div>
   );
 }
 
-/** The models of a provider, or how to get its key when the site has none. */
-function Group({ provider, choice, first, done }: { provider: Provider; choice: Choice; first: boolean; done: () => void }) {
+const ROW = 32;
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** The providers are tabs, and below are the models of one of them. It is equally high for all, so nothing jumps. */
+function ModelMenu({ choice, done }: { choice: Choice; done: () => void }) {
+  const list = useWorkspace((s) => s.catalogue);
   const agent = useWorkspace((s) => s.agent);
-  const repo = useWorkspace((s) => s.sites.find((x) => x.id === s.siteId)?.repo);
-  const auth = siteKey(agent, provider.id)?.auth;
-  const key = provider.keys.find((k) => k.auth === auth) ?? provider.keys[0];
-  const locked = missing(agent, provider.id) !== null;
-  const row = (m: Model) => {
-    const on = choice.provider === provider.id && choice.model === m.id;
-    return (
-      <button
-        key={m.id} type="button" role="radio" aria-checked={on} onClick={() => { api?.pickModel(provider.id, m.id); done(); }}
-        className="nav-row w-full min-h-[32px] py-[5px] px-[8px] rounded-[8px] border-0 bg-transparent flex items-center gap-[10px] text-left text-[13px] leading-[18px] text-text"
-      >
-        <span className="flex-none">{m.name}</span>
-        <span className="flex-1 min-w-0 truncate text-[12px] text-subtle">{m.hint}</span>
-        {on && <Check size={13} sw={2.4} className="flex-none" />}
-      </button>
-    );
-  };
+  const [shown, setShown] = useState(choice.provider);
+  const [over, setOver] = useState<string | null>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  useEffect(() => { (menu.current?.querySelector<HTMLElement>('[aria-checked=true]') ?? menu.current?.querySelector<HTMLElement>('[aria-selected=true]'))?.focus(); }, []);
+
+  const provider = providerOf(list, shown);
+  if (!list || !provider) return null;
+  const at = list.providers.indexOf(provider);
+  const mine = siteKey(agent, shown);
+  const key = provider.keys.find((k) => k.auth === mine?.auth) ?? provider.keys[0];
+  const word = keyWord(key.auth);
+  const locked = missing(agent, shown) !== null;
+  const mark = choice.provider === shown ? choice.model : null;
+  // “complex work, paid keys only”: the first part stands in the row, the rest below while the row is pointed at.
+  const [, ...rest] = provider.models.find((m) => m.id === (over ?? mark))?.hint.split(', ') ?? [];
+  const note = !locked && rest.length ? capital(rest.join(', ')) : key.billing.split('. ')[0];
+
+  function onKey(e: KeyboardEvent) {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const side = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    const way = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (!side && !way) return;
+    e.preventDefault();
+    const tabs = [...(menu.current?.querySelectorAll<HTMLElement>('[role=tab]') ?? [])];
+    if (side) {
+      const to = (at + side + tabs.length) % tabs.length;
+      show(list!.providers[to].id);
+      tabs[to].focus();
+      return;
+    }
+    const all = [tabs[at], ...(menu.current?.querySelectorAll<HTMLElement>('[role=tabpanel] button') ?? [])];
+    all[(all.indexOf(document.activeElement as HTMLElement) + way! + all.length) % all.length]?.focus();
+  }
+  const show = (id: string) => { setShown(id); setOver(null); };
+
   return (
-    <section aria-label={provider.name} className={first ? '' : 'mt-[6px] pt-[6px] border-t border-line-soft'}>
-      <div className="px-[8px] pt-[6px] pb-[4px] flex gap-[8px] whitespace-normal">
-        <span className="h-[18px] grid place-items-center"><AgentMark provider={provider.id} size={14} on={!locked} /></span>
-        <div className="min-w-0">
-          <p className="text-[13px] leading-[18px] font-medium">{provider.name}</p>
-          <p className="text-[12px] leading-[16px] text-muted text-pretty">{key.billing}</p>
-        </div>
+    <div ref={menu} role="dialog" aria-label="Choose a model" onKeyDown={onKey} className="menu absolute left-[-6px] bottom-[calc(100%+10px)] z-30 w-[272px] rounded-[12px] border border-line bg-surface p-[5px] font-sans">
+      <div role="tablist" aria-label="Providers" className="relative flex rounded-[8px] bg-bg">
+        <span aria-hidden="true" className="absolute inset-y-0 left-0 rounded-[8px] bg-surface-2 transition-transform duration-200 ease-out motion-reduce:transition-none" style={{ width: 100 / list.providers.length + '%', transform: `translateX(${at * 100}%)` }} />
+        {list.providers.map((p) => {
+          const on = p.id === shown;
+          return (
+            <button
+              key={p.id} type="button" role="tab" id={'models-of-' + p.id} aria-selected={on} aria-controls="models" tabIndex={on ? 0 : -1} onClick={() => show(p.id)}
+              className={'ease relative flex-1 min-w-0 h-[30px] rounded-[8px] border-0 bg-transparent flex items-center justify-center gap-[6px] text-[12px] ' + (on ? 'text-text' : 'text-muted hover:text-text')}
+            >
+              <AgentMark provider={p.id} size={13} on={missing(agent, p.id) === null} />{p.name}
+            </button>
+          );
+        })}
       </div>
-      {!locked ? <div role="radiogroup" aria-label={provider.name + ' models'}>{provider.models.map(row)}</div> : (
-        <div className="pl-[30px] pr-[8px] pt-[2px] pb-[8px] flex flex-col items-start gap-[8px] whitespace-normal text-[12px] leading-[18px] text-muted">
-          <p>Save your {keyWord(key.auth)} on GitHub as <Code>{key.secret}</Code>{repo && <> in <Out href={secretsOf(repo)}>repository secrets</Out></>}</p>
-          <button type="button" onClick={() => { done(); ui.addKey(provider.id); }} className="ease h-[28px] px-[10px] rounded-[7px] border border-line bg-transparent text-text text-[12px] hover:bg-surface-2">Add key</button>
-        </div>
-      )}
-    </section>
+      <div role="tabpanel" id="models" aria-labelledby={'models-of-' + shown} className="mt-[5px]" style={{ minHeight: Math.max(...list.providers.map((p) => p.models.length)) * ROW }}>
+        {locked ? (
+          <div className="flex flex-col items-center justify-center gap-[10px] text-[12px] leading-[16px] text-muted" style={{ height: provider.models.length * ROW }}>
+            <p>{mine?.problem ? `The ${word} didn’t work on the last run` : `No ${provider.name} ${word} on this site yet`}</p>
+            <button type="button" onClick={() => { done(); ui.addKey(provider.id); }} className="ease h-[28px] px-[12px] rounded-[7px] border border-line bg-surface-2 text-text text-[12px] hover:bg-line">{mine?.problem ? `Replace ${word}` : `Add ${word}`}</button>
+          </div>
+        ) : (
+          <div role="radiogroup" aria-label={provider.name + ' models'} onPointerLeave={() => setOver(null)}>
+            {provider.models.map((m) => (
+              <button
+                key={m.id} type="button" role="radio" aria-checked={m.id === mark} title={m.hint} onClick={() => { api?.pickModel(provider.id, m.id); done(); }}
+                onPointerEnter={() => setOver(m.id)} onFocus={() => setOver(m.id)}
+                className="nav-row w-full px-[8px] rounded-[7px] border-0 bg-transparent flex items-center gap-[8px] text-left text-[13px] text-text" style={{ height: ROW }}
+              >
+                <span className="flex-none w-[12px]">{m.id === mark && <Check size={12} sw={2.4} />}</span>
+                <span className="flex-none">{m.name}</span>
+                <span className="flex-1 min-w-0 truncate text-right text-[12px] text-subtle">{m.hint.split(', ')[0]}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <p title={key.billing} className="mt-[5px] pt-[7px] pb-[3px] px-[8px] border-t border-line-soft truncate text-[11px] leading-[16px] text-muted">{note}</p>
+    </div>
   );
 }
 
