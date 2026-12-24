@@ -167,15 +167,6 @@ class GitHubClient:
             _raise_for_error(r, "GET job logs")
             return r.text
 
-    async def list_file_paths(self, ref: str) -> list[str]:
-        sha = await self.get_ref_sha(ref)
-        data = await self._request("GET", f"/git/trees/{sha}", params={"recursive": "1"})
-        paths: list[str] = []
-        for item in data.get("tree", []):
-            if item.get("type") == "blob":
-                paths.append(item["path"])
-        return paths
-
     async def read_file(self, path: str, ref: str) -> tuple[str, str | None]:
         """Return (content, sha). sha is None for missing file (404)."""
         headers = _headers(await self._token())

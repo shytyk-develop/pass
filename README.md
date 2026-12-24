@@ -13,7 +13,7 @@
 <p align="center">
   <img alt="Next.js" src="https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white">
   <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-backend-009688?logo=fastapi&logoColor=white">
-  <img alt="Grok" src="https://img.shields.io/badge/Grok-grok--4.3-111111?logo=x&logoColor=white">
+  <img alt="Claude" src="https://img.shields.io/badge/Claude-GitHub_Actions-D97757?logo=claude&logoColor=white">
   <img alt="GitHub" src="https://img.shields.io/badge/GitHub-draft_branches-181717?logo=github&logoColor=white">
   <img alt="Vercel" src="https://img.shields.io/badge/Vercel-previews-000000?logo=vercel&logoColor=white">
   <img alt="Neon" src="https://img.shields.io/badge/Neon-Postgres-00E599?logo=postgresql&logoColor=white">
@@ -86,7 +86,7 @@ deploys it. The workspace shows it as a new live version.
 |---|---|
 | **Workspace** (`pass-workspace-kit/`) | The screen you see: chat, plan, agent steps, preview, changes and logs. Built with Next.js. |
 | **Pass API** (`backend/`) | Takes a request, keeps its history in Postgres, and runs the work in the background. Built with FastAPI. |
-| **Agent** | Grok (`grok-4.3`, the cheapest xAI model that can use tools). It can read a file, edit a file and say it is done. |
+| **Agent** | Claude, in the site's own GitHub Actions and with the site owner's own token. You pick Haiku, Sonnet or Opus for each request. It can read, search and edit files inside the project, and nothing else. |
 | **GitHub** | Every request gets its own draft branch. The agent's edits become commits there. |
 | **Vercel** | Builds a preview of each draft branch. Approving a draft ships it to the production site. |
 
@@ -100,16 +100,6 @@ screen without spending anything on AI.
 Some parts work only in demo mode for now: questions from Pass, two agents working at once, the four
 checks and rolling back to an older version. With the real backend, a request is handled by one agent,
 and only the build check runs.
-
-## A few numbers
-
-<p align="center">
-  <img src="docs/readme/chart-timing.png" alt="Five real requests took 20 to 27 seconds from message to a ready preview" width="100%">
-</p>
-
-<p align="center">
-  <img src="docs/readme/chart-code.png" alt="About 4,650 lines of code, split across engines, screens, backend, view logic and app shell" width="100%">
-</p>
 
 ## Made at
 

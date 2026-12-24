@@ -54,7 +54,6 @@ def database_url(name: str) -> str:
 # The app reads its settings on import, and these win over .env.
 os.environ.update(
     DATABASE_URL=database_url("pass_test"),
-    XAI_API_KEY="",
     FRONTEND_ORIGIN="http://localhost:3000,https://site.example",
     GITHUB_APP_CLIENT_ID="test-client-id",
     GITHUB_APP_CLIENT_SECRET="test-client-secret",

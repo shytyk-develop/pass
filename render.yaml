@@ -8,10 +8,6 @@ services:
     buildCommand: pip install -r requirements.txt && alembic upgrade head
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     envVars:
-      - key: XAI_API_KEY
-        sync: false
-      - key: GROK_MODEL
-        value: grok-4.3
       - key: DATABASE_URL
         sync: false
       - key: FRONTEND_ORIGIN

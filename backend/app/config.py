@@ -64,10 +64,6 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    xai_api_key: str = ""
-    grok_model: str = "grok-4.3"  # cheapest xAI text model with tool calling
-    # When true, skip xAI and apply a deterministic local edit (for smoke without credits).
-    pass_agent_stub: bool = False
     database_url: str = "postgresql+asyncpg://localhost/pass"
     frontend_origin: str = "http://localhost:3000"
 
