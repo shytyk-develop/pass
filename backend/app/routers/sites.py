@@ -1,8 +1,9 @@
 import logging
 import uuid
+from typing import Annotated
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,21 +12,70 @@ from app.agent_setup import agent_status, confirm_token, enable_agent
 from app.auth import AuthError, check_origin, current_user, get_github_token
 from app.config import get_settings
 from app.db import get_session
-from app.github import GitHubError, client_for, list_installation_repos, list_repos
+from app.github import GitHubError, client_for, list_installation_repos, list_repos, read_blob
+from app.icons import ICON_LIMIT, KEEP_FOUND, KEEP_MISSING, Icon, picture_type, site_icon
 from app.models import STOPPABLE, AgentRun, Request, RequestStatus, Site, User
 from app.schemas import AgentOut, ReposOut, SiteCreate, SiteOut
 from app.sites import clean_url, own_site
+from app.stacks import add_stacks
 
 logger = logging.getLogger("pass.sites")
+
+KEEP_BLOB = 30 * 24 * 3600
 
 router = APIRouter(tags=["sites"], dependencies=[Depends(current_user), Depends(check_origin)])
 
 
 @router.get("/github/repos", response_model=ReposOut)
-async def get_repos(user: User = Depends(current_user)) -> dict:
-    """Repositories the user has given Pass access to on GitHub."""
-    repos = await list_repos(await get_github_token(user.id))
+async def get_repos(stacks: bool = False, user: User = Depends(current_user)) -> dict:
+    """Repositories the user has given Pass access to on GitHub.
+
+    `stacks` also reads what each one is built with. That can take seconds the first time; the list
+    without it comes at once, with what is known already.
+    """
+    token = await get_github_token(user.id)
+    repos = await list_repos(token)
+    await add_stacks(token, repos, read=stacks)
     return {"repos": repos, "install_url": get_settings().github_install_url}
+
+
+# Not "." or "..": these would lead to another address on GitHub.
+Name = Annotated[str, Path(pattern=r"^[\w.-]*[\w-][\w.-]*$", max_length=100)]
+
+
+@router.get("/github/repos/{owner}/{name}/icon/{sha}", response_class=Response)
+async def get_repo_icon(
+    owner: Name,
+    name: Name,
+    sha: Annotated[str, Path(pattern=r"^[0-9a-f]{40}$")],
+    user: User = Depends(current_user),
+) -> Response:
+    """An icon from a repository, read with the user's own access. 204: there is none."""
+    try:
+        data = await read_blob(await get_github_token(user.id), f"{owner}/{name}", sha)
+    except GitHubError as exc:
+        if exc.status not in (403, 404, 409, 422):
+            raise
+        data = b""
+    kind = picture_type(data) if len(data) <= ICON_LIMIT else None
+    # The sha stands for exactly these bytes.
+    return _picture(Icon(data, kind) if kind else None, KEEP_BLOB)
+
+
+def _picture(icon: Icon | None, keep: int) -> Response:
+    if icon is None:
+        headers = {"Cache-Control": f"private, max-age={KEEP_MISSING}"}
+        return Response(status_code=204, headers=headers)
+    return Response(
+        icon.data,
+        media_type=icon.type,
+        headers={
+            "Cache-Control": f"private, max-age={keep}",
+            # An SVG is a document. Opened on its own it must not run anything on our domain.
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/sites", response_model=list[SiteOut])
@@ -138,6 +188,18 @@ async def disconnect_site(
         except (GitHubError, AuthError, httpx.HTTPError) as exc:
             logger.warning("Run %s of a removed site not cancelled: %r", run_id, exc)
     return Response(status_code=204)
+
+
+@router.get("/sites/{site_id}/icon", response_class=Response)
+async def get_icon(
+    site_id: uuid.UUID,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    """The site's own icon. 204: it has none, has no address yet, or did not answer."""
+    url = (await own_site(session, site_id, user)).production_url
+    await session.close()  # the site may take seconds; the database connection is not needed
+    return _picture(await site_icon(url) if url else None, KEEP_FOUND)
 
 
 @router.get("/sites/{site_id}/agent", response_model=AgentOut)

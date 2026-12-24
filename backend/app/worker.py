@@ -26,7 +26,7 @@ from app.auth import AuthError, GitHubLoginRequired, GitHubUnavailable
 from app.claude_run import NotSeenYet, RunFailed, dispatch, find_run, task_for, why_failed
 from app.db import SessionLocal
 from app.github import GitHubClient, GitHubError, client_for
-from app.models import AgentRun, ClaudeModel, Event, Request, RequestStatus, Site
+from app.models import AgentRun, ClaudeEffort, ClaudeModel, Event, Request, RequestStatus, Site
 
 logger = logging.getLogger("pass.worker")
 
@@ -84,6 +84,19 @@ async def _add_event(
     await session.commit()
 
 
+async def _add_event_once(
+    session: AsyncSession, request_id: uuid.UUID, since: datetime | None, text: str
+) -> None:
+    """Skipped if the same was recorded after `since`: by this job, before a restart."""
+    known = select(Event.id).where(Event.request_id == request_id, Event.text == text)
+    if since:
+        known = known.where(Event.ts >= since)
+    if await session.scalar(known.limit(1)) is None:
+        await _add_event(session, request_id, "pass", text)
+    else:
+        await session.commit()
+
+
 async def _set_status(session, req: Request, status: RequestStatus) -> None:
     req.status = status
     await session.commit()
@@ -127,12 +140,15 @@ async def _wait_for_deployment(
     label: str,
     timeout: float,
     check: Callable[[], Awaitable[None]] | None = None,
+    on_start: Callable[[dict], Awaitable[None]] | None = None,
 ) -> str:
     """Poll GitHub until the deployment `find` returns succeeds. Returns its URL.
 
-    `check` runs before every poll and may raise to end the waiting.
+    `check` runs before every poll and may raise to end the waiting. `on_start` gets the first
+    deployment that is seen before it is ready.
     """
     last_error: Exception | None = None
+    started = False
     try:
         async with asyncio.timeout(timeout):
             while True:
@@ -148,7 +164,7 @@ async def _wait_for_deployment(
                     # One failed poll should not fail the request; report it if it persists.
                     logger.warning("%s poll failed: %r", label, exc)
                     last_error = exc
-                    statuses = []
+                    deployment, statuses = None, []
 
                 if statuses:
                     latest = statuses[0]
@@ -158,6 +174,9 @@ async def _wait_for_deployment(
                     if latest["state"] in ("failure", "error"):
                         reason = latest.get("description") or latest["state"]
                         raise RuntimeError(f"{label} deployment failed: {reason}")
+                if deployment and on_start and not started:
+                    started = True
+                    await on_start(deployment)
 
                 await _pause()
     except TimeoutError:
@@ -168,7 +187,11 @@ async def _wait_for_deployment(
 
 
 async def wait_for_preview(
-    gh: GitHubClient, branch: str, commit_sha: str, check: Callable[[], Awaitable[None]]
+    gh: GitHubClient,
+    branch: str,
+    commit_sha: str,
+    check: Callable[[], Awaitable[None]],
+    on_start: Callable[[dict], Awaitable[None]],
 ) -> str:
     """Wait for the draft commit's deployment. Returns the preview URL."""
     return await _wait_for_deployment(
@@ -177,6 +200,7 @@ async def wait_for_preview(
         "Preview",
         PREVIEW_TIMEOUT,
         check,
+        on_start,
     )
 
 
@@ -204,7 +228,8 @@ async def _dispatch(
     run = runs[-1]
     for attempt in range(1, SEE_FILE_TRIES + 1):
         try:
-            return await dispatch(gh, base, req.branch, task_for(req, runs), run.model)
+            task = task_for(req, runs)
+            return await dispatch(gh, base, req.branch, task, run.model, run.effort)
         except NotSeenYet as exc:
             if attempt == SEE_FILE_TRIES:
                 raise
@@ -256,7 +281,9 @@ async def _start_run(session: AsyncSession, gh: GitHubClient, req: Request, site
                 break
         await _check_stop(session, run)
         run.dispatched_at = _now()
-        run.model = run.model or ClaudeModel.sonnet  # empty: queued before Pass was updated
+        # Empty: queued before Pass was updated.
+        run.model = run.model or ClaudeModel.sonnet
+        run.effort = run.effort or ClaudeEffort.medium
         await session.commit()
         try:
             details = await _dispatch(session, gh, req, runs, base)
@@ -287,12 +314,42 @@ def _is_final(exc: Exception) -> bool:
     )
 
 
+# Steps of the workflow that the chat tells about once they are done: a part of the step's name on
+# GitHub, and the event.
+RUN_STEPS = (
+    ("actions/checkout", "Repository checked out"),
+    ("claude-code-action", "Claude finished working"),
+)
+
+
+async def _report_steps(
+    session: AsyncSession, gh: GitHubClient, req: Request, run: AgentRun, reported: set[str]
+) -> None:
+    """Tell how far a run has got. Only for show, so a failure here never fails the request."""
+    if len(reported) == len(RUN_STEPS):
+        return
+    try:
+        jobs = await gh.list_run_jobs(run.workflow_run_id)
+    except (GitHubError, AuthError, httpx.HTTPError) as exc:
+        logger.info("Run %s: can't read its steps: %r", run.workflow_run_id, exc)
+        return
+    done = [
+        step["name"] for job in jobs for step in job.get("steps") or []
+        if step.get("conclusion") == "success"
+    ]
+    for part, text in RUN_STEPS:
+        if text not in reported and any(part in name for name in done):
+            reported.add(text)
+            await _add_event_once(session, req.id, run.dispatched_at, text)
+
+
 async def _finished_run(
     session: AsyncSession, gh: GitHubClient, req: Request, run: AgentRun
 ) -> dict:
     """Follow the run until GitHub says that it is over, and cancel it if the user wants that."""
     cancelled = False
     silent_since: datetime | None = None
+    reported: set[str] = set()
     while True:
         await session.refresh(run, ["stop_requested_at"])
         await session.commit()
@@ -321,6 +378,8 @@ async def _finished_run(
         if started and not stop and req.status == RequestStatus.queued:
             req.status = RequestStatus.working
             await _add_event(session, req.id, "claude", "Claude started working")
+        if started and not stop:
+            await _report_steps(session, gh, req, run, reported)
         await _pause()
 
 
@@ -399,8 +458,17 @@ async def run_request_job(request_id: uuid.UUID) -> None:
                 await _add_event(
                     session, request_id, "pass", f"Committed {commit_sha[:7]} to {req.branch}"
                 )
+
+            async def building(deployment: dict) -> None:
+                # Who deploys: "vercel[bot]", or a person when a workflow does it.
+                login = (deployment.get("creator") or {}).get("login") or ""
+                by = f" · {login.removesuffix('[bot]')}" if login.endswith("[bot]") else ""
+                await _add_event_once(
+                    session, request_id, run.dispatched_at, f"Preview deployment started{by}"
+                )
+
             url = await wait_for_preview(
-                gh, req.branch, commit_sha, lambda: _check_stop(session, run)
+                gh, req.branch, commit_sha, lambda: _check_stop(session, run), building
             )
             run.commit_sha = req.draft_sha = commit_sha
             req.preview_url = url

@@ -51,6 +51,7 @@ VERSIONS = (
     "7915e802460afe5d860b3e4f9be9983b5c5a9c0cda3f9592d5dde1fe865437fc",
     "e5b72517de23211fc16e38655d4bbc89e1cb715852c9b1977ca653665de9bdd7",
     "908caa4d1c21aed455706dc53f51fed044226db33afac7a47b3469ce04f545f6",
+    "4cd39f00cf4b1f05554fe562943fba0f8376f0d59f6ace334cd428163f1c7d0f",
 )
 
 PULL_TITLE = "Update the Pass agent workflow"

@@ -12,7 +12,7 @@ import httpx
 from app.agent_setup import WORKFLOW_FILE, WORKFLOW_PATH
 from app.auth import AuthError
 from app.github import GitHubClient, GitHubError
-from app.models import AgentRun, ClaudeModel, Request
+from app.models import AgentRun, ClaudeEffort, ClaudeModel, Request
 
 logger = logging.getLogger("pass.claude_run")
 
@@ -60,9 +60,14 @@ STALE = re.compile(r"unexpected inputs|workflow_dispatch", re.I)
 
 
 async def dispatch(
-    gh: GitHubClient, base: str, branch: str, task: str, model: ClaudeModel
+    gh: GitHubClient,
+    base: str,
+    branch: str,
+    task: str,
+    model: ClaudeModel,
+    effort: ClaudeEffort,
 ) -> dict[str, Any] | None:
-    inputs = {"task": task, "branch": branch, "model": model.value}
+    inputs = {"task": task, "branch": branch, "model": model.value, "effort": effort.value}
     try:
         return await gh.dispatch_workflow(WORKFLOW_FILE, base, inputs)
     except GitHubError as exc:

@@ -4,18 +4,20 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models import ClaudeModel, RequestStatus
+from app.models import ClaudeEffort, ClaudeModel, RequestStatus
 
 
 class RequestCreate(BaseModel):
     site_id: uuid.UUID
     text: str = Field(min_length=1, max_length=4000)
     model: ClaudeModel = ClaudeModel.sonnet
+    effort: ClaudeEffort = ClaudeEffort.medium
 
 
 class Revision(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     model: ClaudeModel = ClaudeModel.sonnet
+    effort: ClaudeEffort = ClaudeEffort.medium
 
 
 class EventOut(BaseModel):
@@ -31,7 +33,9 @@ class EventOut(BaseModel):
 class RunOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    model: ClaudeModel | None  # empty for runs from before the model could be chosen
+    # Empty for runs from before they could be chosen.
+    model: ClaudeModel | None
+    effort: ClaudeEffort | None
 
 
 class RequestOut(BaseModel):
@@ -69,6 +73,12 @@ class RepoOut(BaseModel):
     default_branch: str
     homepage: str | None
     can_write: bool
+    language: str | None
+    pushed_at: datetime | None
+    # What Pass has found in its files. is_site is None when they could not be read.
+    stack: str | None
+    is_site: bool | None
+    icon: str | None  # the sha of its own icon, for /github/repos/{owner}/{name}/icon/{sha}
 
 
 class ReposOut(BaseModel):

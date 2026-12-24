@@ -9,6 +9,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -128,14 +129,21 @@ def no_internet(monkeypatch):
 def repo(id: int, full_name: str, push: bool = True, branch: str = "main", **extra) -> dict:
     return {
         "id": id,
+        "node_id": f"R_{id}",
         "full_name": full_name,
         "private": False,
         "default_branch": branch,
         "homepage": "",
+        "language": None,
+        "pushed_at": "2026-01-01T10:00:00Z",
         "archived": False,
         "permissions": {"admin": False, "push": push, "pull": True},
         **extra,
     }
+
+
+def git_sha(text: str) -> str:
+    return hashlib.sha1(f"blob {len(text.encode())}\0{text}".encode()).hexdigest()
 
 
 class FakeGitHub:
@@ -160,6 +168,9 @@ class FakeGitHub:
         self.installations: dict[str, dict[int, list[dict]]] = {}
         self.suspended: set[int] = set()
         self.blocked: set[int] = set()  # installations that answer 403
+        self.files: dict[str, dict[str, str]] = {}  # repository → path → text
+        self.queries: list[int] = []  # how many repositories each GraphQL query asked about
+        self.graphql_answer = None  # instead of an answer: a Response, or an exception to raise
         self.page_size = 100
         self.calls: list[tuple[str, str, str]] = []  # (login, method, path) on repositories
         self.merged = False
@@ -186,7 +197,9 @@ class FakeGitHub:
         self.job = {"started_at": "2026-01-01T10:00:00Z", "completed_at": "2026-01-01T10:03:00Z"}
         self.log = ""
         self.log_status = 200
+        self.steps: list[list[str]] = []  # used up one by one: the steps a running job has done
         self.preview = "success"
+        self.preview_states: list[str] = []  # used up first
 
     @property
     def tokens(self) -> list[str]:
@@ -252,6 +265,8 @@ class FakeGitHub:
         mine = self.installations.get(login, {})
         if path == "/user":
             return httpx.Response(200, json=self.user)
+        if path == "/graphql":
+            return self._graphql(mine, json.loads(request.content)["query"])
         if path == "/user/installations":
             found = [
                 {"id": i, "suspended_at": "2026-01-01T00:00:00Z" if i in self.suspended else None}
@@ -265,6 +280,40 @@ class FakeGitHub:
                 return httpx.Response(403, json={"message": "Resource not accessible"})
             return self._page(request, "repositories", mine[installation])
         return self._repo_api(login, request)
+
+    def _graphql(self, mine: dict[int, list[dict]], query: str) -> httpx.Response:
+        if isinstance(self.graphql_answer, Exception):
+            raise self.graphql_answer
+        if self.graphql_answer:
+            return self.graphql_answer
+        names = {r["node_id"]: r["full_name"] for repos in mine.values() for r in repos}
+        data: dict = {}
+        for part in re.split(r"(?=r\d+: node)", query)[1:]:
+            alias, node_id = re.match(r'(r\d+): node\(id: "(.+?)"\)', part).groups()
+            files = self.files.get(names.get(node_id, ""))
+            asked = re.findall(r'(o\d+): object\(expression: "HEAD:(.*?)"\)', part)
+            data[alias] = {o: self._object(files, path) for o, path in asked} if files else None
+        self.queries.append(len(data))
+        return httpx.Response(200, json={"data": data, "errors": [{"message": "some are closed"}]})
+
+    def _object(self, files: dict[str, str], path: str) -> dict | None:
+        if path in files:
+            return {"text": files[path]}
+        start = path + "/" if path else ""
+        inside = {f[len(start) :].split("/")[0]: f for f in files if f.startswith(start)}
+        entries = []
+        for name, file in inside.items():
+            is_file = start + name == file
+            text = files[file] if is_file else ""
+            entries.append(
+                {
+                    "name": name,
+                    "type": "blob" if is_file else "tree",
+                    "size": len(text),
+                    "oid": git_sha(text),
+                }
+            )
+        return {"entries": entries} if entries else None
 
     def end_setup_pull(self, state: str) -> None:
         """The user merges or closes the open setup pull request on GitHub."""
@@ -422,9 +471,10 @@ class FakeGitHub:
                 return httpx.Response(202, json={})
             case "GET", ["actions", "runs", number, "jobs"]:
                 run = self.runs[int(number)]
-                return httpx.Response(
-                    200, json={"jobs": [{"id": 5, "conclusion": run["conclusion"], **self.job}]}
-                )
+                done = self.steps.pop(0) if self.steps else []
+                steps = [{"name": step, "conclusion": "success"} for step in done]
+                job = {"id": 5, "conclusion": run["conclusion"], "steps": steps, **self.job}
+                return httpx.Response(200, json={"jobs": [job]})
             case "GET", ["actions", "jobs", "5", "logs"]:
                 return httpx.Response(302, headers={"Location": "https://logs.example/5?sig=x"})
         return None
@@ -442,6 +492,13 @@ class FakeGitHub:
             repos = [r for found in self.installations[login].values() for r in found]
             found = next(r for r in repos if r["full_name"] == f"{owner}/{name}")
             return httpx.Response(200, json=found | self.repo_settings)
+        if rest[:2] == ["git", "blobs"]:
+            files = self.files.get(f"{owner}/{name}", {}).values()
+            text = next((t for t in files if git_sha(t) == rest[2]), None)
+            if text is None:
+                return httpx.Response(404, json={"message": "Not Found"})
+            content = base64.encodebytes(text.encode()).decode()  # in lines, like GitHub's
+            return httpx.Response(200, json={"content": content, "encoding": "base64"})
         if response := self._setup_api(request, "/".join(rest), body):
             return response
         if response := self._run_api(request, "/".join(rest), body):
@@ -464,9 +521,12 @@ class FakeGitHub:
                 draft = self.branches.get(request.url.params.get("ref"), "draft-sha")
                 sha = request.url.params.get("sha", draft)
                 kind = "Production" if sha == "merge-sha" else "Preview"
-                return httpx.Response(200, json=[{"id": 1, "sha": sha, "environment": kind}])
+                creator = {"login": "vercel[bot]"}
+                found = {"id": 1, "sha": sha, "environment": kind, "creator": creator}
+                return httpx.Response(200, json=[found])
             case "GET", "deployments/1/statuses":
-                status = {"state": self.preview, "environment_url": f"https://{name}.example"}
+                state = self.preview_states.pop(0) if self.preview_states else self.preview
+                status = {"state": state, "environment_url": f"https://{name}.example"}
                 return httpx.Response(200, json=[status])
             case "GET", "pulls":
                 assert request.url.params["base"] == "trunk"

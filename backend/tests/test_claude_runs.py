@@ -16,8 +16,9 @@ from app.agent_setup import OAUTH_SECRET, WORKFLOWS
 from app.auth import get_github_token
 from app.claude_run import MISSING_TOKEN, REASONS, UNKNOWN, reason_in
 from app.config import get_settings
-from app.github import GitHubClient
-from app.models import AgentRun, ClaudeModel, GitHubToken, Request, RequestStatus, Site
+from app.github import GitHubClient, GitHubError
+from app.models import AgentRun, ClaudeEffort, ClaudeModel, GitHubToken, Request, RequestStatus, Site
+from app.worker import run_request_job
 from tests.conftest import connect_with_claude, log_in, repo
 from tests.test_agent_setup import CHECKS, EDITED, OLD, TEMPLATE, with_api_key
 from tests.test_sites import ORIGIN, ask, connect, events, switch_user
@@ -81,7 +82,7 @@ async def test_request_becomes_a_draft_and_ships(client, github, db, jobs, site,
     assert (ready["status"], ready["preview_url"]) == ("review", "https://a.example")
     assert ready["run_url"] == "https://github.com/o/r/actions/runs/900"
     assert github.dispatches == [
-        {"task": "Add a button", "branch": branch_of(request_id), "model": "sonnet"}
+        {"task": "Add a button", "branch": branch_of(request_id), "model": "sonnet", "effort": "medium"}
     ]
     assert [e["text"] for e in ready["events"]] == [
         "New request · “Add a button”",
@@ -99,6 +100,58 @@ async def test_request_becomes_a_draft_and_ships(client, github, db, jobs, site,
     assert (await look(client, request_id))["status"] == "live"
     assert "Merged PR #7 into trunk · merge-s" in await events(db, request_id)
     assert pauses and min(pauses) >= 5  # GitHub is not asked more often
+
+
+async def test_progress_is_reported_as_it_happens(client, github, db, jobs, site, pauses):
+    checkout, claude = "Run actions/checkout@v6", "Run anthropics/claude-code-action@v1"
+    github.run_states = ["queued", *["in_progress"] * 4, "success"]
+    github.steps = [["Set up job"], ["Set up job", checkout], [checkout], [checkout, claude]]
+    github.preview_states = ["queued", "in_progress"]
+    request_id = await draft(client, jobs, site)
+    first = [
+        "Claude started working",
+        "Repository checked out",
+        "Claude finished working",
+        f"Committed commit- to {branch_of(request_id)}",
+        "Preview deployment started · vercel",
+        "Preview ready",
+    ]
+    assert (await events(db, request_id))[3:] == first
+
+    # A change to the draft is a run of its own, and tells the same again.
+    github.run_states = ["in_progress", "success"]
+    github.steps = [[checkout]]
+    assert (await revise(client, request_id)).status_code < 300
+    await jobs.pop()
+    assert (await events(db, request_id)).count("Repository checked out") == 2
+
+
+async def test_progress_is_not_repeated_after_a_restart(client, github, db, jobs, site, pauses):
+    github.run_states = ["in_progress"]
+    github.steps = [["Run actions/checkout@v6"]] * 3
+    request_id = await send(client, site)
+
+    async def cut_off(*args) -> None:
+        raise asyncio.CancelledError
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("app.worker._pause", cut_off)
+        with pytest.raises(asyncio.CancelledError):
+            await jobs.pop()
+    github.runs[900]["states"] = ["in_progress", "success"]
+    await run_request_job(uuid.UUID(request_id))
+    said = await events(db, request_id)
+    assert said.count("Repository checked out") == 1 and said[-1] == "Preview ready"
+
+
+async def test_unreadable_steps_do_not_fail_a_request(
+    client, github, db, jobs, site, pauses, monkeypatch
+):
+    async def refuse(self, run_id):
+        raise GitHubError("no", status=403)
+
+    monkeypatch.setattr(GitHubClient, "list_run_jobs", refuse)
+    await draft(client, jobs, site)
 
 
 async def test_without_claude_nothing_is_started(client, github, db, jobs, site):
@@ -718,8 +771,11 @@ def test_the_workflow_offers_the_same_models():
     for workflow in WORKFLOWS.values():
         options = re.search(r"options: \[(.+)\]", workflow).group(1).split(", ")
         assert options == [m.value for m in ClaudeModel]
+        levels = re.findall(r"options: \[(.+)\]", workflow)[1].split(", ")
+        assert levels == [e.value for e in ClaudeEffort]
         args = workflow.split("claude_args: |\n")[1].splitlines()
         assert args[0].strip() == "--model ${{ inputs.model }}"
+        assert args[1].strip() == "--effort ${{ inputs.effort }}"
 
 
 async def test_every_run_has_its_own_model(client, github, db, jobs, site):
@@ -746,19 +802,34 @@ async def test_other_models_are_refused(client, github, db, jobs, site, model):
     assert jobs == [] and len(github.dispatches) == 1
 
 
+async def test_every_run_has_its_own_effort(client, github, jobs, site):
+    request_id = await send(client, site, effort="low")
+    await jobs.pop()
+    await revise(client, request_id, effort="max")
+    await jobs.pop()
+    await revise(client, request_id, "Now blue")  # not said: medium
+    await jobs.pop()
+    used = ["low", "max", "medium"]
+    assert [d["effort"] for d in github.dispatches] == used
+    assert [r["effort"] for r in (await look(client, request_id))["runs"]] == used
+    for effort in ("ultracode", "High", "", "low --max-turns 999", None):
+        assert (await ask(client, site, effort=effort)).status_code == 422
+        assert (await revise(client, request_id, effort=effort)).status_code == 422
+
+
 async def test_run_from_before_models(client, github, db, jobs, site):
     """An old draft does not say which model made it; an old run still in the queue gets Sonnet."""
     request_id = await draft(client, jobs, site)
-    await db.execute(update(AgentRun).values(model=None))
+    await db.execute(update(AgentRun).values(model=None, effort=None))
     await db.commit()
-    assert (await look(client, request_id))["runs"] == [{"model": None}]
+    assert (await look(client, request_id))["runs"] == [{"model": None, "effort": None}]
 
     queued = await send(client, site, model="opus")
-    await db.execute(update(AgentRun).values(model=None))
+    await db.execute(update(AgentRun).values(model=None, effort=None))
     await db.commit()
     await jobs.pop()
     assert github.dispatches[-1]["model"] == "sonnet"
-    assert (await look(client, queued))["runs"] == [{"model": "sonnet"}]
+    assert (await look(client, queued))["runs"] == [{"model": "sonnet", "effort": "medium"}]
 
 
 # --- Stop ---------------------------------------------------------------------------------

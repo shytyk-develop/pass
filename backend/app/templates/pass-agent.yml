@@ -18,6 +18,12 @@ on:
         type: choice
         options: [sonnet, opus, haiku]
         default: sonnet
+      effort:
+        description: "How hard Claude thinks"
+        required: true
+        type: choice
+        options: [low, medium, high, xhigh, max]
+        default: medium
 
 permissions:
   contents: write
@@ -48,6 +54,7 @@ jobs:
           prompt: ${{ inputs.task }}
           claude_args: |
             --model ${{ inputs.model }}
+            --effort ${{ inputs.effort }}
             --max-turns 30
             --permission-mode acceptEdits
             --tools Read,Edit,Write,Glob,Grep
