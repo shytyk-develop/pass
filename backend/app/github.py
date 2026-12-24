@@ -110,6 +110,19 @@ class GitHubClient:
             if "422" not in str(e):
                 raise
 
+    async def reset_branch(self, branch: str, sha: str) -> None:
+        """Make the branch point at sha, whatever it held before."""
+        try:
+            await self._request(
+                "POST", "/git/refs", json={"ref": f"refs/heads/{branch}", "sha": sha}
+            )
+        except GitHubError as exc:
+            if exc.status != 422:  # 422: it exists already
+                raise
+            await self._request(
+                "PATCH", f"/git/refs/heads/{_ref(branch)}", json={"sha": sha, "force": True}
+            )
+
     async def list_file_paths(self, ref: str) -> list[str]:
         sha = await self.get_ref_sha(ref)
         data = await self._request("GET", f"/git/trees/{sha}", params={"recursive": "1"})

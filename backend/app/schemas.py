@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -80,6 +80,14 @@ class SiteOut(BaseModel):
     installation_id: int
     default_branch: str
     production_url: str | None
+
+
+class AgentOut(BaseModel):
+    state: Literal["not_connected", "waiting_merge", "needs_token", "ready"]
+    outdated: bool  # not connected because the workflow file differs from the template
+    secret_name: str  # the repository secret that the workflow reads
+    pr_number: int | None
+    pr_url: str | None
 
 
 class FileChangeOut(BaseModel):

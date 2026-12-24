@@ -5,12 +5,13 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent_setup import agent_status, confirm_token, enable_agent
 from app.auth import check_origin, current_user, get_github_token
 from app.config import get_settings
 from app.db import get_session
-from app.github import GitHubError, list_installation_repos, list_repos
+from app.github import GitHubError, client_for, list_installation_repos, list_repos
 from app.models import Site, User
-from app.schemas import ReposOut, SiteCreate, SiteOut
+from app.schemas import AgentOut, ReposOut, SiteCreate, SiteOut
 from app.sites import clean_url, own_site
 
 router = APIRouter(tags=["sites"], dependencies=[Depends(current_user), Depends(check_origin)])
@@ -99,3 +100,34 @@ async def disconnect_site(
     await session.delete(await own_site(session, site_id, user))
     await session.commit()
     return Response(status_code=204)
+
+
+@router.get("/sites/{site_id}/agent", response_model=AgentOut)
+async def get_agent(
+    site_id: uuid.UUID,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Whether Claude is set up in the site's repository."""
+    site = await own_site(session, site_id, user)
+    return await agent_status(client_for(site), site)
+
+
+@router.post("/sites/{site_id}/agent", response_model=AgentOut)
+async def set_up_agent(
+    site_id: uuid.UUID,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Open a pull request with the workflow file. Asking again returns the same one."""
+    return await enable_agent(session, await own_site(session, site_id, user))
+
+
+@router.post("/sites/{site_id}/agent/confirm", response_model=AgentOut)
+async def confirm_agent(
+    site_id: uuid.UUID,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """“I've added it”. Takes no token: that goes into the repository's secrets, never to Pass."""
+    return await confirm_token(session, await own_site(session, site_id, user))

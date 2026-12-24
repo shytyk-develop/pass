@@ -162,6 +162,10 @@ class FakeGitHub:
         self.page_size = 100
         self.calls: list[tuple[str, str, str]] = []  # (login, method, path) on repositories
         self.merged = False
+        # The agent's setup: branch → its workflow file (None: the branch has none)
+        self.workflows: dict[str, str | None] = {"trunk": None}
+        self.setup_pulls: dict[int, str] = {}  # number → open, closed or merged
+        self.workflows_allowed = True
 
     @property
     def tokens(self) -> list[str]:
@@ -238,6 +242,58 @@ class FakeGitHub:
             return self._page(request, "repositories", mine[installation])
         return self._repo_api(login, request)
 
+    def end_setup_pull(self, state: str) -> None:
+        """Merge or close the open setup pull request on GitHub."""
+        number = next(n for n, s in self.setup_pulls.items() if s == "open")
+        self.setup_pulls[number] = state
+        if state == "merged":
+            self.workflows["trunk"] = self.workflows["pass/setup"]
+
+    def _setup_api(self, request: httpx.Request, path: str, body: dict) -> httpx.Response | None:
+        """The branch, the file and the pull request that set up the agent."""
+        opened = [n for n, state in self.setup_pulls.items() if state == "open"]
+        match request.method, path:
+            case "POST", "git/refs" if body["ref"] == "refs/heads/pass/setup":
+                assert body["sha"] == "trunk-sha"
+                if "pass/setup" in self.workflows:
+                    return httpx.Response(422, json={"message": "Reference already exists"})
+                self.workflows["pass/setup"] = self.workflows["trunk"]
+                return httpx.Response(201, json={})
+            case "PATCH", "git/refs/heads/pass/setup":
+                assert body == {"sha": "trunk-sha", "force": True}
+                self.workflows["pass/setup"] = self.workflows["trunk"]
+                for number in opened:  # GitHub closes a pull request that has nothing left in it
+                    self.setup_pulls[number] = "closed"
+                return httpx.Response(200, json={})
+            case "GET", "contents/.github/workflows/pass-agent.yml":
+                content = self.workflows[request.url.params["ref"]]
+                if content is None:
+                    return httpx.Response(404, json={"message": "Not Found"})
+                encoded = base64.b64encode(content.encode()).decode()
+                return httpx.Response(200, json={"content": encoded, "sha": "workflow-sha"})
+            case "PUT", "contents/.github/workflows/pass-agent.yml":
+                if not self.workflows_allowed:
+                    message = "Resource not accessible by integration"
+                    return httpx.Response(403, json={"message": message})
+                assert body["branch"] == "pass/setup"
+                exists = self.workflows["pass/setup"] is not None
+                assert body.get("sha") == ("workflow-sha" if exists else None)
+                self.workflows["pass/setup"] = base64.b64decode(body["content"]).decode()
+                return httpx.Response(200, json={"commit": {"sha": "setup-sha"}})
+            case "GET", "pulls" if request.url.params["head"].endswith(":pass/setup"):
+                assert request.url.params["base"] == "trunk"
+                assert request.url.params["state"] == "open"
+                return httpx.Response(200, json=[{"number": n} for n in opened])
+            case "POST", "pulls" if body["head"] == "pass/setup":
+                assert body["base"] == "trunk"
+                assert self.workflows["pass/setup"] != self.workflows["trunk"]
+                if opened:
+                    return httpx.Response(422, json={"message": "A pull request already exists"})
+                number = 50 + len(self.setup_pulls)
+                self.setup_pulls[number] = "open"
+                return httpx.Response(201, json={"number": number})
+        return None
+
     def _repo_api(self, login: str, request: httpx.Request) -> httpx.Response:
         """One repository whose default branch is `trunk`. Any other base branch is a 404."""
         method, path = request.method, request.url.path
@@ -247,6 +303,8 @@ class FakeGitHub:
         if f"{owner}/{name}" not in known:
             return httpx.Response(404, json={"message": "Not Found"})
         body = json.loads(request.content) if request.content else {}
+        if response := self._setup_api(request, "/".join(rest), body):
+            return response
         pull = {
             "number": 7,
             "state": "open",

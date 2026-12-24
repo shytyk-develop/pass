@@ -53,6 +53,11 @@ export type ApiRepo = {
   id: number; installation_id: number; full_name: string; private: boolean; default_branch: string; homepage: string | null; can_write: boolean;
 };
 export type ApiRepos = { repos: ApiRepo[]; install_url: string | null };
+/** Claude in the site's own GitHub Actions. `outdated`: the workflow file is there but differs from Pass's. */
+export type ApiAgent = {
+  state: 'not_connected' | 'waiting_merge' | 'needs_token' | 'ready';
+  outdated: boolean; secret_name: string; pr_number: number | null; pr_url: string | null;
+};
 /** An empty production_url means that the site has no address. */
 export type SiteInput = { installation_id: number; repo_id: number; production_url: string };
 
@@ -65,6 +70,9 @@ export const client = {
   getSites: () => call<ApiSite[]>('/sites'),
   connectSite: (site: SiteInput) => call<ApiSite>('/sites', { method: 'POST', body: JSON.stringify(site) }),
   deleteSite: (id: string) => call<void>('/sites/' + encodeURIComponent(id), { method: 'DELETE' }),
+  getAgent: (siteId: string) => call<ApiAgent>('/sites/' + encodeURIComponent(siteId) + '/agent'),
+  enableAgent: (siteId: string) => call<ApiAgent>('/sites/' + encodeURIComponent(siteId) + '/agent', { method: 'POST' }),
+  confirmAgent: (siteId: string) => call<ApiAgent>('/sites/' + encodeURIComponent(siteId) + '/agent/confirm', { method: 'POST' }),
   listRequests: (siteId: string) => call<ApiSummary[]>('/requests?site_id=' + encodeURIComponent(siteId)),
   createRequest: (siteId: string, text: string) => call<ApiRequest>('/requests', { method: 'POST', body: JSON.stringify({ site_id: siteId, text }) }),
   getRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id)),

@@ -6,6 +6,7 @@ import { logLines, logsView } from '@/lib/view/logs';
 import { diffsView, previewView, topBarView } from '@/lib/view/preview';
 import { bindPreviewScroll } from '@/lib/focus';
 import { useWorkspace } from '@/lib/store';
+import { AgentCard } from './AgentCard';
 import { BottomBar } from './BottomBar';
 import { CafeSite } from './CafeSite';
 import { SitePreview } from './SitePreview';
@@ -17,6 +18,7 @@ import { PreviewTopBar } from './PreviewTopBar';
 
 export function PreviewPanel() {
   const tab = useWorkspace((s) => s.tab);
+  const site = useWorkspace((s) => s.sites.find((x) => x.id === s.siteId));
   const v = useView((s, d) => {
     const diffs = diffsView(d);
     return {
@@ -37,6 +39,7 @@ export function PreviewPanel() {
             {ENGINE === 'mock' ? <CafeSite /> : <SitePreview pv={p.pv} />}
             <p className="mt-[12px] text-center text-[13px] text-muted">{p.pv.caption}</p>
             <div className="mt-[22px] grid grid-cols-[repeat(auto-fit,minmax(min(320px,100%),1fr))] gap-[14px] items-start">
+              {site && <AgentCard key={site.id} site={site} />}
               <ChecksCard checks={p.checks} checksFor={p.checksFor} checksColor={p.checksColor} />
               <DeploymentsCard deploys={p.deploys} host={p.host} />
             </div>

@@ -238,7 +238,7 @@ def _closed_routes() -> list[tuple[str, str]]:
 
 async def test_every_route_needs_sign_in(client, db):
     routes = _closed_routes()
-    assert len(routes) == 9
+    assert len(routes) == 12
     for method, path in routes:
         response = await client.request(method, path, headers=ORIGIN)
         assert response.status_code == 401, (method, path)

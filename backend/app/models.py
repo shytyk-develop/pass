@@ -46,6 +46,12 @@ class Site(Base):
     installation_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     default_branch: Mapped[str] = mapped_column(String(255), nullable=False)
     production_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    # The pull request that adds the agent's workflow file, and when the user said that the token
+    # is in the repository's secrets. Pass cannot see secrets. The rest is read from GitHub.
+    agent_pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    agent_confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
