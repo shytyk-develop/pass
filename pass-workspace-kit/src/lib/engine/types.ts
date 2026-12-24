@@ -99,7 +99,7 @@ export type EngineEvent =
   /** The agents could not finish; `text` is the reason shown in the chat. `keepDraft`: it was a change
    *  to a draft, and the draft from before it stays up for review. */
   | { type: 'failed'; text: string; href?: string; keepDraft?: boolean }
-  /** Stopped by the user; confirmed by the backend. */
+  /** Stopped by the user. */
   | { type: 'stopped'; href?: string; keepDraft?: boolean }
   | { type: 'note'; text: string };
 
@@ -149,8 +149,6 @@ export type WorkspaceState = {
   load: 'loading' | 'ready' | { error: string };
   /** The backend's status of the request on screen. */
   phase: ApiStatus | null;
-  /** Stop was pressed; GitHub has not cancelled the run yet. */
-  stopping: boolean;
   /** Claude in the site's GitHub Actions; null until the backend has looked. */
   agent: ApiAgent | null;
   agentError: string;

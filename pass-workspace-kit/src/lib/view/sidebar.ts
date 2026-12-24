@@ -20,7 +20,7 @@ function apiRows(s: WorkspaceState, d: Derived): Row[] {
   const versions = versionsOf(s.requests);
   return s.requests.map((r) => {
     const cur = r.id === s.openId;
-    let [k, meta]: [K, string] = r.status === 'live' ? ['live', 'v' + versions.get(r.id)] : API_ROW[r.status];
+    let [k, meta]: [K, string] = r.stopping ? ['grey', 'Stopped'] : r.status === 'live' ? ['live', 'v' + versions.get(r.id)] : API_ROW[r.status];
     if (cur && s.load === 'ready') {
       if (d.busy) [k, meta] = ['working', s.shipping ? 'Shipping' : s.phase === 'queued' ? 'Queued' : 'Working'];
       else if (d.reviewing) [k, meta] = ['blue', 'Draft'];

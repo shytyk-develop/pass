@@ -24,7 +24,7 @@ export function fresh(now = Date.now()): WorkspaceState {
     siteName: ENGINE === 'mock' ? SITE.name : '',
     siteHost: ENGINE === 'mock' ? SITE.host : '',
     sites: [], siteId: null, requests: [], openId: null, load: ENGINE === 'mock' ? 'ready' : 'loading', adding: false,
-    phase: null, stopping: false, agent: null, agentError: '', offerAgent: false,
+    phase: null, agent: null, agentError: '', offerAgent: false,
     now,
     mc: 0,
     lid: 0,

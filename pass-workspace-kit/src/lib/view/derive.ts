@@ -18,7 +18,7 @@ export function derive(s: WorkspaceState) {
   const draftOn = s.mode === 'draft';
   const hasDraftChanges = reviewing || (draftOn && review.length > 0);
 
-  const phase = !busy || s.shipping ? undefined : s.stopping ? 'Stopping' : s.phase ? PHASE[s.phase] : undefined;
+  const phase = !busy || s.shipping ? undefined : s.phase ? PHASE[s.phase] : undefined;
 
   return { phase, mine, busy, working, queued, review, reviewing, thinkingNow, draftOn, hasDraftChanges };
 }

@@ -16,6 +16,8 @@ export type ApiRequest = {
   pr_number: number | null;
   /** Claude's latest run on GitHub. */
   run_url: string | null;
+  /** Stopped by the user, but GitHub has not confirmed yet that the run is over. */
+  stopping: boolean;
   created_at: string;
   events: ApiEvent[];
 };
@@ -52,7 +54,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 /** A line of the site's history, without the events. */
-export type ApiSummary = Pick<ApiRequest, 'id' | 'text' | 'status' | 'created_at'> & { updated_at: string };
+export type ApiSummary = Pick<ApiRequest, 'id' | 'text' | 'status' | 'stopping' | 'created_at'> & { updated_at: string };
 export type ApiSite = {
   id: string; repo: string; github_repo_id: number; installation_id: number; default_branch: string; production_url: string | null;
 };
