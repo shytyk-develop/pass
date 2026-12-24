@@ -6,9 +6,10 @@ import { mockSeed } from './engine/mock-data';
 import { useMockSite } from './engine/mock-site';
 import { createApiEngine } from './engine/api';
 import { createMockEngine } from './engine/mock';
-import type { Engine, LogSrc, Mode, Panel, WorkspaceState } from './engine/types';
+import type { Action, Engine, LogSrc, Mode, Panel, Target, WorkspaceState } from './engine/types';
 import { focus, showResult } from './focus';
 import { DEFAULT_EFFORT, DEFAULT_MODEL } from './models';
+import { targetNamed } from './site';
 
 /** The Logs window as it opens: the open request, nothing filtered out. */
 const ALL_LINES = { logAll: false, logSrc: 'all', logQ: '', logWarn: false, logOpen: null } as const;
@@ -28,7 +29,7 @@ export function fresh(now = Date.now()): WorkspaceState {
     siteName: ENGINE === 'mock' ? SITE.name : '',
     siteHost: ENGINE === 'mock' ? SITE.host : '',
     sites: [], siteId: null, requests: [], openId: null, load: ENGINE === 'mock' ? 'ready' : 'loading', adding: false, removing: null,
-    model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, phase: null, agent: null, agentError: '', offerAgent: false, turning: false, still: 0, warm: null, reloads: {},
+    model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, phase: null, agent: null, agentError: '', offerAgent: false, fit: null, sure: false, restore: null, target: null, turning: false, still: 0, warm: null, reloads: {},
     now,
     mc: 0,
     lid: 0,
@@ -108,6 +109,22 @@ export const ui = {
   },
   focusSearch: () => focus('search'),
   tick: () => { set({ now: Date.now() }); api?.tick(); },
+  /** What a message in the chat offers. */
+  act: (action: Action) => {
+    const s = get();
+    if (action === 'versions') ui.openPanel('deploys');
+    else if (action === 'update') api?.updateDraft();
+    else if (action === 'recheck') api?.recheck();
+    else if (action === 'restore') set({ target: s.restore && targetNamed(s.requests, s.restore.name) });
+    else {
+      const said = s.messages.findLast((m) => m.kind === 'person');
+      if (said?.kind === 'person') set({ draft: said.text });
+      focus('composer');
+    }
+  },
+  /** Open or close the “Go back” window. */
+  setTarget: (target: Target | null) => set({ target }),
+  setSure: (sure: boolean) => set({ sure }),
   setAdding: (adding: boolean) => set({ adding }),
   /** The site itself is kept: its window stays open for a moment after the site is gone. */
   setRemoving: (id: string | null) => set((s) => ({ removing: s.sites.find((x) => x.id === id) ?? null })),
@@ -122,4 +139,8 @@ export const ui = {
 };
 
 // The windows tell about the open site. With another one they close.
-useWorkspace.subscribe((s, before) => { if (s.siteId !== before.siteId && s.panel) ui.closePanel(); });
+useWorkspace.subscribe((s, before) => {
+  if (s.siteId === before.siteId) return;
+  if (s.panel) ui.closePanel();
+  if (s.target) ui.setTarget(null);
+});

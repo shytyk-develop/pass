@@ -2,7 +2,7 @@
 import type { ActionStatus } from '../action';
 import { ENGINE } from '../config';
 import { SRC_COLOR } from '../engine/data';
-import type { Card, CardStatus, Message, MessageOf, Option, Stage, StepType, WorkspaceState } from '../engine/types';
+import type { Action, Card, CardStatus, Message, MessageOf, Option, Stage, StepType, WorkspaceState } from '../engine/types';
 import { hm, plural } from '../format';
 import { modelName } from '../models';
 import { me } from '../session';
@@ -12,7 +12,7 @@ import type { Derived } from './derive';
 const PASS_KINDS = ['think', 'ask', 'plan', 'result', 'text'];
 const isPassKind = (m: Message | undefined) => !!m && PASS_KINDS.includes(m.kind);
 
-const STATE: Record<CardStatus, [string, string, string]> = { discarded: ['Discarded', 'var(--muted)', 'var(--muted)'], todo: ['Queued', 'var(--muted)', 'var(--muted)'], working: ['', 'var(--accent-text)', 'var(--text)'], review: ['In draft', 'var(--accent-text)', 'var(--text)'], live: ['Live', 'var(--ok)', 'var(--muted)'], reverted: ['Reverted', 'var(--muted)', 'var(--muted)'], stopped: ['Stopped', 'var(--muted)', 'var(--muted)'] };
+const STATE: Record<CardStatus, [string, string, string]> = { unchanged: ['No changes', 'var(--muted)', 'var(--muted)'], discarded: ['Discarded', 'var(--muted)', 'var(--muted)'], todo: ['Queued', 'var(--muted)', 'var(--muted)'], working: ['', 'var(--accent-text)', 'var(--text)'], review: ['In draft', 'var(--accent-text)', 'var(--text)'], live: ['Live', 'var(--ok)', 'var(--muted)'], reverted: ['Reverted', 'var(--muted)', 'var(--muted)'], stopped: ['Stopped', 'var(--muted)', 'var(--muted)'] };
 
 export type StepVM = { running: boolean; type: StepType | null; text: string; color: string; starts?: Stage };
 
@@ -32,9 +32,14 @@ export type ResultVM = {
   showChecks: boolean; checkLabel: string; checkDetail: string; model: string;
   /** The Approve button, for the draft that is being shipped. */
   ship: ActionStatus; shipped: string;
+  /** The site is no longer the one this draft was made from. `ask`: Approve was pressed all the same. */
+  fit: 'ok' | 'changed' | 'ask' | 'conflict';
 };
 /** chip text → what to submit (null: nothing) */
-export type ChipsVM = { label: string; items: { text: string; send: string | null }[] };
+export type ChipsVM = { label: string; items: { text: string; send?: string | null; act?: Action }[] };
+const ACTION: Record<Action, string> = {
+  versions: 'Open versions', edit: 'Edit request', update: 'Update the draft', restore: 'Try again', recheck: 'Check the site again',
+};
 
 type Base = { id: number; mt: string; time: string };
 export type MessageVM =
@@ -170,6 +175,7 @@ export function threadView(s: WorkspaceState, d: Derived) {
           checkDetail: m.checkDetail || '',
           model: m.model ? modelName(m.model) : '',
           ship: latestResult[m.reqId] === m.id && m.reqId === s.request?.id ? s.ship : 'idle', shipped: 'Live · v' + s.version,
+          fit: !active || !s.fit?.changed ? 'ok' : s.fit.conflict ? 'conflict' : s.sure ? 'ask' : 'changed',
         },
         chips: active && m.chips?.length ? { label: 'Try', items: m.chips.map((t) => ({ text: t, send: t })) } : undefined,
       };
@@ -181,7 +187,7 @@ export function threadView(s: WorkspaceState, d: Derived) {
       ...pass,
       text: m.text,
       href: m.href,
-      chips: live && m.chips ? { label: '', items: m.chips.map((t) => ({ text: t, send: s.request ? s.request.text : null })) } : undefined,
+      chips: live && m.actions ? { label: '', items: m.actions.map((act) => ({ text: ACTION[act], act })) } : live && m.chips ? { label: '', items: m.chips.map((t) => ({ text: t, send: s.request ? s.request.text : null })) } : undefined,
     };
   });
 
@@ -209,10 +215,10 @@ export function threadView(s: WorkspaceState, d: Derived) {
   else if (s.splitting) chip = { text: 'Planning…', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: true, dot: false };
   else if (s.awaiting) chip = { text: 'Needs your answer', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: false, dot: true };
   else if (working.length) chip = { text: 'Working · ' + plural(working.length, 'agent'), color: 'var(--accent-text)', border: 'var(--accent-line)', spin: true, dot: false };
-  else if (busy) chip = { text: s.shipping ? 'Shipping…' : 'Finishing…', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: true, dot: false };
+  else if (busy) chip = { text: s.restore ? 'Going back…' : s.shipping ? 'Shipping…' : 'Finishing…', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: true, dot: false };
   else if (reviewing) chip = { text: 'Waiting for your review', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: false, dot: true };
-  else if (s.stopped && s.phase === 'failed') chip = { text: 'Failed', color: 'var(--danger)', border: 'rgba(229,72,77,0.35)', spin: false, dot: true };
-  else if (s.stopped) chip = { text: 'Stopped', color: 'var(--muted)', border: 'var(--line)', spin: false, dot: true };
+  else if (s.restore?.error || (s.stopped && s.phase === 'failed')) chip = { text: 'Failed', color: 'var(--danger)', border: 'rgba(229,72,77,0.35)', spin: false, dot: true };
+  else if (s.stopped) chip = { text: s.phase === 'unchanged' ? 'Nothing changed' : 'Stopped', color: 'var(--muted)', border: 'var(--line)', spin: false, dot: true };
   else if (s.request && s.version) chip = { text: 'Live · v' + s.version, color: 'var(--ok)', border: 'rgba(62,207,142,0.35)', spin: false, dot: true };
 
   return {

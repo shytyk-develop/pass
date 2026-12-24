@@ -6,7 +6,7 @@ import { setSession, type ApiUser } from '../session';
 const API = '/api';
 
 /** Shapes of backend/app/schemas.py. */
-export type ApiStatus = 'thinking' | 'queued' | 'working' | 'building' | 'review' | 'deploying' | 'live' | 'failed' | 'stopped';
+export type ApiStatus = 'thinking' | 'queued' | 'working' | 'building' | 'review' | 'deploying' | 'live' | 'failed' | 'stopped' | 'unchanged';
 export type ApiEvent = { id: string; ts: string; source: string; level: string; text: string };
 export type ApiRequest = {
   id: string;
@@ -21,14 +21,18 @@ export type ApiRequest = {
   runs: { model: ClaudeModel | null; effort: ClaudeEffort | null }[];
   /** Stopped by the user, but GitHub has not confirmed yet that the run is over. */
   stopping: boolean;
+  /** Goes back to a version, without Claude. */
+  restore: boolean;
+  /** In the default branch. It is live only once the site was built with it. */
+  merged: boolean;
   created_at: string;
   events: ApiEvent[];
 };
 
 /** A failure worth showing in the chat as is. */
 export class ApiError extends Error {
-  /** For a failure that the screen handles in its own way. */
-  constructor(message: string, readonly code?: string) { super(message); }
+  /** `code`: a refusal that Pass explains itself, and that the screen may handle in its own way. `head`: what the site is now. */
+  constructor(message: string, readonly code?: string, readonly head?: string) { super(message); }
 }
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
@@ -44,20 +48,33 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     let detail = res.statusText;
-    let code: string | undefined;
+    let code: string | undefined, head: string | undefined;
     try {
       const body = await res.json();
       if (typeof body?.detail === 'string') detail = body.detail;
       else if (Array.isArray(body?.detail)) detail = body.detail.map((d: { msg?: string }) => d.msg).filter(Boolean).join('; ');
-      else if (typeof body?.detail?.message === 'string') { detail = body.detail.message; code = body.detail.code; }
+      else if (typeof body?.detail?.message === 'string') { detail = body.detail.message; code = body.detail.code; head = body.detail.head; }
     } catch { /* not JSON */ }
-    throw new ApiError('Pass API ' + res.status + (detail ? ' · ' + detail : ''), code);
+    throw new ApiError(code ? detail : 'Pass API ' + res.status + (detail ? ' · ' + detail : ''), code, head);
   }
   return (res.status === 204 ? undefined : await res.json()) as T;
 }
 
 /** A line of the site's history, without the events. */
-export type ApiSummary = Pick<ApiRequest, 'id' | 'text' | 'status' | 'stopping' | 'created_at'> & { updated_at: string };
+export type ApiSummary = Pick<ApiRequest, 'id' | 'text' | 'status' | 'stopping' | 'restore' | 'merged' | 'created_at'> & {
+  updated_at: string;
+  /** Its number, if it went live, and where the hosting keeps that version. */
+  version: number | null; view_url: string | null;
+  /** Merged after the version that visitors see, but the site was not built with it. */
+  not_built: boolean;
+};
+/** How the draft in review and the site go together. `head` is what the site is now. */
+export type ApiDraft = { changed: boolean; conflict: boolean; head: string };
+/** What going back to a version undoes. `commits` did not come from Pass; `complete` is false when they can't be told. */
+export type ApiRestorePlan = {
+  name: string; head: string; undoes: number[]; not_built: string[];
+  commits: { sha: string; title: string; author: string | null; url: string }[]; more_commits: number; complete: boolean;
+};
 export type ApiSite = {
   id: string; repo: string; github_repo_id: number; installation_id: number; default_branch: string; production_url: string | null;
 };
@@ -104,8 +121,14 @@ export const client = {
   listRequests: (siteId: string) => call<ApiSummary[]>('/requests?site_id=' + encodeURIComponent(siteId)),
   createRequest: (siteId: string, text: string, model: ClaudeModel, effort: ClaudeEffort) => call<ApiRequest>('/requests', { method: 'POST', body: JSON.stringify({ site_id: siteId, text, model, effort }) }),
   getRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id)),
-  approveRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/approve', { method: 'POST' }),
-  reviseRequest: (id: string, text: string, model: ClaudeModel, effort: ClaudeEffort) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/revise', { method: 'POST', body: JSON.stringify({ text, model, effort }) }),
+  getDraft: (id: string) => call<ApiDraft>('/requests/' + encodeURIComponent(id) + '/draft'),
+  /** `seen`: the site that the person knows of, when it has changed since the preview. */
+  approveRequest: (id: string, seen?: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/approve', { method: 'POST', body: JSON.stringify({ seen: seen ?? null }) }),
+  /** `update`: make the draft again on the site as it is now. */
+  reviseRequest: (id: string, text: string, model: ClaudeModel, effort: ClaudeEffort, update: boolean) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/revise', { method: 'POST', body: JSON.stringify({ text, model, effort, update }) }),
+  /** `to`: the request of the version; null is the site as it was before Pass. */
+  planRestore: (siteId: string, to: string | null) => call<ApiRestorePlan>('/sites/' + encodeURIComponent(siteId) + '/restore' + (to ? '?to=' + encodeURIComponent(to) : '')),
+  restore: (siteId: string, to: string | null, head: string) => call<ApiRequest>('/sites/' + encodeURIComponent(siteId) + '/restore', { method: 'POST', body: JSON.stringify({ to, head }) }),
   stopRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/stop', { method: 'POST' }),
   getChanges: (id: string) => call<ApiFileChange[]>('/requests/' + encodeURIComponent(id) + '/changes'),
 };

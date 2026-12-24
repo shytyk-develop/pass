@@ -538,6 +538,11 @@ class FakeGitHub:
             case "PUT", "pulls/7/merge":
                 self.merged = True
                 return httpx.Response(200, json={"sha": "merge-sha"})
+            case "GET", compare if re.fullmatch(r"compare/[\w-]+\.\.\.trunk-sha", compare):
+                return httpx.Response(200, json={"files": []})  # nobody else works on the site
+            case "GET", "commits/merge-sha":
+                change = {"filename": "app/page.tsx", "status": "modified", "patch": "+one line"}
+                return httpx.Response(200, json={"files": [change]})
             case "GET", compare if compare.startswith("compare/trunk...pass/req-"):
                 change = {"filename": "app/page.tsx", "additions": 1, "deletions": 0}
                 return httpx.Response(200, json={"files": [change]})

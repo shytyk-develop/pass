@@ -43,7 +43,8 @@ function claudeCell(s: WorkspaceState, path: Path | null): Said {
 }
 
 function deploysCell(s: WorkspaceState, d: Derived, path: Path | null): Said {
-  if (s.shipping) return { state: 'run', value: 'Publishing' };
+  if (s.shipping) return { state: 'run', value: s.restore ? 'Going back' : 'Publishing' };
+  if (s.restore?.error) return { state: 'bad', value: 'Not restored' };
   if (path?.shipReason) return { state: 'bad', value: 'Not published' };
   if (d.reviewing) return { state: 'you', value: 'Waiting for approval' };
   if (s.deployments[0]) return { state: 'ok', value: 'v' + s.deployments[0].v + ' · Live now' };

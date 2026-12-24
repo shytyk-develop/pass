@@ -14,7 +14,15 @@ class RequestCreate(BaseModel):
     effort: ClaudeEffort = ClaudeEffort.medium
 
 
+class Approval(BaseModel):
+    # The site's commit that the person was told about when they approved a draft made from an
+    # earlier one. Without it such a draft is not shipped.
+    seen: str | None = Field(default=None, max_length=64)
+
+
 class Revision(BaseModel):
+    # Make the draft again on top of the site as it is now, instead of changing it.
+    update: bool = False
     text: str = Field(min_length=1, max_length=4000)
     model: ClaudeModel = ClaudeModel.sonnet
     effort: ClaudeEffort = ClaudeEffort.medium
@@ -50,8 +58,16 @@ class RequestOut(BaseModel):
     run_url: str | None  # Claude's latest run on GitHub
     runs: list[RunOut]  # oldest first: the request itself, then every change to its draft
     stopping: bool  # stopped by the user, but GitHub has not confirmed it yet
+    restore: bool  # goes back to a version; Claude has no part in it
+    merged: bool  # in the default branch, so approving again only checks on the deployment
     created_at: datetime
     events: list[EventOut]
+
+
+class DraftOut(BaseModel):
+    changed: bool  # the site has changed since the draft was made
+    conflict: bool  # in the same place as the draft, so it cannot be shipped as it is
+    head: str  # the site's commit now, for Approval.seen
 
 
 class RequestSummaryOut(BaseModel):
@@ -63,6 +79,33 @@ class RequestSummaryOut(BaseModel):
     stopping: bool
     created_at: datetime
     updated_at: datetime  # time of the last event
+    restore: bool
+    version: int | None  # only if it went live
+    view_url: str | None  # where the host keeps this version
+    not_built: bool  # merged after the current version, but the site did not come up with it
+    merged: bool
+
+
+class RestoreStart(BaseModel):
+    to: uuid.UUID | None  # the request of the version; None: the site as it was before Pass
+    head: str = Field(min_length=1, max_length=64)  # RestorePlan.head, as confirmed
+
+
+class CommitOut(BaseModel):
+    sha: str
+    title: str
+    author: str | None
+    url: str
+
+
+class RestorePlan(BaseModel):
+    name: str  # v3, or “before Pass”
+    head: str
+    undoes: list[int]  # version numbers
+    not_built: list[str]  # texts of requests that were merged but never went live
+    commits: list[CommitOut]  # that did not come from Pass, newest first
+    more_commits: int
+    complete: bool  # False: the history was rewritten or is too long to list those commits
 
 
 class RepoOut(BaseModel):

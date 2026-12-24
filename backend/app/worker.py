@@ -1,7 +1,8 @@
 """Background jobs.
 
 run_request_job: branch → Claude in GitHub Actions → preview → review.
-run_ship_job: pull request → squash merge → production deployment → live.
+run_ship_job: pull request → squash merge → production deployment → live. Going back to a version
+(app/restore.py) is only this, with a commit that Pass makes itself.
 
 Each job works in the repository of the request's site, with the token of the site's user. Either
 can be cut off at any point and run again: it goes by what the database and GitHub say.
@@ -23,10 +24,20 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from app.agent_setup import SetupBlocked, update_file
 from app.auth import AuthError, GitHubLoginRequired, GitHubUnavailable
-from app.claude_run import NotSeenYet, RunFailed, dispatch, find_run, task_for, why_failed
+from app.claude_run import (
+    NothingChanged,
+    NotSeenYet,
+    RunFailed,
+    dispatch,
+    find_run,
+    task_for,
+    why_failed,
+)
 from app.db import SessionLocal
 from app.github import GitHubClient, GitHubError, client_for
 from app.models import AgentRun, ClaudeEffort, ClaudeModel, Event, Request, RequestStatus, Site
+from app.reference import draft_reference, published_reference
+from app.restore import Mismatch, SiteMoved, check_result, make_commit
 
 logger = logging.getLogger("pass.worker")
 
@@ -221,14 +232,29 @@ async def _check_stop(session: AsyncSession, run: AgentRun) -> None:
         raise Stopped
 
 
-async def _dispatch(
+async def _task(
     session: AsyncSession, gh: GitHubClient, req: Request, runs: list[AgentRun], base: str
+) -> str:
+    """What Claude is told, with what it needs to know about earlier changes."""
+    task = task_for(req, runs)
+    if runs[-1].updates_draft:
+        return task + await draft_reference(gh, task, base, req.draft_sha)
+    if len(runs) > 1:
+        return task
+    try:
+        return task + await published_reference(session, gh, task, req.site_id)
+    except (*RETRYABLE, AuthError) as exc:
+        logger.warning("Request %s: no earlier changes for Claude: %r", req.id, exc)
+        await session.commit()
+        return task
+
+
+async def _dispatch(
+    session: AsyncSession, gh: GitHubClient, req: Request, run: AgentRun, task: str, base: str
 ) -> dict | None:
-    """Ask GitHub to start the latest run; again, while it does not see the workflow file yet."""
-    run = runs[-1]
+    """Ask GitHub to start the run; again, while it does not see the workflow file yet."""
     for attempt in range(1, SEE_FILE_TRIES + 1):
         try:
-            task = task_for(req, runs)
             return await dispatch(gh, base, req.branch, task, run.model, run.effort)
         except NotSeenYet as exc:
             if attempt == SEE_FILE_TRIES:
@@ -236,6 +262,18 @@ async def _dispatch(
             logger.info("Request %s: %s", req.id, exc)
         await _pause()
         await _check_stop(session, run)
+
+
+async def _put_on_site(gh: GitHubClient, req: Request, base: str) -> str:
+    """Make the draft's branch the site as it is now, for Claude to do the draft again.
+
+    The new commit follows both the draft and the site, so the two cannot be in conflict any more.
+    """
+    now = await gh.get_ref_sha(base)
+    tree = (await gh.get_commit(now))["tree"]["sha"]
+    sha = await gh.create_commit(f"pass: start again from {base}", tree, [req.draft_sha, now])
+    await gh.reset_branch(req.branch, sha)
+    return sha
 
 
 async def _start_run(session: AsyncSession, gh: GitHubClient, req: Request, site: Site) -> None:
@@ -261,13 +299,17 @@ async def _start_run(session: AsyncSession, gh: GitHubClient, req: Request, site
             await _add_event(session, req.id, "pass", f"Creating branch {branch} from {base}")
             await gh.create_branch(branch, await gh.get_ref_sha(base))
             req.branch = branch
-        run.base_sha = await gh.get_ref_sha(req.branch)
         if req.draft_sha is None and req.preview_url:
-            req.draft_sha = run.base_sha  # a draft from before Pass kept its commit
+            # A draft from before Pass kept its commit.
+            req.draft_sha = await gh.get_ref_sha(req.branch)
+        if run.updates_draft:
+            run.base_sha = await _put_on_site(gh, req, base)
+        else:
+            run.base_sha = await gh.get_ref_sha(req.branch)
         await session.commit()
 
     known = {r.workflow_run_id for r in runs if r.workflow_run_id}
-    details = None
+    details = task = None
     for attempt in range(DISPATCH_TRIES):
         if run.dispatched_at is not None:
             # GitHub was asked, but the answer got lost. Two runs would write to one branch.
@@ -279,6 +321,7 @@ async def _start_run(session: AsyncSession, gh: GitHubClient, req: Request, site
             if found:
                 details = {"workflow_run_id": found["id"], "html_url": found["html_url"]}
                 break
+        task = task or await _task(session, gh, req, runs, base)
         await _check_stop(session, run)
         run.dispatched_at = _now()
         # Empty: queued before Pass was updated.
@@ -286,7 +329,7 @@ async def _start_run(session: AsyncSession, gh: GitHubClient, req: Request, site
         run.effort = run.effort or ClaudeEffort.medium
         await session.commit()
         try:
-            details = await _dispatch(session, gh, req, runs, base)
+            details = await _dispatch(session, gh, req, run, task, base)
         except RETRYABLE as exc:
             if _is_final(exc) or attempt == DISPATCH_TRIES - 1:
                 raise
@@ -406,17 +449,22 @@ async def _end_without_draft(
     await session.commit()
     if req.draft_sha:
         # The run may have saved something before it ended. Nobody has seen that in a preview.
+        before = req.draft_sha if run and run.updates_draft else run and run.base_sha
         try:
-            if run and run.base_sha and await gh.get_ref_sha(req.branch) != run.base_sha:
-                await gh.reset_branch(req.branch, run.base_sha)
+            if before and await gh.get_ref_sha(req.branch) != before:
+                await gh.reset_branch(req.branch, before)
         except (GitHubError, AuthError, httpx.HTTPError) as error:
             logger.warning("Branch %s not put back: %r", req.branch, error)
         req.status = RequestStatus.review
+    elif isinstance(exc, NothingChanged):
+        req.status = RequestStatus.unchanged
     else:
         req.status = RequestStatus.stopped if stopped else RequestStatus.failed
     # _add_event commits, so the status and the event become visible together.
     if stopped:
         await _add_event(session, req.id, "pass", "Stopped", level="warn")
+    elif isinstance(exc, NothingChanged):
+        await _add_event(session, req.id, "pass", str(exc))
     else:
         await _add_event(session, req.id, "pass", _error_text(exc), level="error")
 
@@ -451,7 +499,7 @@ async def run_request_job(request_id: uuid.UUID) -> None:
 
             commit_sha = await gh.get_ref_sha(req.branch)
             if commit_sha == run.base_sha:
-                raise RunFailed("Claude didn’t change anything. Describe the task in more detail")
+                raise NothingChanged
 
             if req.status != RequestStatus.building:
                 req.status = RequestStatus.building
@@ -479,7 +527,7 @@ async def run_request_job(request_id: uuid.UUID) -> None:
             if await session.scalar(select(Request.id).where(Request.id == request_id)) is None:
                 logger.info("Request %s is gone: its site was removed", request_id)
                 return
-            if not isinstance(exc, (Stopped, RunFailed)):
+            if not isinstance(exc, (Stopped, RunFailed, NothingChanged)):
                 logger.exception("Request %s failed", request_id)
             try:
                 await _end_without_draft(session, gh, req, run, exc)
@@ -488,6 +536,14 @@ async def run_request_job(request_id: uuid.UUID) -> None:
 
 
 # --- Shipping -----------------------------------------------------------------------------
+
+
+class DraftConflict(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__(
+            "The draft conflicts with the site: the same place was changed in both. "
+            "Ask Claude to update the draft"
+        )
 
 
 def _pull_title(text: str) -> str:
@@ -504,7 +560,7 @@ async def _ensure_pull(gh: GitHubClient, req: Request, base: str) -> dict:
     pull = await gh.find_open_pull(head=req.branch, base=base)
     if pull is not None:
         return pull
-    body = f"{req.text}\n\nApproved in Pass."
+    body = f"{req.text}\n\n{'Confirmed' if req.restore else 'Approved'} in Pass."
     if req.preview_url:
         body += f"\n\nPreview: {req.preview_url}"
     return await gh.create_pull(
@@ -512,13 +568,12 @@ async def _ensure_pull(gh: GitHubClient, req: Request, base: str) -> dict:
     )
 
 
-async def _merge_pull(
-    gh: GitHubClient, number: int, title: str, base: str, draft_sha: str | None
-) -> str:
+async def _merge_pull(gh: GitHubClient, number: int, req: Request, base: str) -> str:
     """Squash-merge the pull request unless it already is. Returns the commit on `base`.
 
     Only the commit that was in the preview is merged. draft_sha is empty for old drafts.
     """
+    title, draft_sha = _pull_title(req.text), req.draft_sha
     for _ in range(MERGEABLE_POLLS):
         pull = await gh.get_pull(number)
         # GitHub works out `mergeable` in the background and returns null until it knows.
@@ -528,13 +583,15 @@ async def _merge_pull(
     if pull["merged"]:
         return pull["merge_commit_sha"]
     if pull["mergeable"] is False:
-        raise RuntimeError(f"PR #{number} conflicts with {base}")
+        raise SiteMoved if req.restore else DraftConflict
     head_sha = pull["head"]["sha"]
     if draft_sha and head_sha != draft_sha:
         raise RuntimeError(
             "The draft branch has commits that were not in the preview. "
             "Ask for a change to get a new preview"
         )
+    if req.restore and await gh.get_ref_sha(base) != req.restore_base:
+        raise SiteMoved
     try:
         return await gh.merge_pull(number, f"{title} (#{number})", head_sha)
     except RETRYABLE:
@@ -563,10 +620,34 @@ def _error_text(exc: Exception) -> str:
     return str(exc)
 
 
+async def _make_restore(session: AsyncSession, gh: GitHubClient, req: Request, base: str) -> None:
+    """The branch with the version's files, unless it was made before a restart."""
+    if req.pr_number and (await gh.get_pull(req.pr_number))["merged"]:
+        return  # and only the answer got lost
+    if await gh.get_ref_sha(base) != req.restore_base:
+        raise SiteMoved
+    if req.draft_sha is None:
+        branch = f"pass/restore-{req.id.hex[:12]}"
+        commit = await make_commit(gh, req.text, req.restore_sha, req.restore_base)
+        await gh.create_branch(branch, commit)
+        req.branch, req.draft_sha = branch, await gh.get_ref_sha(branch)
+        await session.commit()
+
+
+async def _drop_restore(gh: GitHubClient, req: Request) -> None:
+    """Merged by hand later, an abandoned restore would undo more than anybody confirmed."""
+    if req.pr_number:
+        try:
+            await gh.close_pull(req.pr_number)
+        except (*RETRYABLE, AuthError) as exc:
+            logger.warning("Pull request %s in %s not closed: %r", req.pr_number, gh.repo, exc)
+
+
 async def run_ship_job(request_id: uuid.UUID) -> None:
-    """Ship an approved draft. The request is already `deploying`.
+    """Ship an approved draft, or a restore. The request is already `deploying`.
 
     A failure before the merge puts it back to `review`, because nothing has changed on the site.
+    A restore has nothing to review and becomes `failed`.
     After the merge it becomes `failed`; approving again then only re-checks the deployment.
     """
     async with SessionLocal() as session:
@@ -576,43 +657,51 @@ async def run_ship_job(request_id: uuid.UUID) -> None:
         req, site = loaded
         base = site.default_branch
         # An earlier approval, or this job before a restart, may have got that far.
-        merged = bool(
-            await session.scalar(
-                select(Event.id)
-                .where(Event.request_id == request_id, Event.text.startswith("Merged PR"))
-                .limit(1)
-            )
-        )
+        merged = req.merged
         await session.commit()
+
+        gh = client_for(site)
 
         async def on_event(text: str, level: str = "info") -> None:
             await _add_event(session, request_id, "pass", text, level)
 
         try:
-            gh = client_for(site)
+            if req.restore and not merged:
+                await _make_restore(session, gh, req, base)
             pull = await _ensure_pull(gh, req, base)
             number = pull["number"]
             if req.pr_number != number:
                 req.pr_number = number
                 await on_event(f"Opened PR #{number} · {req.branch} → {base}")
 
-            merge_sha = await _merge_pull(gh, number, _pull_title(req.text), base, req.draft_sha)
+            merge_sha = await _merge_pull(gh, number, req, base)
+            req.merge_sha = merge_sha
             if not merged:
                 merged = True
+                req.merged_at = _now()
                 await on_event(f"Merged PR #{number} into {base} · {merge_sha[:7]}")
+
+            if req.restore:
+                name = req.text.removeprefix("Back to ")
+                await check_result(gh, req.draft_sha, merge_sha, name)
 
             await on_event("Waiting for the production deployment")
             url = await wait_for_production(gh, merge_sha)
             # on_event commits, so the status and the event become visible together.
             req.status = RequestStatus.live
+            req.deploy_url = url[:1024]
             await on_event(f"Production is live · {url}")
 
         except Exception as exc:
-            logger.exception("Shipping request %s failed", request_id)
+            if not isinstance(exc, (DraftConflict, SiteMoved, Mismatch)):
+                logger.exception("Shipping request %s failed", request_id)
             try:
                 await session.rollback()
                 await session.refresh(req)
-                req.status = RequestStatus.failed if merged else RequestStatus.review
+                if req.restore and not merged:
+                    await _drop_restore(gh, req)
+                give_up = merged or req.restore
+                req.status = RequestStatus.failed if give_up else RequestStatus.review
                 await on_event(_error_text(exc), level="error")
             except Exception:
                 logger.exception("Failed to record error for %s", request_id)

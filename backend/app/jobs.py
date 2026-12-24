@@ -17,21 +17,13 @@ from typing import Any
 from sqlalchemy import func, or_, select, update
 
 from app.db import SessionLocal
-from app.models import Request, RequestStatus
+from app.models import UNFINISHED, Request, RequestStatus
 from app.worker import run_request_job, run_ship_job
 
 logger = logging.getLogger("pass.jobs")
 
 LEASE = timedelta(seconds=60)
 RENEW_EVERY = 20.0  # seconds
-
-UNFINISHED = (
-    RequestStatus.thinking,
-    RequestStatus.queued,
-    RequestStatus.working,
-    RequestStatus.building,
-    RequestStatus.deploying,
-)
 
 # asyncio keeps only weak references to tasks; hold them until they finish.
 _tasks: set[asyncio.Task] = set()

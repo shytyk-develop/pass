@@ -5,6 +5,8 @@ import type { Derived } from './derive';
 import { editsOf, fileOf, type Edit, type FileKind } from './edits';
 import { pathView } from './path';
 
+const AT_WORK = new Set<string>(['thinking', 'queued', 'working', 'building', 'deploying']);
+
 export function previewView(s: WorkspaceState, d: Derived) {
   const { draftOn, busy, hasDraftChanges } = d;
   const liveUrl = s.prodUrl;
@@ -12,10 +14,19 @@ export function previewView(s: WorkspaceState, d: Derived) {
   const url = draftOn ? (draftUrl || liveUrl) : liveUrl;
   const hasSite = ENGINE === 'mock' || !!s.siteId;
 
+  // Merged, but the site was not built with it. Going back to the current version takes it out again.
+  const notBuilt = s.requests.filter((r) => r.not_built);
   const deploys = s.deployments.map((dp, i) => ({
-    v: dp.v, id: dp.id, label: 'v' + dp.v, title: dp.title, who: dp.who, when: ago(dp.at, s.now),
-    canRollback: ENGINE === 'mock' && i > 0 && !busy && !s.awaiting,
+    v: dp.v, id: dp.id, label: 'v' + dp.v, title: dp.title, who: dp.who, when: ago(dp.at, s.now), url: dp.url,
+    canRestore: i > 0 || notBuilt.length > 0,
   }));
+  const versions = {
+    deploys, notBuilt: notBuilt.map((r) => ({ id: r.id, title: r.text })),
+    /** The site from before the first change can be brought back. */
+    before: ENGINE === 'mock' ? deploys.length > 0 : s.requests.some((r) => r.merged),
+    /** Nothing else may be going on. */
+    free: !busy && !s.awaiting && s.requests.every((r) => r.id === s.openId || !AT_WORK.has(r.status) || r.stopping),
+  };
 
   // One page for the live site and one for the draft of each site, see SitePreview. A page with another key is loaded anew.
   const page = (siteId: string, kind: 'live' | 'draft', at: string, nth: number) => ({ slot: siteId + ':' + kind, key: [siteId, kind, nth, at].join(), url: at });
@@ -33,7 +44,7 @@ export function previewView(s: WorkspaceState, d: Derived) {
       host: s.siteHost,
       hasSite,
     },
-    deploys,
+    versions,
   };
 }
 

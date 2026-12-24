@@ -6,6 +6,7 @@ import { Toast } from './preview/Toast';
 import { Sidebar } from './sidebar/Sidebar';
 import { AddSiteDialog } from './sites/AddSiteDialog';
 import { RemoveSiteDialog } from './sites/RemoveSiteDialog';
+import { RestoreDialog } from './preview/RestoreDialog';
 import { ThreadPanel } from './thread/ThreadPanel';
 
 const isTyping = (t: EventTarget | null) =>
@@ -14,10 +15,12 @@ const isTyping = (t: EventTarget | null) =>
 export function Workspace() {
   const adding = useWorkspace((s) => s.adding);
   const removing = useWorkspace((s) => s.removing);
+  const target = useWorkspace((s) => s.target);
   // Shortcuts the UI shows: ⌘K / Ctrl+K search, N new request, Escape closes the window over the preview. 1–3 answer an open question from anywhere.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (useWorkspace.getState().adding || useWorkspace.getState().removing) return; // the window on top has the keyboard
+      const { adding, removing, target } = useWorkspace.getState();
+      if (adding || removing || target) return; // the window on top has the keyboard
       // A menu on top has kept its Escape to itself.
       if (e.key === 'Escape' && !e.isComposing && useWorkspace.getState().panel) { e.preventDefault(); ui.closePanel(); return; }
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
@@ -40,8 +43,9 @@ export function Workspace() {
   }, []);
 
   // Look at Claude's setup again when the person comes back from GitHub, where they merge and add the token.
+  // They may have changed the site there too.
   useEffect(() => {
-    const look = () => { if (useWorkspace.getState().siteId) void api?.askAgent(); };
+    const look = () => { if (useWorkspace.getState().siteId) { void api?.askAgent(); void api?.checkFit(); } };
     window.addEventListener('focus', look);
     return () => window.removeEventListener('focus', look);
   }, []);
@@ -71,6 +75,7 @@ export function Workspace() {
       <PreviewPanel />
       <Toast />
       {adding && <AddSiteDialog />}
+      {target && <RestoreDialog key={target.v} target={target} />}
       {removing && <RemoveSiteDialog key={removing.id} site={removing} />}
     </div>
   );

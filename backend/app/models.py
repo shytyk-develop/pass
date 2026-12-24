@@ -4,6 +4,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
     Enum,
     ForeignKey,
@@ -12,6 +13,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -30,6 +32,7 @@ class RequestStatus(str, enum.Enum):
     live = "live"
     failed = "failed"
     stopped = "stopped"
+    unchanged = "unchanged"  # Claude finished and saw nothing to change
 
 
 class ClaudeModel(str, enum.Enum):
@@ -80,6 +83,8 @@ class Site(Base):
 
 # Claude is at work, or about to be.
 STOPPABLE = (RequestStatus.queued, RequestStatus.working, RequestStatus.building)
+# Pass is at work, with or without Claude.
+UNFINISHED = (RequestStatus.thinking, *STOPPABLE, RequestStatus.deploying)
 
 
 class Request(Base):
@@ -103,6 +108,16 @@ class Request(Base):
     pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # The commit that preview_url shows. Approving ships this one and no other.
     draft_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # The request's commit in the default branch and since when it is there. Merged is not live yet:
+    # the site may fail to build. merge_sha is empty for old requests until app/versions.py needs it.
+    merge_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    merged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Where the host keeps this very version.
+    deploy_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    # Only for going back to a version (app/restore.py), which Claude has no part in: the commit whose
+    # files come back, and the default branch as it was when the person confirmed that.
+    restore_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    restore_base: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # The server process that works on the request, and until when it has said so (app/jobs.py).
     watched_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     watched_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -118,6 +133,14 @@ class Request(Base):
     runs: Mapped[list["AgentRun"]] = relationship(
         cascade="all, delete-orphan", order_by="AgentRun.created_at"
     )
+
+    @property
+    def restore(self) -> bool:
+        return self.restore_sha is not None
+
+    @property
+    def merged(self) -> bool:
+        return self.merged_at is not None
 
     @property
     def run_url(self) -> str | None:
@@ -148,6 +171,10 @@ class AgentRun(Base):
     # Empty for runs from before it could be chosen: they had the model's own default.
     effort: Mapped[ClaudeEffort | None] = mapped_column(
         Enum(ClaudeEffort, name="claude_effort", native_enum=False, length=16), nullable=True
+    )
+    # Makes the draft again on top of the site as it is now, because the two got into conflict.
+    updates_draft: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
     )
     # The branch before the run and after it. commit_sha stays empty unless there was a preview.
     base_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)

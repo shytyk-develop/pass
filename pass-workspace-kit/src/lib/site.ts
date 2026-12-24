@@ -1,4 +1,5 @@
 import type { ApiRepo, ApiSite, ApiSummary } from './engine/client';
+import type { Target } from './engine/types';
 
 function hostOf(url: string | null) {
   try { return url ? new URL(url).host.replace(/^www\./, '') : ''; } catch { return ''; }
@@ -24,8 +25,14 @@ export function repoIcon(repo: ApiRepo) {
   return repo.icon && `/api/github/repos/${repo.full_name}/icon/${repo.icon}`;
 }
 
-/** Version numbers of the shipped requests: the first one that went live is v1. */
+/** The version that Pass calls “v3” or “before Pass”. Null when there is none. */
+export function targetNamed(requests: ApiSummary[], name: string): Target | null {
+  if (name === 'before Pass') return { v: 0, id: null };
+  const r = requests.find((x) => x.version !== null && 'v' + x.version === name);
+  return r ? { v: r.version as number, id: r.id } : null;
+}
+
+/** Version numbers of the requests that went live. */
 export function versionsOf(requests: ApiSummary[]): Map<string, number> {
-  const live = requests.filter((r) => r.status === 'live').sort((a, b) => a.updated_at.localeCompare(b.updated_at));
-  return new Map(live.map((r, i) => [r.id, i + 1]));
+  return new Map(requests.flatMap((r) => (r.version === null ? [] : [[r.id, r.version] as const])));
 }

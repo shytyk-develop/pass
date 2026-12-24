@@ -1,13 +1,13 @@
 import type { ActionStatus } from '../action';
 import type { ClaudeEffort, ClaudeModel } from '../models';
-import type { ApiAgent, ApiSite, ApiStatus, ApiSummary } from './client';
+import type { ApiAgent, ApiDraft, ApiSite, ApiStatus, ApiSummary } from './client';
 
 export type StepType = 'read' | 'search' | 'edit' | 'check' | 'warn' | 'run';
 /** What goes on between two real steps of Claude's run: see view/activity.ts. */
 export type Stage = 'queue' | 'setup' | 'work' | 'save' | 'deploy' | 'build';
 export type Step = { type: StepType; text: string; /** When it was done. */ t?: number; /** The stage that begins with it. */ starts?: Stage };
 
-export type CardStatus = 'todo' | 'working' | 'review' | 'live' | 'reverted' | 'stopped' | 'discarded';
+export type CardStatus = 'todo' | 'working' | 'review' | 'live' | 'reverted' | 'stopped' | 'unchanged' | 'discarded';
 
 /** `@` stands where lines are left out; its text is the number of the next line. */
 export type DiffSign = ' ' | '+' | '-' | '@';
@@ -50,7 +50,9 @@ export type ResultMessage = {
   /** The Claude that made this draft, when it is known. */
   model?: ClaudeModel;
 };
-export type TextMessage = { kind: 'text'; text: string; chips?: string[]; /** The run on GitHub that this is about. */ href?: string };
+/** What a message offers to do next: see ui.act. */
+export type Action = 'versions' | 'edit' | 'update' | 'restore' | 'recheck';
+export type TextMessage = { kind: 'text'; text: string; chips?: string[]; actions?: Action[]; /** The run on GitHub that this is about. */ href?: string };
 export type DeployMessage = { kind: 'deploy'; text: string; status: 'Deployed'; ver: string; detail: string; who?: string };
 
 export type MessageBody = PersonMessage | ThinkMessage | AskMessage | PlanMessage | ResultMessage | TextMessage | DeployMessage;
@@ -63,7 +65,9 @@ export type LogGroup = { id: number; t: number; group: true; text: string };
 export type LogLine = { id: number; t: number; group?: false; src: string; text: string; lvl: LogLevel } & LogMeta;
 export type LogEntry = LogGroup | LogLine;
 
-export type Deployment = { v: number; /** The request it came from. */ id?: string; title: string; who: string; at: number; rollback?: boolean };
+export type Deployment = { v: number; /** The request it came from. */ id?: string; title: string; who: string; at: number; /** Where the hosting keeps it. */ url?: string; /** The demo: it has the files of that version. */ same?: number };
+/** A version to go back to. 0 is the site as it was before Pass. */
+export type Target = { v: number; /** Its request. */ id: string | null };
 
 export type Request = { id: number; text: string };
 export type Toast = { text: string; tag: number };
@@ -102,13 +106,18 @@ export type EngineEvent =
   /** An approved draft is on its way to production. */
   | { type: 'ship.start' }
   /** It did not get there; the draft stays up for another approval. `text` is shown in the chat. */
-  | { type: 'ship.failed'; text: string }
+  | { type: 'ship.failed'; text: string; actions?: Action[] }
+  /** The site goes back to a version: published like a draft, but no agent has a part in it. */
+  | { type: 'restore.start'; text: string; name: string }
+  | { type: 'restore.failed'; text: string; actions: Action[] }
   | { type: 'deployed'; v: number; title?: string; who?: string }
   /** The agents could not finish; `text` is the reason shown in the chat. `keepDraft`: it was a change
    *  to a draft, and the draft from before it stays up for review. */
   | { type: 'failed'; text: string; href?: string; keepDraft?: boolean }
   /** Stopped by the user. */
   | { type: 'stopped'; href?: string; keepDraft?: boolean }
+  /** The agent is done and has changed nothing. */
+  | { type: 'unchanged'; href?: string; keepDraft?: boolean; actions: Action[] }
   | { type: 'note'; text: string };
 
 export type WorkspaceState = {
@@ -177,6 +186,14 @@ export type WorkspaceState = {
   reloads: Record<string, number>;
   /** A request was not sent because Claude is not set up: offer to do that. */
   offerAgent: boolean;
+  /** Whether the draft in review still goes with the site; null while nobody has looked. */
+  fit: ApiDraft | null;
+  /** Approve was pressed for a draft that was made from an earlier site: is that all right? */
+  sure: boolean;
+  /** The request on screen goes back to this version. `error`: why it did not. */
+  restore: { name: string; error?: string } | null;
+  /** The version that the “Go back” window asks about. */
+  target: Target | null;
   /** The “Add site” window is open. */
   adding: boolean;
   /** The site that the “Remove site” window asks about. */
@@ -187,7 +204,8 @@ export interface Engine {
   submit(text: string): void;
   answer(opt: Option | string): void;
   revise(text: string): void;
-  approve(): void;
+  /** `sure`: also when the site has changed since the preview. */
+  approve(sure?: boolean): void;
   stop(): void;
   newSession(): void;
   rollback(v: number): void;

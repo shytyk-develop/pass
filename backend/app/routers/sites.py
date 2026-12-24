@@ -8,6 +8,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import jobs
 from app.agent_setup import agent_status, confirm_token, enable_agent
 from app.auth import AuthError, check_origin, current_user, get_github_token
 from app.config import get_settings
@@ -15,8 +16,17 @@ from app.db import get_session
 from app.github import GitHubError, client_for, list_installation_repos, list_repos, read_blob
 from app.icons import ICON_LIMIT, KEEP_FOUND, KEEP_MISSING, Icon, picture_type, site_icon
 from app.models import STOPPABLE, AgentRun, Request, RequestStatus, Site, User
-from app.schemas import AgentOut, ReposOut, SiteCreate, SiteOut
-from app.sites import clean_url, own_site
+from app.restore import plan_restore, start_restore
+from app.schemas import (
+    AgentOut,
+    ReposOut,
+    RequestOut,
+    RestorePlan,
+    RestoreStart,
+    SiteCreate,
+    SiteOut,
+)
+from app.sites import clean_url, load_request, own_site
 from app.stacks import add_stacks
 
 logger = logging.getLogger("pass.sites")
@@ -225,6 +235,35 @@ async def set_up_agent(
     `replace` also overwrites a file that the user has changed; without it nothing happens to that.
     """
     return await enable_agent(session, await own_site(session, site_id, user), replace)
+
+
+@router.get("/sites/{site_id}/restore", response_model=RestorePlan)
+async def get_restore(
+    site_id: uuid.UUID,
+    to: uuid.UUID | None = None,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """What going back to a version undoes. Without `to`: to the site as it was before Pass."""
+    return await plan_restore(session, await own_site(session, site_id, user), to)
+
+
+@router.post("/sites/{site_id}/restore", response_model=RequestOut, status_code=202)
+async def restore(
+    site_id: uuid.UUID,
+    body: RestoreStart,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> Request:
+    """Go back to a version. Safe to repeat. Poll GET /requests/{id} for `live`.
+
+    409 `moved`: the site is no longer what GET /sites/{id}/restore described. Ask again.
+    """
+    site = await own_site(session, site_id, user)
+    request_id, new = await start_restore(session, site, body.to, body.head)
+    if new:
+        jobs.start(request_id)
+    return await load_request(session, request_id, user)
 
 
 @router.post("/sites/{site_id}/agent/confirm", response_model=AgentOut)
