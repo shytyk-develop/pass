@@ -4,15 +4,18 @@ import { ui, useWorkspace } from '@/lib/store';
 import { PreviewPanel } from './preview/PreviewPanel';
 import { Toast } from './preview/Toast';
 import { Sidebar } from './sidebar/Sidebar';
+import { AddSiteDialog } from './sites/AddSiteDialog';
 import { ThreadPanel } from './thread/ThreadPanel';
 
 const isTyping = (t: EventTarget | null) =>
   t instanceof HTMLElement && !!t.closest('input, textarea, select, [contenteditable="true"]');
 
 export function Workspace() {
+  const adding = useWorkspace((s) => s.adding);
   // Shortcuts the UI shows: ⌘K / Ctrl+K search, N new request. 1–3 answer an open question from anywhere.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (useWorkspace.getState().adding) return; // the window on top has the keyboard
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         ui.focusSearch();
@@ -56,6 +59,7 @@ export function Workspace() {
       <ThreadPanel />
       <PreviewPanel />
       <Toast />
+      {adding && <AddSiteDialog />}
     </div>
   );
 }

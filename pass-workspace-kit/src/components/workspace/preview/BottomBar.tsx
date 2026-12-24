@@ -1,3 +1,4 @@
+import { ENGINE } from '@/lib/config';
 import { engine, ui } from '@/lib/store';
 import type { BarVM } from '@/lib/view/bar';
 import { ArrowUpRight, Check, Lines, Revert, Spinner } from '../icons';
@@ -58,7 +59,7 @@ export function BottomBar({ bar }: { bar: BarVM }) {
           )}
           {bar.openHref ? (
             <a href={bar.openHref} target="_blank" rel="noopener noreferrer" className={OPEN_SITE}>Open site<ArrowUpRight size={13} /></a>
-          ) : (
+          ) : ENGINE === 'mock' && (
             <button onClick={ui.showLiveSite} className={OPEN_SITE + ' border-0'}>Open site<ArrowUpRight size={13} /></button>
           )}
         </>

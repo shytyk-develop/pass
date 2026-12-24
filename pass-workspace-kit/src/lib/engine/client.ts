@@ -44,12 +44,29 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return (res.status === 204 ? undefined : await res.json()) as T;
 }
 
+/** A line of the site's history, without the events. */
+export type ApiSummary = Pick<ApiRequest, 'id' | 'text' | 'status' | 'created_at'> & { updated_at: string };
+export type ApiSite = {
+  id: string; repo: string; github_repo_id: number; installation_id: number; default_branch: string; production_url: string | null;
+};
+export type ApiRepo = {
+  id: number; installation_id: number; full_name: string; private: boolean; default_branch: string; homepage: string | null; can_write: boolean;
+};
+export type ApiRepos = { repos: ApiRepo[]; install_url: string | null };
+/** An empty production_url means that the site has no address. */
+export type SiteInput = { installation_id: number; repo_id: number; production_url: string };
+
 export type ApiFileChange = { filename: string; additions: number; deletions: number; patch: string | null };
 
 export const client = {
   me: () => call<ApiUser>('/auth/me'),
   logout: () => call<void>('/auth/logout', { method: 'POST' }),
-  createRequest: (text: string) => call<ApiRequest>('/requests', { method: 'POST', body: JSON.stringify({ text }) }),
+  getRepos: () => call<ApiRepos>('/github/repos'),
+  getSites: () => call<ApiSite[]>('/sites'),
+  connectSite: (site: SiteInput) => call<ApiSite>('/sites', { method: 'POST', body: JSON.stringify(site) }),
+  deleteSite: (id: string) => call<void>('/sites/' + encodeURIComponent(id), { method: 'DELETE' }),
+  listRequests: (siteId: string) => call<ApiSummary[]>('/requests?site_id=' + encodeURIComponent(siteId)),
+  createRequest: (siteId: string, text: string) => call<ApiRequest>('/requests', { method: 'POST', body: JSON.stringify({ site_id: siteId, text }) }),
   getRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id)),
   approveRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/approve', { method: 'POST' }),
   getChanges: (id: string) => call<ApiFileChange[]>('/requests/' + encodeURIComponent(id) + '/changes'),

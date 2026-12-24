@@ -27,7 +27,7 @@ function Tabs({ v }: { v: TopBarVM }) {
 function UrlPill({ url }: { url: string }) {
   return (
     <span className="mono mx-auto h-[28px] min-w-[240px] px-[12px] rounded-[8px] bg-surface border border-line-soft inline-flex items-center justify-center gap-[6px] text-[12px] text-muted">
-      <Lock />{url}
+      {url && <Lock />}{url || '—'}
     </span>
   );
 }

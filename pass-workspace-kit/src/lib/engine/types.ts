@@ -1,4 +1,4 @@
-import type { SavedJob } from './api';
+import type { ApiSite, ApiSummary } from './client';
 
 export type StepType = 'read' | 'search' | 'edit' | 'check' | 'warn' | 'run';
 export type Step = { type: StepType; text: string };
@@ -130,8 +130,19 @@ export type WorkspaceState = {
   now: number;
   mc: number;
   lid: number;
-  /** The backend request the api engine follows, so that a reloaded page can pick it up. */
-  job: SavedJob | null;
+  /** Name of the site on screen; siteHost is its address. Empty while no site is connected. */
+  siteName: string;
+
+  // The rest is filled by the api engine only.
+  sites: ApiSite[];
+  siteId: string | null;
+  /** The site's history as the backend keeps it, newest first. */
+  requests: ApiSummary[];
+  /** The request on screen; null for a new one. */
+  openId: string | null;
+  load: 'loading' | 'ready' | { error: string };
+  /** The “Add site” window is open. */
+  adding: boolean;
 };
 
 export interface Engine {
@@ -143,7 +154,7 @@ export interface Engine {
   newSession(): void;
   rollback(v: number): void;
   ingest(event: EngineEvent): void;
-  /** Carry on from the state restored after a page reload. */
+  /** The demo after a page reload: end what was cut off. */
   resume(): void;
   dispose(): void;
 }

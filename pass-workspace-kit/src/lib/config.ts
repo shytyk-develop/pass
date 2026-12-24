@@ -4,26 +4,11 @@
  */
 export const ENGINE: 'api' | 'mock' = process.env.NEXT_PUBLIC_ENGINE === 'api' ? 'api' : 'mock';
 
-const MOCK = ENGINE === 'mock';
-
-const PROD_URL = MOCK ? null : process.env.NEXT_PUBLIC_PROD_URL || process.env.NEXT_PUBLIC_SITE_URL || null;
-
-function domainOf(url: string | null) {
-  try { return url ? new URL(url).host.replace(/^www\./, '') : ''; } catch { return ''; }
-}
-
-/** Domain of the production site. The name and host on screen follow it; the env names are only a fallback. */
-const DOMAIN = domainOf(PROD_URL);
-
-/** Live site the workspace is editing. Preview URLs come from the engine when a draft exists. */
+/** The demo's site. With the real API the sites come from GET /sites: see site.ts. */
 export const SITE = {
-  /** demopass.vercel.app → demopass; a custom domain is shown as is. */
-  name: DOMAIN.replace(/\.vercel\.app$/, '') || process.env.NEXT_PUBLIC_SITE_NAME || (MOCK ? 'Café Linde' : 'Site'),
-  host: DOMAIN || process.env.NEXT_PUBLIC_SITE_HOST || (MOCK ? 'cafe-linde.at' : 'site.example'),
-  /** Production address shown in Live mode (api engine). */
-  prodUrl: PROD_URL,
-  /** Shown in Draft mode until there is a preview; the frame shows the live site then. */
-  previewHost: DOMAIN || process.env.NEXT_PUBLIC_PREVIEW_HOST || (MOCK ? 'draft--cafe-linde.pass.app' : 'draft.pass.app'),
+  name: 'Café Linde',
+  host: 'cafe-linde.at',
+  previewHost: 'draft--cafe-linde.pass.app',
 };
 
 /** The person and team of the demo. With the real API it is whoever signed in: see me() in session.ts. */

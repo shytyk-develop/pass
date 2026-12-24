@@ -12,7 +12,7 @@ export function ThreadPanel() {
   return (
     <section className="flex-[0_1_460px] min-w-[380px] border-r border-line-soft flex flex-col min-h-0">
       <ThreadHeader title={t.threadTitle} chip={t.chip} host={t.siteHost} />
-      <MessageList empty={t.empty} messages={t.messages} />
+      <MessageList empty={t.empty} load={t.load} hasSite={t.hasSite} messages={t.messages} />
       <Composer c={c} />
     </section>
   );

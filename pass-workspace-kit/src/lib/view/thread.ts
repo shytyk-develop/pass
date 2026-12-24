@@ -1,4 +1,5 @@
 // Thread part of renderVals(): messages, status chip, title.
+import { ENGINE } from '../config';
 import { SRC_COLOR } from '../engine/data';
 import type { Card, CardStatus, Message, MessageOf, Option, StepType, WorkspaceState } from '../engine/types';
 import { hm, plural } from '../format';
@@ -191,6 +192,6 @@ export function threadView(s: WorkspaceState, d: Derived) {
     messages,
     chip,
     threadTitle: s.request ? s.request.text : 'New request',
-    siteHost: s.siteHost,
+    siteHost: s.siteHost, load: s.load, hasSite: ENGINE === 'mock' || !!s.siteId,
   };
 }

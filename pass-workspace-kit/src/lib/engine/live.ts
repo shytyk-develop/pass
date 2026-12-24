@@ -16,7 +16,8 @@ export function unfinished(s: WorkspaceState) {
   return !s.cards.some((c) => c.reqId === r.id && (c.status === 'live' || c.status === 'reverted'));
 }
 
-export function createLiveEngine({ get, set }: StoreApi): Engine {
+/** `clock` gives the time of what happens; the api engine sets it back to replay a past request. */
+export function createLiveEngine({ get, set }: StoreApi, clock: () => number = Date.now): Engine {
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   const clearToastTimer = () => { if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; } };
 
@@ -26,7 +27,7 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
 
   const say = (body: MessageBody): number => {
     let id = 0;
-    set((s) => { id = s.mc + 1; return { mc: id, messages: s.messages.concat({ id, t: Date.now(), ...body } as Message) }; });
+    set((s) => { id = s.mc + 1; return { mc: id, messages: s.messages.concat({ id, t: clock(), ...body } as Message) }; });
     return id;
   };
   const author = () => { const p = me(); return { who: p.who, initials: p.initials, avatar: p.avatar }; };
@@ -44,9 +45,9 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
   };
 
   const emit = (src: string, text: string, meta?: LogMeta | null, lvl?: LogLevel) =>
-    set((s) => { const id = s.lid + 1; return { lid: id, logs: s.logs.concat({ id, t: Date.now(), src, text, lvl: lvl || 'info', ...(meta || {}) }) }; });
+    set((s) => { const id = s.lid + 1; return { lid: id, logs: s.logs.concat({ id, t: clock(), src, text, lvl: lvl || 'info', ...(meta || {}) }) }; });
   const group = (text: string) =>
-    set((s) => { const id = s.lid + 1; return { lid: id, logs: s.logs.concat({ id, t: Date.now(), group: true, text }) }; });
+    set((s) => { const id = s.lid + 1; return { lid: id, logs: s.logs.concat({ id, t: clock(), group: true, text }) }; });
   const rmeta = (req?: Request | null): LogMeta => {
     const r = req || get().request;
     return r ? { reqLabel: 'Request #' + r.id + ' · “' + r.text + '”', branch: 'draft/req-' + r.id } : {};
@@ -62,7 +63,7 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
   const reviewing = () => get().ready && mine().some((c) => c.status === 'review');
 
   const toast = (text: string) => {
-    const tag = Date.now();
+    const tag = clock();
     set({ toast: { text, tag } });
     clearToastTimer();
     toastTimer = setTimeout(() => { const t = get().toast; if (t && t.tag === tag) set({ toast: null }); }, 3200);
@@ -71,7 +72,7 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
   const closeThink = () => {
     const th = lastThink();
     if (th && !th.done) {
-      patch(th.id, 'think', (m) => ({ ...m, done: true, shown: m.lines.length, dur: (Date.now() - m.t) / 1000 }));
+      patch(th.id, 'think', (m) => ({ ...m, done: true, shown: m.lines.length, dur: (clock() - m.t) / 1000 }));
     }
   };
 
@@ -133,7 +134,7 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
     const res = s.messages.filter((m) => m.kind === 'result' && m.reqId === s.request?.id).pop();
     if (res) patch(res.id, 'result', (m) => ({ ...m, shipped: v }));
     const tab = keepLogs('preview');
-    const at = Date.now();
+    const at = clock();
     set((st) => ({
       cards: st.cards.map((c) => (ids.includes(c.id) ? { ...c, status: 'live' as const, ver: v } : c)),
       version: v, mode: 'live', tab, asking: false, ready: false, shipping: false, previewUrl: null,
@@ -147,7 +148,7 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
 
   /** Ends the running work: closes thinking and open plan ranges, stops unfinished cards, says why. */
   function halt(text: string) {
-    const now = Date.now();
+    const now = clock();
     set((s) => ({
       messages: s.messages.map((m) => {
         if (m.kind === 'think' && !m.done) return { ...m, done: true, shown: m.lines.length, dur: (now - m.t) / 1000 };
@@ -193,7 +194,7 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
     if (busy() || target >= get().version) return;
     const v = get().version + 1;
     const tab = keepLogs('preview');
-    const at = Date.now();
+    const at = clock();
     const host = get().siteHost;
     set((s) => ({
       now: at,
@@ -222,7 +223,7 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
         const th = lastThink();
         if (!th || th.done) return;
         const lines = event.lines ?? th.lines;
-        patch(th.id, 'think', (m) => ({ ...m, lines, shown: lines.length, done: true, dur: (Date.now() - m.t) / 1000 }));
+        patch(th.id, 'think', (m) => ({ ...m, lines, shown: lines.length, done: true, dur: (clock() - m.t) / 1000 }));
         set({ splitting: false });
         return;
       }
@@ -257,7 +258,7 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
         const c0 = card(event.cardId);
         const plan = lastPlan();
         if (!c0 || !plan) return;
-        const started = Date.now();
+        const started = clock();
         upd(event.cardId, (c) => ({ ...c, status: 'working' }));
         patch(plan.id, 'plan', (m) => ({ ...m, range: { ...m.range, [event.cardId]: { from: c0.log.length, to: null, t0: started, t1: null } } }));
         emit(c0.agent, 'Started · ' + c0.file + ' on ' + (rm.branch || 'draft'), { ...rm, task: c0.title, file: c0.file });
@@ -278,7 +279,7 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
         upd(event.cardId, (c) => ({ ...c, status: 'review' }));
         patch(plan.id, 'plan', (m) => {
           const rg = m.range[event.cardId] || { from: 0, to: null };
-          return { ...m, range: { ...m.range, [event.cardId]: { ...rg, to: len, t1: Date.now() } } };
+          return { ...m, range: { ...m.range, [event.cardId]: { ...rg, to: len, t1: clock() } } };
         });
         emit(c0.agent, 'Done · ' + (rm.branch || 'draft'), { ...rm, task: c0.title, file: c0.file });
         return;
@@ -292,7 +293,7 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
         emit('pass', (plan.revision ? 'Draft updated' : 'Draft ready') + ' waiting for review', rm);
         say({
           kind: 'result', reqId: r.id, planId: plan.id, revision: !!plan.revision,
-          dur: (Date.now() - start) / 1000, warns: event.warns || [], shipped: null,
+          dur: (clock() - start) / 1000, warns: event.warns || [], shipped: null,
           chips: event.chips, checkLabel: event.checkLabel, checkDetail: event.checkDetail,
         });
         set({

@@ -68,6 +68,7 @@ export const Revert = (p: P) => <Stroke d={['M3 12a9 9 0 1 0 3-6.7L3 8', 'M3 3v5
 export const ArrowUp = (p: P) => <Stroke d="M12 19V5M5 12l7-7 7 7" {...p} />;
 export const ArrowUpRight = (p: P) => <Stroke d="M7 17 17 7M8 7h9v9" join={false} {...p} />;
 export const Close = (p: P & { ariaLabel?: string }) => <Stroke d="M18 6 6 18M6 6l12 12" join={false} {...p} />;
+export const ArrowLeft = (p: P) => <Stroke d="M19 12H5M11 6l-6 6 6 6" join={false} {...p} />;
 export const SignOut = (p: P) => <Stroke d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" {...p} />;
 
 export function GitHubMark({ size = 16 }: { size?: number }) {

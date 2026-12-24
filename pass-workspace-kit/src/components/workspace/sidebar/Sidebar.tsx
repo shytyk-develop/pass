@@ -19,7 +19,7 @@ export function Sidebar() {
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto pt-[6px] px-[12px] pb-[12px]">
         <SiteList sites={v.sites} />
-        <RequestHistory history={v.history} empty={v.noHistory} navQ={v.navQ} />
+        <RequestHistory history={v.history} empty={v.noHistory} loading={v.loading} siteName={v.siteName} navQ={v.navQ} />
       </div>
       <AccountRow />
     </nav>

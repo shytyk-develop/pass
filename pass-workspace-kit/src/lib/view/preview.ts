@@ -1,4 +1,4 @@
-import { SITE } from '../config';
+import { ENGINE, SITE } from '../config';
 import type { WorkspaceState } from '../engine/types';
 import { ago } from '../format';
 import type { Derived } from './derive';
@@ -35,7 +35,7 @@ export function previewView(s: WorkspaceState, d: Derived) {
 
   const deploys = s.deployments.slice(0, 4).map((dp, i) => ({
     v: dp.v, label: 'v' + dp.v, title: dp.title, who: dp.who, when: ago(dp.at, s.now), sep: i === 0 ? '0' : '1px solid var(--line-soft)',
-    current: i === 0, canRollback: i > 0 && !working && !s.awaiting,
+    current: i === 0, canRollback: ENGINE === 'mock' && i > 0 && !working && !s.awaiting,
     badgeBg: i === 0 ? 'var(--accent)' : 'var(--surface-2)', badgeFg: i === 0 ? 'var(--on-accent)' : 'var(--muted)',
   }));
 
@@ -48,6 +48,7 @@ export function previewView(s: WorkspaceState, d: Derived) {
       caption,
       empty: !url,
       host: s.siteHost,
+      hasSite: ENGINE === 'mock' || !!s.siteId,
     },
     checks, checksFor, checksColor, deploys, host: s.siteHost,
   };
@@ -72,7 +73,7 @@ export function topBarView(s: WorkspaceState, d: Derived, changesCount: number, 
   return {
     tabPreview: tab('preview'), tabChanges: tab('changes'), tabLogs: tab('logs'),
     changesCount, logStreaming: d.busy, logTotal,
-    url: d.draftOn ? (s.previewUrl ? hostOf(s.previewUrl) : SITE.previewHost) : s.siteHost,
+    url: d.draftOn ? (s.previewUrl ? hostOf(s.previewUrl) : ENGINE === 'mock' ? SITE.previewHost : s.siteHost) : s.siteHost,
     liveBg: !d.draftOn ? 'var(--surface-2)' : 'transparent', liveFg: !d.draftOn ? 'var(--text)' : 'var(--muted)',
     draftBg: d.draftOn ? 'var(--accent-soft)' : 'transparent', draftFg: d.draftOn ? 'var(--accent-text)' : 'var(--muted)',
   };

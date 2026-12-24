@@ -4,10 +4,10 @@ import { ENGINE, SITE } from './config';
 import { idleChecks } from './engine/data';
 import { mockSeed } from './engine/mock-data';
 import { useMockSite } from './engine/mock-site';
-import { createEngine } from './engine';
-import type { LogSrc, Mode, Tab, WorkspaceState } from './engine/types';
+import { createApiEngine } from './engine/api';
+import { createMockEngine } from './engine/mock';
+import type { Engine, LogSrc, Mode, Tab, WorkspaceState } from './engine/types';
 import { focus, scrollPreviewTop } from './focus';
-import { useSession } from './session';
 
 export function fresh(now = Date.now()): WorkspaceState {
   return {
@@ -20,48 +20,32 @@ export function fresh(now = Date.now()): WorkspaceState {
     logs: [],
     checks: idleChecks(),
     previewUrl: null,
-    prodUrl: SITE.prodUrl,
-    siteHost: SITE.host,
+    prodUrl: null,
+    siteName: ENGINE === 'mock' ? SITE.name : '',
+    siteHost: ENGINE === 'mock' ? SITE.host : '',
+    sites: [], siteId: null, requests: [], openId: null, load: ENGINE === 'mock' ? 'ready' : 'loading', adding: false,
     now,
     mc: 0,
     lid: 0,
-    job: null,
     ...(ENGINE === 'mock' ? mockSeed(now) : {}),
   };
 }
 
-/** What survives a page reload. Timers, the typed text and search fields do not. */
+/** What survives a page reload in the demo. Timers, the typed text and search fields do not. */
 const saved = (s: WorkspaceState) => ({
   messages: s.messages, logs: s.logs, cards: s.cards, deployments: s.deployments, history: s.history,
   version: s.version, request: s.request, reqId: s.reqId, next: s.next, mode: s.mode, tab: s.tab,
   awaiting: s.awaiting, ready: s.ready, stopped: s.stopped, previewUrl: s.previewUrl,
   mc: s.mc, lid: s.lid, // last message and log ids: new ones must not repeat them
-  job: s.job,
   mockSite: useMockSite.getState(), // href and the page changes of the mock site
 });
 
-const STORAGE_KEY = 'pass-workspace-v1';
+const NOT_SAVED = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
 
-/** Each signed-in person has their own saved workspace; the demo has the shared one. */
-function storageKey() {
-  const session = useSession.getState();
-  if (session.status !== 'in') return STORAGE_KEY;
-  const key = STORAGE_KEY + ':' + session.user.id;
-  try {
-    // A workspace from before sign-in existed goes to the first person who signs in here.
-    const old = localStorage.getItem(STORAGE_KEY);
-    if (old && !localStorage.getItem(key)) {
-      localStorage.setItem(key, old);
-      localStorage.removeItem(STORAGE_KEY);
-    }
-  } catch { /* blocked storage */ }
-  return key;
-}
-
-// Temporary: the workspace lives in this browser only, until the backend keeps it.
+// The demo's workspace lives in this browser. With the real API the backend keeps everything.
 export const useWorkspace = create<WorkspaceState>()(persist(() => fresh(), {
-  name: STORAGE_KEY,
-  storage: createJSONStorage(() => ({
+  name: 'pass-workspace-v1',
+  storage: createJSONStorage(() => (ENGINE === 'api' ? NOT_SAVED : {
     getItem: (k) => localStorage.getItem(k),
     // A full or blocked storage must not break the running request.
     setItem: (k, v) => { try { localStorage.setItem(k, v); } catch { /* not saved */ } },
@@ -80,7 +64,11 @@ export const useWorkspace = create<WorkspaceState>()(persist(() => fresh(), {
 const get = useWorkspace.getState;
 const set = useWorkspace.setState;
 
-export const engine = createEngine({ get, set });
+// The screen talks to an engine only, and user actions update the store at once. Agent progress (thinking,
+// plans, steps, drafts) arrives through Engine.ingest: from the Pass API, or from the scripted demo.
+/** The real engine with its sites and history; null in the demo. */
+export const api = ENGINE === 'api' ? createApiEngine({ get, set }) : null;
+export const engine: Engine = api ?? createMockEngine({ get, set });
 
 export const ui = {
   setDraft: (draft: string) => set({ draft }),
@@ -111,10 +99,15 @@ export const ui = {
   },
   newRequest: () => { engine.newSession(); focus('composer'); },
   focusSearch: () => focus('search'),
-  tick: () => set({ now: Date.now() }),
+  tick: () => { set({ now: Date.now() }); api?.tick(); },
   rollbackPrev: () => { const p = get().deployments[1]; if (p) engine.rollback(p.v); },
-  /** Load the saved workspace and carry on with its last request. localStorage is read synchronously. */
-  restore: () => { useWorkspace.persist.setOptions({ name: storageKey() }); void useWorkspace.persist.rehydrate(); engine.resume(); },
+  setAdding: (adding: boolean) => set({ adding }),
+  /** Load the workspace: from the backend, or in the demo from localStorage, which is read synchronously. */
+  restore: () => {
+    if (api) { void api.load(); return; }
+    void useWorkspace.persist.rehydrate();
+    engine.resume();
+  },
   /** Stop timers and polling; the saved workspace stays. */
   leave: () => { engine.dispose(); set({ toast: null }); },
 };
