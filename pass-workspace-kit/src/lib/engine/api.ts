@@ -101,6 +101,12 @@ const siteKey = () => { const s = useSession.getState(); return 'pass-site' + (s
 const lastSite = () => { try { return localStorage.getItem(siteKey()); } catch { return null; } };
 const rememberSite = (id: string) => { try { localStorage.setItem(siteKey(), id); } catch { /* not remembered */ } };
 
+/** `replace` overwrites a file that the user has changed. */
+export type AgentStep = 'enable' | 'replace' | 'confirm';
+const AGENT_STEPS: Record<AgentStep, (siteId: string) => Promise<ApiAgent>> = {
+  enable: client.enableAgent, replace: client.replaceAgentFile, confirm: client.confirmAgent,
+};
+
 export type ApiEngine = Engine & {
   /** Sites, then the last opened one with its history. */
   load(): Promise<void>;
@@ -112,7 +118,7 @@ export type ApiEngine = Engine & {
   /** Which Claude gets the next message on the open site. */
   pickModel(model: ClaudeModel): void;
   /** Look at Claude's setup on the open site, or take its next step. The answer is in the store. */
-  askAgent(what?: 'enable' | 'confirm'): Promise<void>;
+  askAgent(what?: AgentStep): Promise<void>;
   /** Now and then: catch up with requests that run in the background. */
   tick(): void;
 };
@@ -528,12 +534,12 @@ export function createApiEngine(store: StoreApi): ApiEngine {
   const notReady = () => { const { agent } = get(); return !!agent && agent.state !== 'ready'; };
   const offer = () => { if (notReady()) set({ offerAgent: true }); };
 
-  async function askAgent(what?: 'enable' | 'confirm') {
+  async function askAgent(what?: AgentStep) {
     const { siteId } = get();
     if (!siteId || (agentBusy && !what)) return; // the answer to a click is on its way
     const n = ++agentTurn;
     if (what) agentBusy = true;
-    const ask: (id: string) => Promise<ApiAgent> = what === 'enable' ? client.enableAgent : what === 'confirm' ? client.confirmAgent : client.getAgent;
+    const ask = what ? AGENT_STEPS[what] : client.getAgent;
     try {
       const agent = await ask(siteId);
       if (n === agentTurn) set({ agent, agentError: '', ...(agent.state === 'ready' ? { offerAgent: false } : {}) });

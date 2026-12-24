@@ -235,12 +235,14 @@ class GitHubClient:
     async def get_pull(self, number: int) -> dict[str, Any]:
         return await self._request("GET", f"/pulls/{number}")
 
-    async def squash_pull(self, number: int, title: str, head_sha: str) -> str:
-        """Squash-merge the pull request at head_sha. Returns the merge commit's sha."""
+    async def merge_pull(
+        self, number: int, title: str, head_sha: str, method: str = "squash"
+    ) -> str:
+        """Merge the pull request at head_sha. Returns the merge commit's sha."""
         data = await self._request(
             "PUT",
             f"/pulls/{number}/merge",
-            json={"merge_method": "squash", "commit_title": title, "sha": head_sha},
+            json={"merge_method": method, "commit_title": title, "sha": head_sha},
         )
         return data["sha"]
 

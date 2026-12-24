@@ -1,10 +1,19 @@
 import asyncio
 from pathlib import Path
 
+import httpx
 import pytest
 
 from app import agent_setup
-from app.agent_setup import API_KEY_SECRET, OAUTH_SECRET, WORKFLOWS, secret_of
+from app.agent_setup import (
+    API_KEY_SECRET,
+    OAUTH_SECRET,
+    VERSIONS,
+    WORKFLOW_PATH,
+    WORKFLOWS,
+    fingerprint,
+    identify,
+)
 from app.config import get_settings
 from tests.conftest import log_in, repo
 from tests.test_sites import ORIGIN, connect, switch_user
@@ -14,10 +23,18 @@ pytestmark = pytest.mark.anyio
 TEMPLATE = (Path(agent_setup.__file__).parent / "templates" / "pass-agent.yml").read_text()
 OAUTH_LINE = "claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}"
 API_KEY_LINE = "anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}"
+EDITED = TEMPLATE.replace("--max-turns 30", "--max-turns 300")
+
+# Every version of the template that Pass has ever put into a repository, without the current one.
+OLD = [f.read_text() for f in sorted((Path(__file__).parent / "old_workflows").glob("*.yml"))]
+
+
+def with_api_key(content: str) -> str:
+    return content.replace(OAUTH_LINE, API_KEY_LINE)
 
 
 @pytest.fixture
-async def agent(client, github) -> str:
+async def agent(client, github, pauses) -> str:
     """The address of a connected site's agent."""
     github.installations["octocat"] = {1: [repo(10, "octocat/a", branch="trunk")]}
     await log_in(client, github)
@@ -34,61 +51,60 @@ async def state(client, url: str) -> str:
     return response.json()["state"]
 
 
-# --- Comparing with the template ----------------------------------------------------------
+# --- Knowing our own file -----------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    "content, secret",
+    "content, kind, secret",
     [
-        (TEMPLATE, OAUTH_SECRET),
-        (TEMPLATE.replace("\n", "\r\n"), OAUTH_SECRET),
-        (TEMPLATE.replace("\n", " \t\n") + "\n\n", OAUTH_SECRET),
-        (TEMPLATE.rstrip("\n"), OAUTH_SECRET),
-        (TEMPLATE.replace(OAUTH_LINE, API_KEY_LINE), API_KEY_SECRET),
-        (TEMPLATE.replace(OAUTH_LINE, API_KEY_LINE).replace("\n", "\r\n"), API_KEY_SECRET),
-        ("", None),
-        (TEMPLATE.replace("--max-turns 30", "--max-turns 300"), None),
-        (TEMPLATE.replace("    steps:", "  steps:"), None),  # indentation means something
-        (TEMPLATE.replace("\n\n", "\n"), None),
-        (TEMPLATE.replace(OAUTH_LINE, "anthropic_api_key: sk-ant-in-the-open"), None),
-        (TEMPLATE.replace(OAUTH_LINE, f"{OAUTH_LINE}\n          {API_KEY_LINE}"), None),
+        (TEMPLATE, "current", OAUTH_SECRET),
+        (TEMPLATE.replace("\n", "\r\n"), "current", OAUTH_SECRET),
+        (TEMPLATE.replace("\n", " \t\n") + "\n\n", "current", OAUTH_SECRET),
+        (TEMPLATE.rstrip("\n"), "current", OAUTH_SECRET),
+        (with_api_key(TEMPLATE), "current", API_KEY_SECRET),
+        (with_api_key(TEMPLATE).replace("\n", "\r\n"), "current", API_KEY_SECRET),
+        (OLD[0].replace("\n", "\r\n"), "old", OAUTH_SECRET),
+        (None, "missing", OAUTH_SECRET),
+        ("", "changed", OAUTH_SECRET),
+        (EDITED, "changed", OAUTH_SECRET),
+        (with_api_key(EDITED), "changed", API_KEY_SECRET),
+        (OLD[2].replace("--max-turns 30", "--max-turns 5"), "changed", OAUTH_SECRET),
+        (TEMPLATE.replace("    steps:", "  steps:"), "changed", OAUTH_SECRET),  # indentation
+        (TEMPLATE.replace("\n\n", "\n"), "changed", OAUTH_SECRET),
+        (TEMPLATE.replace(OAUTH_LINE, "anthropic_api_key: sk-ant-open"), "changed", OAUTH_SECRET),
+        (
+            TEMPLATE.replace(OAUTH_LINE, f"{OAUTH_LINE}\n          {API_KEY_LINE}"),
+            "changed",
+            API_KEY_SECRET,
+        ),
     ],
 )
-def test_comparison(content, secret):
-    assert secret_of(content) == secret
+def test_comparison(content, kind, secret):
+    assert identify(content) == (kind, secret)
 
 
-# --- From “not connected” to “ready” ------------------------------------------------------
+def test_every_version_is_known():
+    """Changed the template? Add its fingerprint to VERSIONS and the old file to old_workflows."""
+    assert [fingerprint(c) for c in [*OLD, TEMPLATE]] == list(VERSIONS)
+    assert [fingerprint(with_api_key(c)) for c in [*OLD, TEMPLATE]] == list(VERSIONS)
+
+
+# --- One click ----------------------------------------------------------------------------
 
 
 async def test_setup_from_start_to_ready(client, github, agent):
-    assert (await client.get(agent)).json() == {
-        "state": "not_connected",
-        "outdated": False,
-        "secret_name": OAUTH_SECRET,
-        "problem": None,
-        "public": True,
-        "pr_number": None,
-        "pr_url": None,
-    }
+    nothing = {"problem": None, "public": True, "pr_number": None, "pr_url": None, "reason": None}
+    fresh = {"state": "not_connected", "secret_name": OAUTH_SECRET, **nothing}
+    assert (await client.get(agent)).json() == fresh
+    assert (await post(client, f"{agent}/confirm")).status_code == 409
 
     created = await post(client, agent)
     assert created.status_code == 200
-    assert created.json() == {
-        "state": "waiting_merge",
-        "outdated": False,
-        "secret_name": OAUTH_SECRET,
-        "problem": None,
-        "public": True,
-        "pr_number": 50,
-        "pr_url": "https://github.com/octocat/a/pull/50",
-    }
-    assert github.workflows == {"trunk": None, "pass/setup": TEMPLATE}
-    assert (await client.get(agent)).json() == created.json()
-    assert (await post(client, f"{agent}/confirm")).status_code == 409  # not merged yet
+    assert created.json() == fresh | {"state": "needs_token"}
+    assert github.workflows == {"trunk": TEMPLATE, "pass/setup": TEMPLATE}
+    assert github.setup_pulls == {50: "merged"}
+    assert [m["merge_method"] for m in github.merges] == ["squash"]
 
-    github.end_setup_pull("merged")
-    assert await state(client, agent) == "needs_token"
     assert (await post(client, f"{agent}/confirm")).json()["state"] == "ready"
     assert (await post(client, f"{agent}/confirm")).json()["state"] == "ready"
     assert await state(client, agent) == "ready"
@@ -98,60 +114,151 @@ async def test_setup_from_start_to_ready(client, github, agent):
     assert github.setup_pulls == {50: "merged"}
 
 
-async def test_asking_again_keeps_the_pull_request(client, github, agent):
-    first = await post(client, agent)
-    assert (await post(client, agent)).json() == first.json()
-    assert github.setup_pulls == {50: "open"}
-
-
 async def test_two_clicks_at_once_open_one_pull_request(client, github, agent):
     answers = await asyncio.gather(*(post(client, agent) for _ in range(4)))
-    assert [a.json()["pr_number"] for a in answers] == [50] * 4
-    assert github.setup_pulls == {50: "open"}
+    assert [a.json()["state"] for a in answers] == ["needs_token"] * 4
+    assert github.setup_pulls == {50: "merged"}
 
 
-async def test_closed_pull_request_can_be_opened_anew(client, github, agent):
-    await post(client, agent)
-    github.end_setup_pull("closed")
-    github.workflows["pass/setup"] = "left from last time"
-    assert await state(client, agent) == "not_connected"
+@pytest.mark.parametrize(
+    "settings, method",
+    [
+        ({"allow_squash_merge": True, "allow_merge_commit": True}, "squash"),
+        ({"allow_squash_merge": False, "allow_merge_commit": True}, "merge"),
+        ({"allow_squash_merge": False, "allow_merge_commit": False}, "rebase"),
+    ],
+)
+async def test_the_repository_says_how_to_merge(client, github, agent, settings, method):
+    github.repo_settings = settings
+    assert (await post(client, agent)).json()["state"] == "needs_token"
+    assert [m["merge_method"] for m in github.merges] == [method]
 
-    assert (await post(client, agent)).json()["pr_number"] == 51
-    assert github.setup_pulls == {50: "closed", 51: "open"}
-    assert github.workflows["pass/setup"] == TEMPLATE
 
-
-async def test_changed_file_is_updated_and_keeps_the_token(client, github, agent):
-    github.workflows["trunk"] = TEMPLATE
-    await post(client, f"{agent}/confirm")
-    github.workflows["trunk"] = TEMPLATE.replace("--max-turns 30", "--max-turns 5")
-    changed = (await client.get(agent)).json()
-    assert (changed["state"], changed["outdated"]) == ("not_connected", True)
-
-    await post(client, agent)
-    github.end_setup_pull("merged")
-    assert github.workflows["trunk"] == TEMPLATE
-    assert await state(client, agent) == "ready"
+async def test_merging_is_tried_again(client, github, agent, pauses):
+    """A new pull request cannot be merged at once, and an answer can get lost."""
+    not_yet = httpx.Response(405, json={"message": "Pull Request is not mergeable"})
+    github.merge_answers = [not_yet, httpx.Response(502), httpx.ReadTimeout("no answer")]
+    assert (await post(client, agent)).json()["state"] == "needs_token"
+    assert github.setup_pulls == {50: "merged"} and len(github.merges) == 1
+    assert pauses == [2.5, 2.5]
 
 
 async def test_setup_from_scratch_asks_for_the_token_again(client, github, agent):
     github.workflows["trunk"] = TEMPLATE
     await post(client, f"{agent}/confirm")
     github.workflows["trunk"] = None
+    assert (await post(client, agent)).json()["state"] == "needs_token"
+
+
+# --- GitHub does not let Pass merge -------------------------------------------------------
+
+CHECKS = "Required status check “build” is expected."
+
+
+async def test_protected_branch(client, github, agent, pauses):
+    github.protected = CHECKS
+    answer = (await post(client, agent)).json()
+    assert (answer["state"], answer["reason"]) == ("blocked", CHECKS)
+    assert answer["pr_url"] == "https://github.com/octocat/a/pull/50"
+    assert sum(pauses) == 15
+    assert github.workflows["trunk"] is None
+
+    later = (await client.get(agent)).json()
+    assert (later["state"], later["pr_number"], later["reason"]) == ("blocked", 50, None)
+
+    # Trying again goes on with the same pull request, whose checks may be done by now.
+    assert (await post(client, agent)).json()["pr_number"] == 50
+    github.protected = ""
+    assert (await post(client, agent)).json()["state"] == "needs_token"
+    assert github.setup_pulls == {50: "merged"}
+
+
+async def test_the_user_can_merge_it_too(client, github, agent):
+    github.protected = CHECKS
     await post(client, agent)
     github.end_setup_pull("merged")
     assert await state(client, agent) == "needs_token"
 
 
+async def test_closed_pull_request_can_be_opened_anew(client, github, agent):
+    github.protected = CHECKS
+    await post(client, agent)
+    github.end_setup_pull("closed")
+    github.workflows["pass/setup"] = "left from last time"
+    assert await state(client, agent) == "not_connected"
+
+    github.protected = ""
+    assert (await post(client, agent)).json()["state"] == "needs_token"
+    assert github.setup_pulls == {50: "closed", 51: "merged"}
+    assert github.workflows["trunk"] == TEMPLATE
+
+
+@pytest.mark.parametrize("what", ["another file", "other content", "other key"])
+async def test_nothing_else_is_merged(client, github, agent, what):
+    """Somebody has pushed to Pass's branch while its pull request was waiting."""
+    github.protected = CHECKS
+    await post(client, agent)
+    github.setup_sha = "pushed-later"
+    if what == "another file":
+        github.setup_files = [WORKFLOW_PATH, "package.json"]
+    else:
+        pushed = EDITED if what == "other content" else with_api_key(TEMPLATE)
+        github.workflows["pass/setup"] = pushed
+
+    github.protected = ""
+    assert (await post(client, agent)).json()["state"] == "needs_token"
+    assert github.setup_pulls == {50: "closed", 51: "merged"}
+    assert github.merges[0]["sha"] == "setup-sha-1"
+    assert github.workflows["trunk"] == TEMPLATE
+
+
+# --- A file that is there already ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("content", OLD)
+async def test_older_file_of_ours_is_no_obstacle(client, github, agent, content):
+    github.workflows["trunk"] = content
+    assert await state(client, agent) == "needs_token"
+    assert (await post(client, f"{agent}/confirm")).json()["state"] == "ready"
+    assert github.setup_pulls == {}  # it is updated before the next run
+
+
+async def test_changed_file_is_replaced_only_on_request(client, github, agent):
+    github.workflows["trunk"] = TEMPLATE
+    await post(client, f"{agent}/confirm")
+    github.workflows["trunk"] = EDITED
+    assert await state(client, agent) == "changed"
+    assert (await post(client, agent)).json()["state"] == "changed"
+    assert github.setup_pulls == {} and github.workflows == {"trunk": EDITED}
+
+    assert (await post(client, f"{agent}?replace=true")).json()["state"] == "ready"  # same token
+    assert github.workflows["trunk"] == TEMPLATE
+
+
+async def test_open_pull_request_is_no_consent_to_replace(client, github, agent):
+    """The user has changed the file after Pass's pull request got stuck."""
+    github.workflows["trunk"], github.protected = OLD[2], CHECKS
+    await post(client, agent)
+    github.workflows["trunk"], github.protected = EDITED, ""
+    answer = (await post(client, agent)).json()
+    assert (answer["state"], answer["pr_number"]) == ("changed", 50)
+    assert github.workflows["trunk"] == EDITED
+
+
 async def test_api_key_clients_keep_their_key(client, github, agent):
     with_key = WORKFLOWS[API_KEY_SECRET]
+    assert with_key == with_api_key(TEMPLATE) != TEMPLATE
     github.workflows["trunk"] = with_key
     found = (await client.get(agent)).json()
     assert (found["state"], found["secret_name"]) == ("needs_token", API_KEY_SECRET)
 
-    github.workflows["trunk"] = with_key.replace("--max-turns 30", "--max-turns 5")
-    await post(client, agent)
-    assert github.workflows["pass/setup"] == with_key
+    github.workflows["trunk"] = with_api_key(OLD[1])
+    assert (await post(client, agent)).json()["secret_name"] == API_KEY_SECRET
+    assert github.workflows["trunk"] == with_key
+
+    github.workflows["trunk"] = with_api_key(EDITED)
+    await post(client, f"{agent}?replace=true")
+    assert github.workflows["trunk"] == with_key
 
 
 # --- Refusals -----------------------------------------------------------------------------
@@ -165,7 +272,7 @@ async def test_missing_workflows_permission_is_explained(client, github, agent):
     assert await state(client, agent) == "not_connected"
 
     github.workflows_allowed = True  # the branch from the first try is in the way of nothing
-    assert (await post(client, agent)).json()["state"] == "waiting_merge"
+    assert (await post(client, agent)).json()["state"] == "needs_token"
 
 
 async def test_only_the_owner_reaches_the_agent(client, github, agent, monkeypatch):

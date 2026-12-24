@@ -154,11 +154,15 @@ async def get_agent(
 @router.post("/sites/{site_id}/agent", response_model=AgentOut)
 async def set_up_agent(
     site_id: uuid.UUID,
+    replace: bool = False,
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """Open a pull request with the workflow file. Asking again returns the same one."""
-    return await enable_agent(session, await own_site(session, site_id, user))
+    """Add the workflow file to the repository, or try that again. Takes up to 20 seconds or so.
+
+    `replace` also overwrites a file that the user has changed; without it nothing happens to that.
+    """
+    return await enable_agent(session, await own_site(session, site_id, user), replace)
 
 
 @router.post("/sites/{site_id}/agent/confirm", response_model=AgentOut)

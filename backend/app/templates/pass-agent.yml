@@ -50,7 +50,9 @@ jobs:
             --model ${{ inputs.model }}
             --max-turns 30
             --permission-mode acceptEdits
-            --allowedTools Read,Edit,Write,Glob,Grep
+            --tools Read,Edit,Write,Glob,Grep
+            --disallowedTools "Bash,WebFetch,WebSearch,Read(./.git/**)"
+            --settings '{"permissions":{"blockReadsOutsideWorkingDirectories":true,"blockWritesOutsideWorkingDirectories":true}}'
 
       - name: Tell Pass why Claude stopped
         if: failure() && steps.claude.outcome == 'failure'
@@ -69,5 +71,15 @@ jobs:
             echo "::notice::Claude made no changes"
             exit 0
           fi
+          # Nothing leaves this runner if an added line looks like a token. The line is never printed.
+          git diff --cached --text --unified=0 --no-color --no-ext-diff --no-textconv > "$RUNNER_TEMP/pass-changes.diff"
+          found=0
+          LC_ALL=C grep -aqE '^\+.*(sk-ant-|ghp_|gho_|ghs_|ghu_|github_pat_)[A-Za-z0-9_-]{10}' "$RUNNER_TEMP/pass-changes.diff" || found=$?
+          rm -f "$RUNNER_TEMP/pass-changes.diff"
+          if [ "$found" -eq 0 ]; then
+            echo "pass-reason: secret_found"
+            exit 1
+          fi
+          [ "$found" -eq 1 ] || exit 1 # the check itself failed
           git commit -m "pass: apply requested changes"
           git push origin "HEAD:${BRANCH}"
