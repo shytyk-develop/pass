@@ -8,7 +8,7 @@ import { createApiEngine } from './engine/api';
 import { createMockEngine } from './engine/mock';
 import type { Action, Engine, LogSrc, Mode, Panel, Target, WorkspaceState } from './engine/types';
 import { focus, showResult } from './focus';
-import { DEFAULT_EFFORT, DEFAULT_MODEL } from './models';
+import { CLAUDE, NO_CHOICE } from './models';
 import { targetNamed } from './site';
 
 /** The Logs window as it opens: the open request, nothing filtered out. */
@@ -29,7 +29,7 @@ export function fresh(now = Date.now()): WorkspaceState {
     siteName: ENGINE === 'mock' ? SITE.name : '',
     siteHost: ENGINE === 'mock' ? SITE.host : '',
     sites: [], siteId: null, requests: [], openId: null, load: ENGINE === 'mock' ? 'ready' : 'loading', adding: false, removing: null,
-    model: DEFAULT_MODEL, effort: DEFAULT_EFFORT, phase: null, agent: null, agentError: '', offerAgent: false, fit: null, sure: false, restore: null, target: null, turning: false, still: 0, warm: null, reloads: {},
+    catalogue: null, choice: NO_CHOICE, worker: CLAUDE, keyFor: null, phase: null, agent: null, agentError: '', offerAgent: false, fit: null, sure: false, restore: null, target: null, turning: false, still: 0, warm: null, reloads: {},
     now,
     mc: 0,
     lid: 0,
@@ -79,8 +79,12 @@ export const engine: Engine = api ?? createMockEngine({ get, set });
 export const ui = {
   setDraft: (draft: string) => set({ draft }),
   setNavQ: (navQ: string) => set({ navQ }),
-  openPanel: (panel: Panel) => set({ panel, ...(panel === 'logs' ? ALL_LINES : {}) }),
+  openPanel: (panel: Panel) => set({ panel, keyFor: null, ...(panel === 'logs' ? ALL_LINES : {}) }),
   togglePanel: (panel: Panel) => { if (get().panel === panel) ui.closePanel(); else ui.openPanel(panel); },
+  /** Show in the Agent window how a provider gets its key. */
+  addKey: (keyFor: string) => set({ panel: 'agent', keyFor }),
+  /** The same in the open window. Empty: close it. */
+  askKey: (keyFor: string) => set({ keyFor }),
   closePanel: () => set({ panel: null }),
   setMode: (mode: Mode) => set({ mode }),
   setOpen: (key: string, value: boolean) => set((s) => ({ open: { ...s.open, [key]: value } })),

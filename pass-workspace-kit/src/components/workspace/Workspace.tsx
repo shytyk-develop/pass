@@ -42,7 +42,7 @@ export function Workspace() {
     return () => clearInterval(id);
   }, []);
 
-  // Look at Claude's setup again when the person comes back from GitHub, where they merge and add the token.
+  // Look at the agents' setup again when the person comes back from GitHub, where they merge and add a key.
   // They may have changed the site there too.
   useEffect(() => {
     const look = () => { if (useWorkspace.getState().siteId) { void api?.askAgent(); void api?.checkFit(); } };

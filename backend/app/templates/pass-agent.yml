@@ -12,49 +12,117 @@ on:
         description: "Draft branch created by Pass"
         required: true
         type: string
+      provider:
+        description: "Who does the work"
+        required: true
+        type: choice
+        options: [claude, openai, gemini]
+        default: claude
+      auth:
+        description: "Which key of Claude's: the API key costs money for each run"
+        required: true
+        type: choice
+        options: [subscription, api_key]
+        default: subscription
       model:
-        description: "Claude model"
+        description: "Model, as the provider calls it"
         required: true
-        type: choice
-        options: [sonnet, opus, haiku]
-        default: sonnet
+        type: string
       effort:
-        description: "How hard Claude thinks"
-        required: true
-        type: choice
-        options: [low, medium, high, xhigh, max]
-        default: medium
+        description: "How hard the model thinks. Empty: it has no such setting"
+        required: false
+        type: string
 
-permissions:
-  contents: write
+# Each job gets only what it needs. The one that runs the agent cannot write to the repository.
+permissions: {}
 
 concurrency:
   group: pass-${{ inputs.branch }}
+
+env:
+  # Looks through the added lines and the file names of a change for keys and tokens, before it leaves the
+  # first job and again before it is saved. It may name the file, but never prints the line.
+  CHECK_FOR_SECRETS: |
+    export LC_ALL=C
+    keys='sk-ant-[A-Za-z0-9_-]{10}|(ghp_|gho_|ghs_|ghu_|github_pat_)[A-Za-z0-9_-]{10}'
+    keys="$keys"'|(^|[^A-Za-z0-9])sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20}|sk-[A-Za-z0-9_-]{20,}T3BlbkFJ'
+    keys="$keys"'|AIza[A-Za-z0-9_-]{35}|(^|[^A-Za-z0-9_-])AQ\.Ab[A-Za-z0-9_-]{20}'
+    added() { git diff --cached --text --unified=0 --no-renames --no-color --no-ext-diff --no-textconv "$@" | grep -a '^+'; }
+    names="$RUNNER_TEMP/pass-names"
+    git diff --cached --name-only --no-renames -z > "$names"
+    found=0
+    tr '\0' '\n' < "$names" | grep -aqE "$keys" || found=$?
+    if [ "$found" -eq 0 ]; then
+      echo "pass-reason: secret_found"
+      exit 1
+    fi
+    [ "$found" -eq 1 ] || exit 1 # the check itself failed
+    found=0
+    added | grep -aE "$keys" > /dev/null || found=$?
+    [ "$found" -ne 1 ] || exit 0
+    [ "$found" -eq 0 ] || exit 1
+    while IFS= read -r -d '' file; do
+      if added -- ":(literal)$file" | grep -aE "$keys" > /dev/null; then
+        echo "pass-reason: secret_found $(printf '%s' "$file" | base64 | tr -d '\n')"
+        exit 1
+      fi
+    done < "$names"
+    echo "pass-reason: secret_found"
+    exit 1
+  MAX_BYTES: "5242880"
+  MAX_FILES: "500"
 
 jobs:
   agent:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      base: ${{ steps.start.outputs.base }}
+      patch: ${{ steps.pack.outputs.patch }}
+      ask_openai: ${{ steps.codex_stopped.outputs.ask }}
     steps:
-      - name: Check branch name
+      - name: Check what Pass asks for
         env:
           BRANCH: ${{ inputs.branch }}
+          MODEL: ${{ inputs.model }}
+          EFFORT: ${{ inputs.effort }}
+          HAS_KEY: >-
+            ${{ (inputs.provider == 'claude' && inputs.auth == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN != '')
+            || (inputs.provider == 'claude' && inputs.auth == 'api_key' && secrets.ANTHROPIC_API_KEY != '')
+            || (inputs.provider == 'openai' && secrets.OPENAI_API_KEY != '')
+            || (inputs.provider == 'gemini' && secrets.GEMINI_API_KEY != '') }}
         run: |
+          LC_ALL=C
           [[ "$BRANCH" =~ ^pass/req-[a-z0-9-]+$ ]] || { echo "::error::Invalid branch name"; exit 1; }
+          [[ "$MODEL" =~ ^[a-z0-9][a-z0-9.-]{0,63}$ ]] || { echo "::error::Invalid model name"; exit 1; }
+          [[ "$EFFORT" =~ ^[a-z]{0,10}$ ]] || { echo "::error::Invalid effort"; exit 1; }
+          [ "$HAS_KEY" = true ] || { echo "pass-reason: no_key"; exit 1; }
 
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.branch }}
+          persist-credentials: false
+
+      # The agent may change Git's own files in the project. The changes are read with this copy instead.
+      - name: Remember the start
+        id: start
+        run: |
+          echo "base=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          cp -R .git "$RUNNER_TEMP/pass-git"
 
       - uses: anthropics/claude-code-action@v1
         id: claude
+        if: inputs.provider == 'claude'
         with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          claude_code_oauth_token: ${{ inputs.auth == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          anthropic_api_key: ${{ inputs.auth == 'api_key' && secrets.ANTHROPIC_API_KEY || '' }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           prompt: ${{ inputs.task }}
           claude_args: |
             --model ${{ inputs.model }}
-            --effort ${{ inputs.effort }}
+            ${{ inputs.effort && format('--effort {0}', inputs.effort) || '' }}
             --max-turns 30
             --permission-mode acceptEdits
             --tools Read,Edit,Write,Glob,Grep
@@ -67,26 +135,221 @@ jobs:
           reason=$(jq -r '([.[] | select(.type == "assistant") | .error // empty] | last) // ([.[] | select(.type == "result") | .subtype // empty] | last) // "unknown"' "$RUNNER_TEMP/claude-execution-output.json" 2>/dev/null | tr -cd 'a-z_' || true)
           echo "pass-reason: ${reason:-unknown}"
 
+      # Codex cannot read files without running commands. They run in its sandbox: the project only, no network.
+      - name: Keep Codex inside the project
+        if: inputs.provider == 'openai'
+        run: |
+          mkdir -p "$RUNNER_TEMP/codex-home"
+          cat > "$RUNNER_TEMP/codex-home/config.toml" <<END
+          approval_policy = "never"
+          web_search = "disabled"
+
+          [projects."$GITHUB_WORKSPACE"]
+          trust_level = "untrusted"
+
+          [permissions.pass]
+          extends = ":workspace"
+
+          [permissions.pass.filesystem]
+          ":root" = "deny"
+          ":minimal" = "read"
+          ":tmpdir" = "deny"
+          ":slash_tmp" = "deny"
+          END
+
+      - uses: openai/codex-action@v1
+        id: codex
+        if: inputs.provider == 'openai'
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          prompt: ${{ inputs.task }}
+          model: ${{ inputs.model }}
+          effort: ${{ inputs.effort }}
+          codex-home: ${{ runner.temp }}/codex-home
+          permission-profile: pass
+          safety-strategy: drop-sudo
+
+      # This machine is not to be trusted with the key any more, so another one asks OpenAI for the reason.
+      - name: Tell Pass that Codex stopped
+        id: codex_stopped
+        if: failure() && steps.codex.outcome == 'failure'
+        run: |
+          echo "ask=true" >> "$GITHUB_OUTPUT"
+          echo "pass-reason: unknown"
+
+      # Settings in this folder cannot be changed by the project: files only, no commands, no network.
+      - name: Keep Gemini inside the project
+        if: inputs.provider == 'gemini'
+        env:
+          MODEL: ${{ inputs.model }}
+          EFFORT: ${{ inputs.effort }}
+        run: |
+          sudo mkdir -p /etc/gemini-cli
+          jq -n --arg model "$MODEL" --arg effort "$EFFORT" '{
+            tools: {core: ["read_file", "list_directory", "glob", "grep_search", "write_file", "replace"]},
+            hooksConfig: {enabled: false},
+            skills: {enabled: false},
+            admin: {mcp: {enabled: false}},
+            advanced: {ignoreLocalEnv: true},
+            security: {auth: {selectedType: "gemini-api-key"}},
+            privacy: {usageStatisticsEnabled: false},
+            general: {enableAutoUpdate: false},
+            model: {maxSessionTurns: 60}
+          } + if $effort == "" then {} else {
+            modelConfigs: {customOverrides: [{
+              match: {model: $model},
+              modelConfig: {generateContentConfig: {thinkingConfig: {thinkingLevel: ($effort | ascii_upcase)}}}
+            }]}
+          } end' | sudo tee /etc/gemini-cli/settings.json > /dev/null
+
+      # Both versions are fixed: the settings above and the list of the action's own files below go with them.
+      - uses: google-github-actions/run-gemini-cli@v0.1.22
+        id: gemini
+        if: inputs.provider == 'gemini'
+        env:
+          GEMINI_CLI_TRUST_WORKSPACE: "true"
+        with:
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+          gemini_cli_version: 0.74.1
+          gemini_model: ${{ inputs.model }}
+          prompt: ${{ inputs.task }}
+
+      - name: Tell Pass why Gemini stopped
+        if: failure() && steps.gemini.outcome == 'failure'
+        env:
+          ERROR: ${{ steps.gemini.outputs.error }}
+        run: |
+          words='API_KEY_INVALID|UNAUTHENTICATED|PERMISSION_DENIED|RESOURCE_EXHAUSTED|NOT_FOUND|UNAVAILABLE|INTERNAL|DEADLINE_EXCEEDED'
+          words="$words"'|limit: 0\b|reported as leaked|[Bb]illing|[Pp]repay|"(code|status)": ?[0-9]{2,3}\b'
+          found=$(printf '%s' "$ERROR" | LC_ALL=C grep -oE "$words" | tr 'A-Z' 'a-z' | sed -E 's/^"[a-z]+": ?//; s/[^a-z0-9]+/_/g' | sort -u | tr '\n' ',' || true)
+          echo "pass-reason: gemini ${found:-unknown}"
+
+      - name: Pack the changes
+        id: pack
+        env:
+          PROVIDER: ${{ inputs.provider }}
+        run: |
+          export GIT_DIR="$RUNNER_TEMP/pass-git" GIT_WORK_TREE="$GITHUB_WORKSPACE"
+          git add -A
+          if [ "$PROVIDER" = gemini ]; then
+            # The action itself puts these into the project. What the agent has changed there stays in, and
+            # is refused in the next job.
+            for theirs in "$RUNNER_TEMP"/../_actions/google-github-actions/run-gemini-cli/v0.1.22/.github/commands/*; do
+              ours=".gemini/commands/${theirs##*/}"
+              if cmp -s "$theirs" "$ours"; then git reset -q HEAD -- "$ours"; fi
+            done
+            git reset -q HEAD -- gemini-artifacts/stdout.log gemini-artifacts/stderr.log gemini-artifacts/telemetry.log
+          fi
+          if git diff --cached --quiet; then
+            echo "::notice::The agent made no changes"
+            exit 0
+          fi
+          # Anyone can download the files of a run in a public repository.
+          bash -ec "$CHECK_FOR_SECRETS"
+          git diff --cached --binary --full-index --no-renames --no-color --no-ext-diff --no-textconv > "$RUNNER_TEMP/pass.patch"
+          if [ "$(wc -c < "$RUNNER_TEMP/pass.patch")" -gt "$MAX_BYTES" ]; then
+            echo "pass-reason: too_large"
+            exit 1
+          fi
+          echo "patch=yes" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.pack.outputs.patch == 'yes'
+        with:
+          name: pass-changes
+          path: ${{ runner.temp }}/pass.patch
+          if-no-files-found: error
+          retention-days: 1
+
+  # Takes nothing for granted that comes from the first job, runs nothing from it, and has no key of a model.
+  save:
+    needs: agent
+    if: needs.agent.outputs.patch == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.agent.outputs.base }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: pass-changes
+          path: ${{ runner.temp }}/pass-changes
+
       - name: Save changes to the draft branch
         env:
           BRANCH: ${{ inputs.branch }}
         run: |
+          patch="$RUNNER_TEMP/pass-changes/pass.patch"
+          refuse() { # the reason and, if there is one, the file
+            echo "pass-reason: $1${2:+ $(printf '%s' "$2" | base64 | tr -d '\n')}"
+            exit 1
+          }
+          check_name() {
+            shopt -s nocasematch
+            case "/$1/" in
+              //* | */../* | */./*) refuse outside "$1" ;;
+              */.git/*) refuse git_file "$1" ;;
+              /.github/workflows/*) refuse workflow_file "$1" ;;
+              */.claude/* | */.codex/* | */.gemini/* | */.agents/* | */.mcp.json/* | /gemini-artifacts/*) refuse agent_settings "$1" ;;
+            esac
+            shopt -u nocasematch
+          }
+
+          if [ -L "$patch" ] || [ ! -f "$patch" ]; then refuse broken_patch; fi
+          if [ "$(wc -c < "$patch")" -gt "$MAX_BYTES" ]; then refuse too_large; fi
+
+          # First by what the patch says, for a reason with a name in it.
+          git apply --numstat -z "$patch" > "$RUNNER_TEMP/pass-numstat" || refuse broken_patch
+          count=0
+          while IFS=$'\t' read -r -d '' _ _ file; do
+            count=$((count + 1))
+            check_name "$file"
+          done < "$RUNNER_TEMP/pass-numstat"
+          if [ "$count" -gt "$MAX_FILES" ]; then refuse too_many_files; fi
+
+          # Then by what Git makes of it. Nothing is written into the project's folder.
+          git config core.hooksPath /dev/null
+          git config core.protectHFS true
+          git config core.protectNTFS true
+          git apply --cached --whitespace=nowarn "$patch" || refuse broken_patch
+          git diff --cached --raw --no-renames --no-abbrev -z > "$RUNNER_TEMP/pass-raw"
+          while IFS= read -r -d '' change && IFS= read -r -d '' file; do
+            check_name "$file"
+            read -r _ mode _ <<< "$change"
+            case "$mode" in
+              100644 | 100755 | 000000) ;; # a file, or a file that is gone
+              *) refuse link "$file" ;; # a symbolic link or another repository
+            esac
+          done < "$RUNNER_TEMP/pass-raw"
+          bash -ec "$CHECK_FOR_SECRETS"
+
           git config user.name "${GITHUB_ACTOR}"
           git config user.email "${GITHUB_ACTOR_ID}+${GITHUB_ACTOR}@users.noreply.github.com"
-          git add -A
-          if git diff --cached --quiet; then
-            echo "::notice::Claude made no changes"
-            exit 0
-          fi
-          # Nothing leaves this runner if an added line looks like a token. The line is never printed.
-          git diff --cached --text --unified=0 --no-color --no-ext-diff --no-textconv > "$RUNNER_TEMP/pass-changes.diff"
-          found=0
-          LC_ALL=C grep -aqE '^\+.*(sk-ant-|ghp_|gho_|ghs_|ghu_|github_pat_)[A-Za-z0-9_-]{10}' "$RUNNER_TEMP/pass-changes.diff" || found=$?
-          rm -f "$RUNNER_TEMP/pass-changes.diff"
-          if [ "$found" -eq 0 ]; then
-            echo "pass-reason: secret_found"
-            exit 1
-          fi
-          [ "$found" -eq 1 ] || exit 1 # the check itself failed
-          git commit -m "pass: apply requested changes"
-          git push origin "HEAD:${BRANCH}"
+          git commit -q -m "pass: apply requested changes"
+          git push origin "HEAD:refs/heads/${BRANCH}"
+
+  # Codex does not say why OpenAI refused. One tiny request tells, on a clean machine without the project.
+  ask_openai:
+    name: Ask OpenAI what went wrong
+    needs: agent
+    if: failure() && needs.agent.outputs.ask_openai == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Send a tiny request
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          MODEL: ${{ inputs.model }}
+        run: |
+          answer="$RUNNER_TEMP/answer.json"
+          status=$(jq -n --arg model "$MODEL" '{model: $model, input: "Hi", max_output_tokens: 16, store: false}' |
+            curl -sS --max-time 60 -o "$answer" -w '%{http_code}' -H 'Content-Type: application/json' \
+              --config <(printf 'header = "Authorization: Bearer %s"\n' "${OPENAI_API_KEY//[[:space:]]/}") \
+              --data-binary @- https://api.openai.com/v1/responses) || status=000
+          code=$(jq -r '[.error.code?, .error.type?] | map(strings) | join(",")' "$answer" 2>/dev/null | tr -cd 'a-z0-9_,' || true)
+          echo "pass-reason: openai ${status}${code:+,$code}"

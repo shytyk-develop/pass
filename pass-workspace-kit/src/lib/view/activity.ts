@@ -4,6 +4,7 @@
 // passed”), because nobody has checked that. When the next real step arrives, they make way for it, so a finished task
 // keeps the real steps only. They are not in Logs either.
 // Everything is worked out from the seed and the time: after a reload the same request goes on with the same lines.
+import { isScripted, whoOf } from '../engine/data';
 import type { Card, MessageOf, Stage, StepType, WorkspaceState } from '../engine/types';
 import type { StepVM } from './thread';
 
@@ -11,13 +12,17 @@ type Line = readonly [StepType, string];
 type Topic = { words: RegExp; look: Line[]; make: Line[] };
 
 export type Span = { stage: Stage; from: number; to: number | null };
-export type Track = { seed: string; text: string; /** Expected seconds of Claude's work. */ pace: number; spans: Span[]; running: boolean };
+export type Track = { seed: string; text: string; /** The agent: “Codex”. */ who: string; /** Expected seconds of its work. */ pace: number; spans: Span[]; running: boolean };
 export type Row = StepVM & { key: string; gone: boolean };
 
 /** Finished lines that stay above the running one. */
 const KEPT = 3;
 /** Without news from GitHub for this long, the machine is taken to be ready. */
 const SETUP_SECONDS = 20;
+
+/** Stands for the agent's name in a line. */
+const NAME = '{agent}';
+const named = (text: string, who: string) => text.replace(NAME, who);
 
 // --- The lines ----------------------------------------------------------------------------
 
@@ -34,7 +39,7 @@ const STAGES: Record<Exclude<Stage, 'work'>, { first: Line[][]; wait: Line[] }> 
     first: [
       [['run', 'Starting a clean machine'], ['run', 'Setting up a workspace'], ['run', 'Preparing a fresh environment']],
       [['read', 'Downloading the project'], ['read', 'Getting the draft branch'], ['read', 'Copying the repository']],
-      [['run', 'Getting the tools ready'], ['run', 'Getting Claude ready'], ['run', 'Finishing the setup']],
+      [['run', 'Getting the tools ready'], ['run', 'Getting {agent} ready'], ['run', 'Finishing the setup']],
     ],
     wait: [],
   },
@@ -63,7 +68,7 @@ const STAGES: Record<Exclude<Stage, 'work'>, { first: Line[][]; wait: Line[] }> 
   },
 };
 
-const START: Line[] = [['read', 'Reading the request'], ['read', 'Going through the task'], ['read', 'Taking in the request'], ['run', 'Handing the request to Claude'], ['read', 'Working out what is being asked']];
+const START: Line[] = [['read', 'Reading the request'], ['read', 'Going through the task'], ['read', 'Taking in the request'], ['run', 'Handing the request to {agent}'], ['read', 'Working out what is being asked']];
 
 const LOOK: Line[] = [
   ['search', 'Analyzing the project'], ['read', 'Looking around the project'], ['search', 'Finding where to start'], ['read', 'Learning how the site is built'],
@@ -92,7 +97,7 @@ const LONGER: Line[] = [
   ['run', 'This one takes a little longer'], ['run', 'Still on it'], ['edit', 'Working on the harder part'], ['read', 'Going back over the code'],
   ['run', 'Thinking it through again'], ['edit', 'Making another pass'], ['search', 'Digging deeper'], ['run', 'Taking the time to do it well'],
   ['edit', 'Reworking a part of it'], ['read', 'Taking a second look'], ['run', 'Bigger changes need more time'], ['search', 'Following one more lead'],
-  ['edit', 'Carrying on with the edits'], ['run', 'Claude is still working'], ['read', 'Rereading a tricky spot'], ['edit', 'Bringing it all together'],
+  ['edit', 'Carrying on with the edits'], ['run', '{agent} is still working'], ['read', 'Rereading a tricky spot'], ['edit', 'Bringing it all together'],
 ];
 
 // Words are looked for in English and Russian. `\b` does not work next to Cyrillic letters.
@@ -195,7 +200,7 @@ function* forever(pool: Line[], roll: () => number, seconds: () => number): Gene
   }
 }
 
-/** Claude's work: look, plan, make, go over it. Each part gets its share of the expected time. */
+/** The agent's work: look, plan, make, go over it. Each part gets its share of the expected time. */
 function* work(t: Track, roll: () => number): Generator<Timed> {
   const topics = shuffled(TOPICS.filter((x) => x.words.test(t.text)), roll).slice(0, 2);
   // What the request is about comes early among the general lines, but not always first.
@@ -231,7 +236,7 @@ function* script(t: Track, stage: Stage, roll: () => number): Generator<Timed> {
   for (const group of first) {
     yield { line: group[Math.floor(roll() * group.length)], seconds: stage === 'setup' ? SETUP_SECONDS / first.length : 3 + roll() * 2.5 };
   }
-  // The checkout was not reported, so Claude has to be at work by now.
+  // The checkout was not reported, so the agent has to be at work by now.
   if (stage === 'setup') yield* work(t, roll);
   else yield* forever(wait, roll, () => 5 + roll() * 4);
 }
@@ -242,7 +247,7 @@ function begun(t: Track, index: number, at: number): Line[] {
   const out: Line[] = [];
   let left = (at - from) / 1000;
   for (const { line, seconds } of script(t, stage, dice(t.seed + ':' + stage))) {
-    out.push(line);
+    out.push([line[0], named(line[1], t.who)]);
     left -= seconds;
     if (left < 0) break;
   }
@@ -252,7 +257,7 @@ function begun(t: Track, index: number, at: number): Line[] {
 /** Whether the line that is running now is about changing the project: the ones with a pencil. */
 export function changingAt(t: Track, now: number): boolean {
   const last = t.spans.length - 1;
-  // Later on the pencil stands for collecting the changes, when Claude is done with them.
+  // Later on the pencil stands for collecting the changes, when the agent is done with them.
   return t.running && ['setup', 'work'].includes(t.spans[last].stage) && begun(t, last, now).pop()?.[0] === 'edit';
 }
 
@@ -302,10 +307,10 @@ export const elapsed = (t: Track, now: number) => {
   return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 };
 
-/** Claude's task in a plan, stage by stage. Undefined: another agent, whose steps say it all. */
+/** The agent's task in a plan, stage by stage. Undefined: an agent whose steps say it all. */
 export function trackOf(s: WorkspaceState, plan: MessageOf<'plan'>, card: Card): Track | undefined {
   const range = plan.range[card.id];
-  if (card.agent !== 'claude' || !range) return undefined;
+  if (isScripted(card.agent) || !range) return undefined;
   const spans: Span[] = [{ stage: 'queue', from: plan.t, to: null }];
   const next = (stage: Stage, from: number) => {
     spans[spans.length - 1].to = from;
@@ -319,10 +324,10 @@ export function trackOf(s: WorkspaceState, plan: MessageOf<'plan'>, card: Card):
   if (!running) spans[spans.length - 1].to = range.t1 ?? plan.t;
   // Counted, because ids of messages are different after a reload.
   const nth = s.messages.filter((m) => m.kind === 'plan' && m.id < plan.id).length;
-  return { seed: s.openId + ':' + nth, text: card.title, pace: range.pace ?? 90, spans, running };
+  return { seed: s.openId + ':' + nth, text: card.title, who: whoOf(card.agent), pace: range.pace ?? 90, spans, running };
 }
 
-/** Claude's task that is running now. */
+/** The agent's task that is running now. */
 export function runningTrack(s: WorkspaceState): Track | undefined {
   const plan = s.messages.filter((m) => m.kind === 'plan').pop();
   if (!plan) return undefined;
@@ -330,8 +335,9 @@ export function runningTrack(s: WorkspaceState): Track | undefined {
 }
 
 /** What Pass does before the run exists, in the order it does it. */
-export const BEFORE: [seconds: number, text: string][] = [
-  [0, 'Reading the request…'], [3, 'Preparing a draft branch…'], [7, 'Asking GitHub to start Claude…'], [14, 'Waiting for GitHub to answer…'],
+const BEFORE: [seconds: number, text: string][] = [
+  [0, 'Reading the request…'], [3, 'Preparing a draft branch…'], [7, 'Asking GitHub to start {agent}…'], [14, 'Waiting for GitHub to answer…'],
 ];
+export const before = (who: string) => BEFORE.map(([, text]) => named(text, who));
 /** Which of them it is by now. */
 export const beforeRun = (since: number, now: number) => BEFORE.filter(([s]) => s * 1000 <= Math.max(0, now - since)).length - 1;

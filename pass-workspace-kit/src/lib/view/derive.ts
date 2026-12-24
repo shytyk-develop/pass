@@ -1,10 +1,14 @@
 import type { ApiStatus } from '../engine/client';
 import type { WorkspaceState } from '../engine/types';
+import { agentName } from '../models';
 
 /** What the backend is busy with, as the screen says it. */
 const PHASE: Partial<Record<ApiStatus, string>> = {
-  queued: 'Queued', working: 'Claude is working', building: 'Building the preview',
+  queued: 'Queued', building: 'Building the preview',
 };
+
+/** Who works on the request on screen, or did last: “Codex”. */
+export const workerName = (s: WorkspaceState) => agentName(s.catalogue, s.worker);
 
 export function derive(s: WorkspaceState) {
   const r = s.request;
@@ -18,7 +22,7 @@ export function derive(s: WorkspaceState) {
   const draftOn = s.mode === 'draft';
   const hasDraftChanges = reviewing || (draftOn && review.length > 0);
 
-  const phase = !busy || s.shipping ? undefined : s.phase ? PHASE[s.phase] : undefined;
+  const phase = !busy || s.shipping ? undefined : s.phase === 'working' ? workerName(s) + ' is working' : s.phase ? PHASE[s.phase] : undefined;
 
   return { phase, mine, busy, working, queued, review, reviewing, thinkingNow, draftOn, hasDraftChanges };
 }

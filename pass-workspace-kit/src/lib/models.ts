@@ -1,46 +1,63 @@
-/** ClaudeModel in backend/app/models.py. */
-export type ClaudeModel = 'haiku' | 'sonnet' | 'opus';
-/** ClaudeEffort there: how hard Claude thinks. */
-export type ClaudeEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+// Who can work on a site. The list itself is in backend/app/providers.py and comes with GET /agents: a new model
+// needs no change here.
+import type { ApiAgent } from './engine/client';
 
-type Named<T> = { id: T; name: string; hint: string };
+/** How hard a model thinks. */
+export type Effort = { id: string; name: string; hint: string };
+/** `efforts`: ids, the least first; empty when the model has no such setting. `effort`: the usual one. */
+export type Model = { id: string; name: string; hint: string; efforts: string[]; effort: string };
+/** A secret of the repository. Pass knows its name only. `note`: what one should know before using it. */
+export type Key = { auth: string; secret: string; name: string; billing: string; note: string; get_url: string | null };
+/** `agent`: who does the work, as the chat calls it. The first key and `model` are the usual ones. */
+export type Provider = { id: string; name: string; agent: string; keys: Key[]; models: Model[]; model: string };
+export type Catalogue = { providers: Provider[]; efforts: Effort[] };
 
-/** In the order in which a click goes through them. */
-export const MODELS: Named<ClaudeModel>[] = [
-  { id: 'sonnet', name: 'Sonnet', hint: 'most changes' },
-  { id: 'opus', name: 'Opus', hint: 'complex work, uses limits faster' },
-  { id: 'haiku', name: 'Haiku', hint: 'small edits' },
-];
-/** The least is first. */
-export const EFFORTS: Named<ClaudeEffort>[] = [
-  { id: 'low', name: 'Low', hint: 'quick and cheap' },
-  { id: 'medium', name: 'Medium', hint: 'most changes' },
-  { id: 'high', name: 'High', hint: 'thinks longer' },
-  { id: 'xhigh', name: 'xHigh', hint: 'hard tasks, slower' },
-  { id: 'max', name: 'Max', hint: 'as hard as it can, uses the most' },
-];
-export const DEFAULT_MODEL: ClaudeModel = 'sonnet';
-export const DEFAULT_EFFORT: ClaudeEffort = 'medium';
+/** What a message goes with. `effort` is empty for a model without that setting. */
+export type Choice = { provider: string; model: string; effort: string };
 
-export const modelName = (id: ClaudeModel) => MODELS.find((m) => m.id === id)?.name ?? id;
+/** Who worked before there was a choice. */
+export const CLAUDE = 'claude';
+export const NO_CHOICE: Choice = { provider: CLAUDE, model: '', effort: '' };
 
-/** What was picked last for a site, in this browser. Every person has their own id for a site. */
-const modelKey = (siteId: string) => 'pass-model:' + siteId;
-const effortKey = (siteId: string) => 'pass-effort:' + siteId;
+export const providerOf = (list: Catalogue | null, id: string) => list?.providers.find((p) => p.id === id);
+export const modelOf = (list: Catalogue | null, { provider, model }: Choice) => providerOf(list, provider)?.models.find((m) => m.id === model);
+/** The levels of a model, the least first. */
+export const effortsOf = (list: Catalogue | null, model: Model | undefined) => list?.efforts.filter((e) => model?.efforts.includes(e.id)) ?? [];
 
-function last<T extends string>(key: string, list: Named<T>[], otherwise: T): T {
-  try {
-    const saved = localStorage.getItem(key);
-    return list.find((x) => x.id === saved)?.id ?? otherwise;
-  } catch { return otherwise; }
+/** “Codex”. The demo has no list. */
+export const agentName = (list: Catalogue | null, provider: string) => (list ? providerOf(list, provider)?.agent ?? 'The agent' : 'Claude');
+/** “Claude Sonnet”, “Codex GPT-6.2 Sol”, “Gemini 4 Neon”. No model: from before it could be chosen. */
+export function fullName(list: Catalogue | null, provider: string, model: string | null): string {
+  const agent = agentName(list, provider);
+  const name = model && (providerOf(list, provider)?.models.find((m) => m.id === model)?.name ?? model);
+  return !name ? agent : name.startsWith(agent) ? name : agent + ' ' + name;
 }
-const remember = (key: string, id: string) => { try { localStorage.setItem(key, id); } catch { /* not remembered */ } };
 
-/** What the next message on a site goes with. */
-export const lastPick = (siteId: string) => ({ model: last(modelKey(siteId), MODELS, DEFAULT_MODEL), effort: last(effortKey(siteId), EFFORTS, DEFAULT_EFFORT) });
-export const rememberModel = (siteId: string, model: ClaudeModel) => remember(modelKey(siteId), model);
-export const rememberEffort = (siteId: string, effort: ClaudeEffort) => remember(effortKey(siteId), effort);
+/** Pass's file is in the repository, so a key is all that can be missing. */
+export const hasFile = (agent: ApiAgent) => agent.state === 'ready' || agent.state === 'needs_token';
+export const siteKey = (agent: ApiAgent | null, provider: string) => agent?.providers.find((p) => p.id === provider);
+/** What keeps a provider from working on the site, so far as anybody has looked. */
+export const missing = (agent: ApiAgent | null, provider: string) => (!agent ? null : !hasFile(agent) ? 'file' : siteKey(agent, provider)?.ready ? null : 'key');
+/** A subscription comes with a token. */
+export const keyWord = (auth: string | undefined) => (auth === 'subscription' ? 'token' : 'key');
 
-export function forgetPick(siteId: string) {
-  try { for (const key of [modelKey, effortKey]) localStorage.removeItem(key(siteId)); } catch { /* nothing to forget */ }
+/** The usual model of a provider, or the given one, with its usual effort. `effort` is kept if the model has it. */
+export function choiceOf(list: Catalogue | null, provider: string, model?: string, effort?: string): Choice {
+  const known = providerOf(list, provider) ?? list?.providers[0];
+  const m = known?.models.find((x) => x.id === model) ?? known?.models.find((x) => x.id === known.model);
+  return known && m ? { provider: known.id, model: m.id, effort: effort && m.efforts.includes(effort) ? effort : m.effort } : NO_CHOICE;
+}
+
+/** What was chosen last for a site, in this browser. Every person has their own id for a site. */
+const KEYS = { provider: (siteId: string) => 'pass-provider:' + siteId, model: (siteId: string) => 'pass-model:' + siteId, effort: (siteId: string) => 'pass-effort:' + siteId };
+const saved = (key: string) => { try { return localStorage.getItem(key) ?? undefined; } catch { return undefined; } };
+
+/** A model without a provider was saved when there was only Claude. */
+export const lastChoice = (siteId: string, list: Catalogue | null) => choiceOf(list, saved(KEYS.provider(siteId)) ?? CLAUDE, saved(KEYS.model(siteId)), saved(KEYS.effort(siteId)));
+export const hasChosen = (siteId: string) => !!(saved(KEYS.provider(siteId)) ?? saved(KEYS.model(siteId)));
+export function rememberChoice(siteId: string, choice: Choice) {
+  try { for (const part of ['provider', 'model', 'effort'] as const) localStorage.setItem(KEYS[part](siteId), choice[part]); } catch { /* not remembered */ }
+}
+export function forgetChoice(siteId: string) {
+  try { for (const key of Object.values(KEYS)) localStorage.removeItem(key(siteId)); } catch { /* nothing to forget */ }
 }

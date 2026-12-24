@@ -21,7 +21,7 @@ export const Veil = ({ on, className = 'inset-0', children }: { on: boolean; cla
 );
 
 /** Rows of the history. */
-export const HistoryBones = () => [128, 92, 148, 108].map((w, i) => <div key={i} className="h-[34px] px-[8px] flex items-center justify-between"><Bone w={w} h={8} /><Bone w={24} h={8} /></div>);
+export const HistoryBones = () => [128, 92, 148].map((w, i) => <div key={i} className="h-[48px] px-[8px] flex items-center justify-between"><span className="flex flex-col gap-[8px]"><Bone w={w} h={8} /><Bone w={72} h={6} /></span><Bone w={24} h={8} /></div>);
 
 /** A message and its answer. */
 export const ChatBones = () => (

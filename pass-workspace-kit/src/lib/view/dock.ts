@@ -3,6 +3,7 @@ import { ENGINE } from '../config';
 import type { ApiAgent } from '../engine/client';
 import type { LogLine, Panel, WorkspaceState } from '../engine/types';
 import { plural } from '../format';
+import { hasFile, keyWord, missing, providerOf, siteKey } from '../models';
 import type { Track } from './activity';
 import type { Derived } from './derive';
 import { requestLogs } from './logs';
@@ -23,23 +24,24 @@ const said = (step: PathStep): Said => ({
 });
 
 const SETUP: Record<Exclude<ApiAgent['state'], 'ready' | 'needs_token'>, string> = {
-  not_connected: 'Enable Claude', changed: 'File changed', blocked: 'Blocked by GitHub',
+  not_connected: 'Enable it', changed: 'File changed', blocked: 'Blocked by GitHub',
 };
 
-function claudeCell(s: WorkspaceState, path: Path | null): Said {
-  const running = path?.claude.state === 'run';
+function agentCell(s: WorkspaceState, path: Path | null): Said {
+  const running = path?.agent.state === 'run';
   if (ENGINE === 'api' && !running) {
     if (!s.siteId) return { state: 'idle', value: 'No site' };
     if (!s.agent) return s.agentError ? { state: 'bad', value: 'No answer' } : { state: 'run', value: 'Checking' };
-    if (s.agent.state === 'needs_token') {
-      const it = s.agent.secret_name === 'ANTHROPIC_API_KEY' ? 'key' : 'token';
-      const { problem } = s.agent;
-      if (problem) return { state: 'bad', value: problem === 'missing' ? 'No ' + it + ' found' : 'Bad ' + it };
-      return { state: 'warn', value: 'Add your ' + it };
+    if (!hasFile(s.agent)) return { state: 'warn', value: SETUP[s.agent.state as keyof typeof SETUP] };
+    if (missing(s.agent, s.choice.provider)) {
+      // The chosen one can't work. Another one may, but that is for the person to say.
+      const mine = siteKey(s.agent, s.choice.provider);
+      const it = keyWord(mine?.auth);
+      if (mine?.problem) return { state: 'bad', value: mine.problem === 'missing' ? 'No ' + it + ' found' : 'Bad ' + it };
+      return { state: 'warn', value: s.agent.state === 'ready' ? 'No ' + (providerOf(s.catalogue, s.choice.provider)?.name ?? '') + ' ' + it : 'Add a key' };
     }
-    if (s.agent.state !== 'ready') return { state: 'warn', value: SETUP[s.agent.state] };
   }
-  return path && path.claude.state !== 'done' ? said(path.claude) : { state: 'ok', value: 'Ready' };
+  return path && path.agent.state !== 'done' ? said(path.agent) : { state: 'ok', value: 'Ready' };
 }
 
 function deploysCell(s: WorkspaceState, d: Derived, path: Path | null): Said {
@@ -64,11 +66,11 @@ export function dockView(s: WorkspaceState, d: Derived): Cell[] {
   const unknown: Said | null = s.turning ? { state: 'idle', value: 'Loading' } : s.load === 'ready' ? null : s.load === 'loading' ? { state: 'idle', value: 'Loading' } : { state: 'bad', value: 'Not loaded' };
   const [changes, preview] = [path?.changes, path?.preview].map((step): Said => (step && step.value !== 'None' ? said(step) : { state: 'idle', value: '' }));
   const stage: Panel | undefined = !path || unknown ? undefined
-    : (['claude', 'changes', 'preview'] as const).find((k) => ['run', 'you'].includes(path[k].state)) ?? (['run', 'you'].includes(path.live.state) ? 'deploys' : undefined);
+    : (['agent', 'changes', 'preview'] as const).find((k) => ['run', 'you'].includes(path[k].state)) ?? (['run', 'you'].includes(path.live.state) ? 'deploys' : undefined);
   const cell = (key: Panel, label: string, short: string, what: Said): Cell => ({ key, label, short, active: stage === key, ...what });
-  const agents = ENGINE === 'mock' ? 'Agents' : 'Claude';
+  const agents = ENGINE === 'mock' ? 'Agents' : 'Agent';
   return [
-    cell('claude', agents, agents, (s.siteId && !s.turning) || ENGINE === 'mock' || !unknown ? claudeCell(s, path) : unknown),
+    cell('agent', agents, agents, (s.siteId && !s.turning) || ENGINE === 'mock' || !unknown ? agentCell(s, path) : unknown),
     cell('changes', 'Changes', 'Changes', unknown ?? { ...changes, value: changes.value || 'No changes' }),
     cell('preview', 'Preview', 'Preview', unknown ?? { ...preview, value: preview.value || 'No draft' }),
     cell('deploys', 'Deployments', 'Deploys', unknown && (s.turning || !s.deployments.length) ? unknown : deploysCell(s, d, path)),

@@ -1,0 +1,92 @@
+name: Pass Agent
+run-name: Pass - ${{ inputs.branch }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "What to change"
+        required: true
+        type: string
+      branch:
+        description: "Draft branch created by Pass"
+        required: true
+        type: string
+      model:
+        description: "Claude model"
+        required: true
+        type: choice
+        options: [sonnet, opus, haiku]
+        default: sonnet
+      effort:
+        description: "How hard Claude thinks"
+        required: true
+        type: choice
+        options: [low, medium, high, xhigh, max]
+        default: medium
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pass-${{ inputs.branch }}
+
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check branch name
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          [[ "$BRANCH" =~ ^pass/req-[a-z0-9-]+$ ]] || { echo "::error::Invalid branch name"; exit 1; }
+
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.branch }}
+
+      - uses: anthropics/claude-code-action@v1
+        id: claude
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          prompt: ${{ inputs.task }}
+          claude_args: |
+            --model ${{ inputs.model }}
+            --effort ${{ inputs.effort }}
+            --max-turns 30
+            --permission-mode acceptEdits
+            --tools Read,Edit,Write,Glob,Grep
+            --disallowedTools "Bash,WebFetch,WebSearch,Read(./.git/**)"
+            --settings '{"permissions":{"blockReadsOutsideWorkingDirectories":true,"blockWritesOutsideWorkingDirectories":true}}'
+
+      - name: Tell Pass why Claude stopped
+        if: failure() && steps.claude.outcome == 'failure'
+        run: |
+          reason=$(jq -r '([.[] | select(.type == "assistant") | .error // empty] | last) // ([.[] | select(.type == "result") | .subtype // empty] | last) // "unknown"' "$RUNNER_TEMP/claude-execution-output.json" 2>/dev/null | tr -cd 'a-z_' || true)
+          echo "pass-reason: ${reason:-unknown}"
+
+      - name: Save changes to the draft branch
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          git config user.name "${GITHUB_ACTOR}"
+          git config user.email "${GITHUB_ACTOR_ID}+${GITHUB_ACTOR}@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "::notice::Claude made no changes"
+            exit 0
+          fi
+          # Nothing leaves this runner if an added line looks like a token. The line is never printed.
+          git diff --cached --text --unified=0 --no-color --no-ext-diff --no-textconv > "$RUNNER_TEMP/pass-changes.diff"
+          found=0
+          LC_ALL=C grep -aqE '^\+.*(sk-ant-|ghp_|gho_|ghs_|ghu_|github_pat_)[A-Za-z0-9_-]{10}' "$RUNNER_TEMP/pass-changes.diff" || found=$?
+          rm -f "$RUNNER_TEMP/pass-changes.diff"
+          if [ "$found" -eq 0 ]; then
+            echo "pass-reason: secret_found"
+            exit 1
+          fi
+          [ "$found" -eq 1 ] || exit 1 # the check itself failed
+          git commit -m "pass: apply requested changes"
+          git push origin "HEAD:${BRANCH}"

@@ -1,6 +1,6 @@
 import { useNow } from '@/lib/now';
 import { ui } from '@/lib/store';
-import { BEFORE, beforeRun } from '@/lib/view/activity';
+import { before, beforeRun } from '@/lib/view/activity';
 import type { ThinkVM } from '@/lib/view/thread';
 import { Glow } from '../Glow';
 import { Fold, Grow, useAdded } from '../Grow';
@@ -15,7 +15,7 @@ export function ThinkBlock({ t }: { t: ThinkVM }) {
       {t.thinking && (
         <span className="self-start h-[24px] grid items-center text-[14px] text-subtle whitespace-nowrap">
           {/* The line before leaves while the new one comes in at the same place. */}
-          {BEFORE.map(([, text], i) => (i === doing || i === doing - 1) && (
+          {before(t.who).map((text, i) => (i === doing || i === doing - 1) && (
             <span key={i} className="line col-start-1 row-start-1" data-added={i > 0} data-gone={i !== doing} aria-hidden={i !== doing} style={{ opacity: i === doing ? 1 : 0 }}>
               <Glow on={i === doing}>{text}</Glow>
             </span>

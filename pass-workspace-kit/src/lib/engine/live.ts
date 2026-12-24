@@ -1,4 +1,5 @@
 import { HOLD_MS } from '../action';
+import { agentName } from '../models';
 import { me } from '../session';
 import { idleChecks } from './data';
 import type {
@@ -269,7 +270,7 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
         set((st) => ({ cards: st.cards.concat(made), next, splitting: false, awaiting: null }));
         emit('pass', 'Split into ' + made.length + (made.length > 1 ? ' tasks' : ' task') + ' · branch draft/req-' + r.id + (made.length > 1 ? ' · running in parallel' : ''), rm);
         made.forEach((c) => emit('pass', c.agent + ' ← ' + c.title, { ...rm, task: c.title, file: c.file }));
-        say({ kind: 'plan', reqId: r.id, range, revision: event.revision, text: event.text, model: event.model });
+        say({ kind: 'plan', reqId: r.id, range, revision: event.revision, text: event.text, by: event.by });
         return;
       }
       case 'plan.link': {
@@ -317,7 +318,7 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
         say({
           kind: 'result', reqId: r.id, planId: plan.id, revision: !!plan.revision,
           dur: (clock() - start) / 1000, warns: event.warns || [], shipped: null,
-          chips: event.chips, checkLabel: event.checkLabel, checkDetail: event.checkDetail, model: event.model,
+          chips: event.chips, checkLabel: event.checkLabel, checkDetail: event.checkDetail, by: event.by,
         });
         set({
           mode: 'draft', ready: true, splitting: false, shipping: false,
@@ -359,7 +360,7 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
         return;
       case 'unchanged':
         if (!s.request) return;
-        halt(event.keepDraft ? 'Nothing changed. The draft is as it was.' : 'Nothing changed. Claude looked at the site and left it as it is.', event);
+        halt(event.keepDraft ? 'Nothing changed. The draft is as it was.' : 'Nothing changed. ' + agentName(s.catalogue, s.worker) + ' looked at the site and left it as it is.', event);
         return;
       case 'note':
         say({ kind: 'text', text: event.text });

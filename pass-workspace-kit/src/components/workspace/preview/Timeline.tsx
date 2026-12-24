@@ -1,7 +1,6 @@
 'use client';
 import { useState, type PointerEvent } from 'react';
 import type { Bar } from '@/lib/view/path';
-import { CLAY } from '../icons';
 
 const SECOND = 1000, MINUTE = 60 * SECOND;
 const STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600].map((s) => s * SECOND);
@@ -12,7 +11,7 @@ const BAR = 'absolute inset-0 ';
  * The run along the time it took. Whoever moves over it sees it as it was at that moment: what had been done, what was
  * going on and what was still to come.
  */
-export function Timeline({ bars, now, broke, wide }: { bars: Bar[]; now: number; /** The last part is where it went wrong. */ broke: boolean; /** The names are long ones. */ wide: boolean }) {
+export function Timeline({ bars, now, broke, wide, color }: { bars: Bar[]; now: number; /** Of the agent's own work. */ color: string; /** The last part is where it went wrong. */ broke: boolean; /** The names are long ones. */ wide: boolean }) {
   const [seen, setSeen] = useState<number | null>(null); // a share of the whole
   const start = Math.min(...bars.map((b) => b.from));
   const total = Math.max(SECOND, ...bars.map((b) => (b.to ?? now) - start));
@@ -43,7 +42,7 @@ export function Timeline({ bars, now, broke, wide }: { bars: Bar[]; now: number;
               <span className={'w-[var(--names)] flex-none pl-[16px] pr-[12px] truncate ' + (!begun ? 'text-[#5f5f5f]' : b.lead ? 'text-text' : 'text-muted')}>{b.label}</span>
               <span className="relative flex-1 h-[8px]" aria-hidden="true">
                 <span className={BAR + 'bg-[#1f1f1f]'} style={{ clipPath: reach(from, end) }} />
-                {begun && <span className={BAR} style={{ clipPath: reach(from, Math.min(end, at)), background: bad ? 'var(--danger)' : b.lead ? CLAY : '#6f6f6f' }} />}
+                {begun && <span className={BAR} style={{ clipPath: reach(from, Math.min(end, at)), background: bad ? 'var(--danger)' : b.lead ? color : '#6f6f6f' }} />}
               </span>
               <span className={'mono w-[var(--times)] flex-none pr-[16px] text-right text-[12px] tabular-nums ' + (bad ? 'text-[#ff8589]' : 'text-muted')}>{begun && time(Math.min(end, at) - from)}</span>
             </li>

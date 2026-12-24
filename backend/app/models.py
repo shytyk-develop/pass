@@ -32,25 +32,7 @@ class RequestStatus(str, enum.Enum):
     live = "live"
     failed = "failed"
     stopped = "stopped"
-    unchanged = "unchanged"  # Claude finished and saw nothing to change
-
-
-class ClaudeModel(str, enum.Enum):
-    """What the workflow's `model` input takes (app/templates/pass-agent.yml)."""
-
-    sonnet = "sonnet"
-    opus = "opus"
-    haiku = "haiku"
-
-
-class ClaudeEffort(str, enum.Enum):
-    """What the workflow's `effort` input takes: how hard Claude thinks. The least is first."""
-
-    low = "low"
-    medium = "medium"
-    high = "high"
-    xhigh = "xhigh"
-    max = "max"
+    unchanged = "unchanged"  # the agent finished and saw nothing to change
 
 
 class Site(Base):
@@ -68,22 +50,38 @@ class Site(Base):
     installation_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     default_branch: Mapped[str] = mapped_column(String(255), nullable=False)
     production_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
-    # The pull request that adds the agent's workflow file, and when the user said that the token
-    # is in the repository's secrets. Pass cannot see secrets. The rest is read from GitHub.
+    # The pull request that adds the agent's workflow file. The rest is read from GitHub.
     agent_pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Not used any more: Claude's key as it was before SiteKey.
     agent_confirmed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    # Why a run took that confirmation back: the token is "missing" or was "rejected".
     agent_problem: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 
-# Claude is at work, or about to be.
+class SiteKey(Base):
+    """What the user said about a provider's key in the repository's secrets. Pass cannot see those."""
+
+    __tablename__ = "site_keys"
+
+    site_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sites.id", ondelete="CASCADE"), primary_key=True
+    )
+    provider: Mapped[str] = mapped_column(String(16), primary_key=True)  # app/providers.py
+    # Which of the provider's keys. Empty: Claude's, as the repository's file from before the choice says.
+    auth: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # When the user said that the key is there. Empty again once a run has shown that it is not.
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # What the run has found: the key is "missing" or was "rejected".
+    problem: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+
+# An agent is at work, or about to be.
 STOPPABLE = (RequestStatus.queued, RequestStatus.working, RequestStatus.building)
-# Pass is at work, with or without Claude.
+# Pass is at work, with or without an agent.
 UNFINISHED = (RequestStatus.thinking, *STOPPABLE, RequestStatus.deploying)
 
 
@@ -114,7 +112,7 @@ class Request(Base):
     merged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Where the host keeps this very version.
     deploy_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
-    # Only for going back to a version (app/restore.py), which Claude has no part in: the commit whose
+    # Only for going back to a version (app/restore.py), which no agent has a part in: the commit whose
     # files come back, and the default branch as it was when the person confirmed that.
     restore_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     restore_base: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -154,7 +152,7 @@ class Request(Base):
 
 
 class AgentRun(Base):
-    """One run of Claude in GitHub Actions: for the request itself or for a change to its draft."""
+    """One run of an agent in GitHub Actions: for the request itself or for a change to its draft."""
 
     __tablename__ = "agent_runs"
     __table_args__ = (Index("ix_agent_runs_request_id_created_at", "request_id", "created_at"),)
@@ -164,14 +162,15 @@ class AgentRun(Base):
         UUID(as_uuid=True), ForeignKey("requests.id", ondelete="CASCADE"), nullable=False
     )
     text: Mapped[str] = mapped_column(Text, nullable=False)
+    # From app/providers.py as it was at the time: a model may have left that list since then.
+    provider: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="claude", server_default="claude"
+    )
     # Empty for runs from before the model could be chosen: nobody knows which one they used.
-    model: Mapped[ClaudeModel | None] = mapped_column(
-        Enum(ClaudeModel, name="claude_model", native_enum=False, length=16), nullable=True
-    )
-    # Empty for runs from before it could be chosen: they had the model's own default.
-    effort: Mapped[ClaudeEffort | None] = mapped_column(
-        Enum(ClaudeEffort, name="claude_effort", native_enum=False, length=16), nullable=True
-    )
+    model: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Empty for runs from before it could be chosen, which had the model's own default, and for models
+    # without such a setting.
+    effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # Makes the draft again on top of the site as it is now, because the two got into conflict.
     updates_draft: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
@@ -189,6 +188,10 @@ class AgentRun(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+    @property
+    def drafted(self) -> bool:
+        return self.commit_sha is not None
 
 
 class Event(Base):

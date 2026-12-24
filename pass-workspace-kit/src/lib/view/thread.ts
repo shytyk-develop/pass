@@ -1,13 +1,12 @@
 // Thread part of renderVals(): messages, status chip, title.
 import type { ActionStatus } from '../action';
 import { ENGINE } from '../config';
-import { SRC_COLOR } from '../engine/data';
+import { isScripted, SRC_COLOR } from '../engine/data';
 import type { Action, Card, CardStatus, Message, MessageOf, Option, Stage, StepType, WorkspaceState } from '../engine/types';
 import { hm, plural } from '../format';
-import { modelName } from '../models';
 import { me } from '../session';
 import { runningTrack, trackOf, type Track } from './activity';
-import type { Derived } from './derive';
+import { workerName, type Derived } from './derive';
 
 const PASS_KINDS = ['think', 'ask', 'plan', 'result', 'text'];
 const isPassKind = (m: Message | undefined) => !!m && PASS_KINDS.includes(m.kind);
@@ -19,17 +18,18 @@ export type StepVM = { running: boolean; type: StepType | null; text: string; co
 export type TaskVM = {
   key: string; agent: string; agentColor: string; title: string; sep: string; status: CardStatus;
   state: string; stateColor: string; titleColor: string; bg: string; meta: string; stats: string; hasStats: boolean;
-  open: boolean; openRaw: boolean; chev: string; steps: StepVM[]; /** Claude's run, for what goes on between the steps. */ track?: Track; hasLog: boolean; logLabel: string;
+  open: boolean; openRaw: boolean; chev: string; steps: StepVM[]; /** The run, for what goes on between the steps. */ track?: Track; hasLog: boolean; logLabel: string;
 };
 
-export type ThinkVM = { key: string; thinking: boolean; thought: boolean; dur: string; open: boolean; openRaw: boolean; chev: string; lines: string[]; /** Real work of Pass goes on since then. */ since?: number };
+export type ThinkVM = { key: string; /** The agent that Pass starts. */ who: string; thinking: boolean; thought: boolean; dur: string; open: boolean; openRaw: boolean; chev: string; lines: string[]; /** Real work of Pass goes on since then. */ since?: number };
 export type AskVM = { q: string; sub: string; pending: boolean; answered: boolean; answer: string; askBorder: string; askHead: string; askGlow: string; options: (Option & { n: string })[] };
-export type PlanVM = { key: string; planOpen: boolean; planChev: string; planHeadLine: string; planTitle: string; planSub: string; planDone: string; planDoneColor: string; planPct: string; /** Claude's running task: it moves the bar. */ track?: Track; planBar: string; href?: string; tasks: TaskVM[] };
+export type PlanVM = { key: string; planOpen: boolean; planChev: string; planHeadLine: string; planTitle: string; planSub: string; planDone: string; planDoneColor: string; planPct: string; /** The running task: it moves the bar. */ track?: Track; planBar: string; href?: string; tasks: TaskVM[] };
 export type ResultVM = {
   resTitle: string; resDur: string; isShipped: boolean; isActive: boolean; isSuperseded: boolean; isIdle: boolean;
   shippedText: string; supersededText: string; resBorder: string; resHead: string;
   changes: { key: number; file: string; stats: string; title: string; sep: string }[]; warns: string[];
-  showChecks: boolean; checkLabel: string; checkDetail: string; model: string;
+  showChecks: boolean; checkLabel: string; checkDetail: string;
+  /** The model that made the draft. */ by: string; /** Files that decide how the site is built. */ builds: string[];
   /** The Approve button, for the draft that is being shipped. */
   ship: ActionStatus; shipped: string;
   /** The site is no longer the one this draft was made from. `ask`: Approve was pressed all the same. */
@@ -45,7 +45,7 @@ type Base = { id: number; mt: string; time: string };
 export type MessageVM =
   | (Base & { type: 'person'; who: string; initials: string; avatar?: string | null; text: string })
   | (Base & { type: 'deploy'; status: string; ver: string; detail: string; who: string })
-  | (Base & { type: 'pass'; showHead: boolean; /** Pass is at work on this answer: its logo moves. */ live?: { /** Claude's run. */ track?: Track; /** An agent of the demo is changing a file. */ changing: boolean }; think?: ThinkVM; ask?: AskVM; text?: string; href?: string; plan?: PlanVM; result?: ResultVM; chips?: ChipsVM });
+  | (Base & { type: 'pass'; showHead: boolean; /** Pass is at work on this answer: its logo moves. */ live?: { /** The run. */ track?: Track; /** An agent of the demo is changing a file. */ changing: boolean }; think?: ThinkVM; ask?: AskVM; text?: string; href?: string; plan?: PlanVM; result?: ResultVM; chips?: ChipsVM });
 
 export function threadView(s: WorkspaceState, d: Derived) {
   const { busy, reviewing, working } = d;
@@ -73,7 +73,7 @@ export function threadView(s: WorkspaceState, d: Derived) {
       return {
         ...pass,
         think: {
-          key, thinking: !m.done, thought: !!m.done,
+          key, who: workerName(s), thinking: !m.done, thought: !!m.done,
           dur: m.done ? 'Thought for ' + (m.dur || 0).toFixed(1) + 's' : '',
           open: m.done ? open : true, openRaw: open, chev: open ? '90deg' : '0deg',
           lines: m.lines.slice(0, m.done ? m.lines.length : m.shown), since: ENGINE === 'api' ? m.t : undefined,
@@ -125,7 +125,7 @@ export function threadView(s: WorkspaceState, d: Derived) {
         return {
           key, title: c.title, agent: c.agent, agentColor: SRC_COLOR[c.agent] || 'var(--muted)', sep: i === 0 ? '0' : '1px solid var(--line-soft)',
           status,
-          state: status === 'working' ? (c.agent === 'claude' ? (s.phase === 'building' ? 'Building preview' : 'Working…') : c.queue.length ? 'Step ' + Math.min(src.length + 1, c.queue.length) + ' of ' + c.queue.length : 'Working…') : (status === 'review' || status === 'live') && stats ? '' : st[0],
+          state: status === 'working' ? (!isScripted(c.agent) ? (s.phase === 'building' ? 'Building preview' : 'Working…') : c.queue.length ? 'Step ' + Math.min(src.length + 1, c.queue.length) + ' of ' + c.queue.length : 'Working…') : (status === 'review' || status === 'live') && stats ? '' : st[0],
           stateColor: st[1], titleColor: st[2], bg: status === 'working' ? 'var(--surface-2)' : 'transparent',
           meta: took || c.file || 'draft branch', stats, hasStats: !!stats,
           open: open && hasSteps, openRaw: open, chev: open && hasSteps ? '90deg' : '0deg', steps, track,
@@ -173,7 +173,7 @@ export function threadView(s: WorkspaceState, d: Derived) {
           showChecks: !!(m.checkLabel || s.checks.some((c) => c.status === 'pass')),
           checkLabel: m.checkLabel || (s.checks.filter((c) => c.status === 'pass').length ? s.checks.filter((c) => c.status === 'pass').length + ' checks passed' : ''),
           checkDetail: m.checkDetail || '',
-          model: m.model ? modelName(m.model) : '',
+          by: m.by ?? '', builds: cs.flatMap((c) => c.diffHunks ?? []).filter((h) => h.build).map((h) => h.file),
           ship: latestResult[m.reqId] === m.id && m.reqId === s.request?.id ? s.ship : 'idle', shipped: 'Live · v' + s.version,
           fit: !active || !s.fit?.changed ? 'ok' : s.fit.conflict ? 'conflict' : s.sure ? 'ask' : 'changed',
         },
@@ -196,14 +196,14 @@ export function threadView(s: WorkspaceState, d: Derived) {
   if (ENGINE === 'api' && s.splitting && last?.kind === 'person') {
     messages.push({
       id: -last.id, mt: '0', time: hm(last.t), type: 'pass', showHead: true,
-      think: { key: '', thinking: true, thought: false, dur: '', open: false, openRaw: false, chev: '0deg', lines: [], since: last.t },
+      think: { key: '', who: workerName(s), thinking: true, thought: false, dur: '', open: false, openRaw: false, chev: '0deg', lines: [], since: last.t },
     });
   }
 
   if (busy && !s.awaiting) {
     const answer = messages.findLast((m) => m.type === 'pass' && m.showHead);
     const range = M.findLast((m) => m.kind === 'plan')?.range ?? {};
-    const changing = working.some((c) => c.agent !== 'claude' && c.queue[c.log.length - (range[c.id]?.from ?? 0)]?.type === 'edit');
+    const changing = working.some((c) => isScripted(c.agent) && c.queue[c.log.length - (range[c.id]?.from ?? 0)]?.type === 'edit');
     if (answer?.type === 'pass') answer.live = { track: runningTrack(s), changing };
   }
 
