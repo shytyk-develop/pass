@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import func, select, update
 
 from app import jobs as app_jobs
-from app.agent_setup import OAUTH_SECRET, WORKFLOWS
+from app.agent_setup import WORKFLOW as OUR_FILE
 from app.models import Request, RequestStatus
 from app.reference import LIMIT, TASK_BYTES, _reference, _size
 from tests.conftest import connect_with_claude, log_in, repo
@@ -37,7 +37,7 @@ def github(monkeypatch, tmp_path) -> GitGitHub:
 @pytest.fixture
 async def site(client, github, db, jobs, pauses) -> str:
     github.installations["octocat"] = {1: [repo(10, "octocat/a", branch="trunk")]}
-    github.push("Add Claude", {WORKFLOW: WORKFLOWS[OAUTH_SECRET]})
+    github.push("Add Claude", {WORKFLOW: OUR_FILE})
     await log_in(client, github)
     site_id = await connect_with_claude(client, github)
     body = {"installation_id": 1, "repo_id": 10, "production_url": "https://cafe.example"}
@@ -158,7 +158,7 @@ async def test_every_kind_of_file(client, github, jobs, site):
         "build.sh": "#!/bin/sh",
         "docs/меню и цены.txt": "Kaffee",
         ".github/CODEOWNERS": "* @old",
-        WORKFLOW: WORKFLOWS[OAUTH_SECRET],
+        WORKFLOW: OUR_FILE,
     }
     sha = github.commit(github.write(odd, {"link": LINK, "build.sh": RUNS}), "Odd files", base)
     github.git("update-ref", "refs/heads/trunk", sha)

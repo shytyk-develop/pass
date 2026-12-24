@@ -1,8 +1,8 @@
-"""Going back to an earlier version of a site, without Claude.
+"""Going back to an earlier version of a site, without any agent.
 
 Pass adds a commit to the default branch that has exactly the files of that version. History is
 never rewritten, so every version stays there to return to. Only `.github/workflows` is kept as it
-is now: an older version would bring back an older file that runs Claude.
+is now: an older version would bring back an older file that runs the agents.
 
 A restore is a request of its own. From the commit on it goes live like any draft: run_ship_job in
 app/worker.py.

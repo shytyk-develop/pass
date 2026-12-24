@@ -5,16 +5,9 @@ import httpx
 import pytest
 
 from app import agent_setup
-from app.agent_setup import (
-    API_KEY_SECRET,
-    OAUTH_SECRET,
-    VERSIONS,
-    WORKFLOW_PATH,
-    WORKFLOWS,
-    fingerprint,
-    identify,
-)
+from app.agent_setup import VERSIONS, WORKFLOW_PATH, fingerprint, identify
 from app.config import get_settings
+from app.providers import API_KEY, PROVIDERS, SUBSCRIPTION
 from tests.conftest import log_in, repo
 from tests.test_sites import ORIGIN, connect, switch_user
 
@@ -55,46 +48,47 @@ async def state(client, url: str) -> str:
 
 
 @pytest.mark.parametrize(
-    "content, kind, secret",
+    "content, kind, auth",
     [
-        (TEMPLATE, "current", OAUTH_SECRET),
-        (TEMPLATE.replace("\n", "\r\n"), "current", OAUTH_SECRET),
-        (TEMPLATE.replace("\n", " \t\n") + "\n\n", "current", OAUTH_SECRET),
-        (TEMPLATE.rstrip("\n"), "current", OAUTH_SECRET),
-        (with_api_key(TEMPLATE), "current", API_KEY_SECRET),
-        (with_api_key(TEMPLATE).replace("\n", "\r\n"), "current", API_KEY_SECRET),
-        (OLD[0].replace("\n", "\r\n"), "old", OAUTH_SECRET),
-        (None, "missing", OAUTH_SECRET),
-        ("", "changed", OAUTH_SECRET),
-        (EDITED, "changed", OAUTH_SECRET),
-        (with_api_key(EDITED), "changed", API_KEY_SECRET),
-        (OLD[2].replace("--max-turns 30", "--max-turns 5"), "changed", OAUTH_SECRET),
-        (TEMPLATE.replace("    steps:", "  steps:"), "changed", OAUTH_SECRET),  # indentation
-        (TEMPLATE.replace("\n\n", "\n"), "changed", OAUTH_SECRET),
-        (TEMPLATE.replace(OAUTH_LINE, "anthropic_api_key: sk-ant-open"), "changed", OAUTH_SECRET),
-        (
-            TEMPLATE.replace(OAUTH_LINE, f"{OAUTH_LINE}\n          {API_KEY_LINE}"),
-            "changed",
-            API_KEY_SECRET,
-        ),
+        (TEMPLATE, "current", None),  # it runs every provider, and Claude with either key
+        (TEMPLATE.replace("\n", "\r\n"), "current", None),
+        (TEMPLATE.replace("\n", " \t\n") + "\n\n", "current", None),
+        (TEMPLATE.rstrip("\n"), "current", None),
+        (OLD[-1], "old", SUBSCRIPTION),
+        (with_api_key(OLD[-1]), "old", API_KEY),
+        (with_api_key(OLD[-1]).replace("\n", "\r\n"), "old", API_KEY),
+        (OLD[0].replace("\n", "\r\n"), "old", SUBSCRIPTION),
+        (None, "missing", None),
+        ("", "changed", None),
+        (EDITED, "changed", None),
+        (with_api_key(OLD[2]).replace("--max-turns 30", "--max-turns 5"), "changed", API_KEY),
+        (OLD[2].replace("--max-turns 30", "--max-turns 5"), "changed", SUBSCRIPTION),
+        (TEMPLATE.replace("    steps:", "  steps:"), "changed", None),  # indentation
+        (TEMPLATE.replace("\n\n", "\n"), "changed", None),
+        (OLD[-1].replace(OAUTH_LINE, "anthropic_api_key: sk-ant-open"), "changed", None),
+        # Both keys: nobody has chosen the paid one.
+        (OLD[-1].replace(OAUTH_LINE, f"{OAUTH_LINE}\n          {API_KEY_LINE}"), "changed", None),
     ],
 )
-def test_comparison(content, kind, secret):
-    assert identify(content) == (kind, secret)
+def test_comparison(content, kind, auth):
+    assert identify(content) == (kind, auth)
 
 
 def test_every_version_is_known():
     """Changed the template? Add its fingerprint to VERSIONS and the old file to old_workflows."""
     assert [fingerprint(c) for c in [*OLD, TEMPLATE]] == list(VERSIONS)
-    assert [fingerprint(with_api_key(c)) for c in [*OLD, TEMPLATE]] == list(VERSIONS)
+    assert [fingerprint(with_api_key(c)) for c in OLD] == list(VERSIONS[:-1])
 
 
 # --- One click ----------------------------------------------------------------------------
 
 
 async def test_setup_from_start_to_ready(client, github, agent):
-    nothing = {"problem": None, "public": True, "pr_number": None, "pr_url": None, "reason": None}
-    fresh = {"state": "not_connected", "secret_name": OAUTH_SECRET, **nothing}
+    nothing = {"public": True, "pr_number": None, "pr_url": None, "reason": None}
+    providers = [
+        {"id": p.id, "auth": p.keys[0].auth, "ready": False, "problem": None} for p in PROVIDERS
+    ]
+    fresh = {"state": "not_connected", "providers": providers, **nothing}
     assert (await client.get(agent)).json() == fresh
     assert (await post(client, f"{agent}/confirm")).status_code == 409
 
@@ -193,7 +187,7 @@ async def test_closed_pull_request_can_be_opened_anew(client, github, agent):
     assert github.workflows["trunk"] == TEMPLATE
 
 
-@pytest.mark.parametrize("what", ["another file", "other content", "other key"])
+@pytest.mark.parametrize("what", ["another file", "other content", "older file"])
 async def test_nothing_else_is_merged(client, github, agent, what):
     """Somebody has pushed to Pass's branch while its pull request was waiting."""
     github.protected = CHECKS
@@ -202,7 +196,7 @@ async def test_nothing_else_is_merged(client, github, agent, what):
     if what == "another file":
         github.setup_files = [WORKFLOW_PATH, "package.json"]
     else:
-        pushed = EDITED if what == "other content" else with_api_key(TEMPLATE)
+        pushed = EDITED if what == "other content" else OLD[-1]
         github.workflows["pass/setup"] = pushed
 
     github.protected = ""
@@ -246,19 +240,70 @@ async def test_open_pull_request_is_no_consent_to_replace(client, github, agent)
 
 
 async def test_api_key_clients_keep_their_key(client, github, agent):
-    with_key = WORKFLOWS[API_KEY_SECRET]
-    assert with_key == with_api_key(TEMPLATE) != TEMPLATE
-    github.workflows["trunk"] = with_key
-    found = (await client.get(agent)).json()
-    assert (found["state"], found["secret_name"]) == ("needs_token", API_KEY_SECRET)
-
+    """The new file can use either of Claude's keys, so Pass remembers which one the old file used."""
     github.workflows["trunk"] = with_api_key(OLD[1])
-    assert (await post(client, agent)).json()["secret_name"] == API_KEY_SECRET
-    assert github.workflows["trunk"] == with_key
+    assert (await provider(client, agent, "claude"))["auth"] == API_KEY
+    assert (await post(client, agent)).json()["state"] == "needs_token"
+    assert github.workflows["trunk"] == TEMPLATE
+    assert (await provider(client, agent, "claude"))["auth"] == API_KEY
 
-    github.workflows["trunk"] = with_api_key(EDITED)
-    await post(client, f"{agent}?replace=true")
-    assert github.workflows["trunk"] == with_key
+    await post(client, f"{agent}/confirm")  # does not say which: the one that is in use
+    assert (await provider(client, agent, "claude"))["auth"] == API_KEY
+
+
+# --- A key for each provider --------------------------------------------------------------
+
+
+async def provider(client, url: str, name: str) -> dict:
+    return next(p for p in (await client.get(url)).json()["providers"] if p["id"] == name)
+
+
+async def confirm(client, url: str, **body):
+    return await client.post(f"{url}/confirm", json=body, headers=ORIGIN)
+
+
+@pytest.mark.parametrize("name", [p.id for p in PROVIDERS])
+async def test_one_provider_is_enough(client, github, agent, name):
+    github.workflows["trunk"] = TEMPLATE
+    assert await state(client, agent) == "needs_token"
+    answer = (await confirm(client, agent, provider=name)).json()
+    assert answer["state"] == "ready"
+    assert [p["id"] for p in answer["providers"] if p["ready"]] == [name]
+    assert (await client.get(agent)).json() == answer
+
+
+async def test_claude_goes_with_the_key_that_was_chosen(client, github, agent):
+    github.workflows["trunk"] = TEMPLATE
+    assert (await provider(client, agent, "claude"))["auth"] == SUBSCRIPTION
+    for auth in (API_KEY, SUBSCRIPTION):
+        await confirm(client, agent, provider="claude", auth=auth)
+        assert (await provider(client, agent, "claude"))["auth"] == auth
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"provider": "grok"}, {"provider": "openai", "auth": "subscription"}, {"auth": "sk-ant-x"}],
+)
+async def test_unknown_keys_are_refused(client, github, agent, body):
+    github.workflows["trunk"] = TEMPLATE
+    assert (await confirm(client, agent, **body)).status_code == 422
+    assert await state(client, agent) == "needs_token"
+
+
+async def test_the_list_of_models(client, github):
+    assert (await client.get("/agents")).status_code == 401
+    await log_in(client, github)
+    found = (await client.get("/agents")).json()
+    assert [p["id"] for p in found["providers"]] == ["claude", "openai", "gemini"]
+    levels = [e["id"] for e in found["efforts"]]
+    for p in found["providers"]:
+        assert 2 <= len(p["models"]) <= 3
+        assert p["model"] in [m["id"] for m in p["models"]]
+        for m in p["models"]:
+            assert m["efforts"] == [e for e in levels if e in m["efforts"]]  # in order
+            assert m["effort"] in (m["efforts"] or [""])
+        for key in p["keys"]:
+            assert f"secrets.{key['secret']}" in TEMPLATE
 
 
 # --- Refusals -----------------------------------------------------------------------------

@@ -195,6 +195,8 @@ class FakeGitHub:
         self.cancels: list[tuple[int, str]] = []
         self.job = {"started_at": "2026-01-01T10:00:00Z", "completed_at": "2026-01-01T10:03:00Z"}
         self.log = ""
+        self.more_jobs: list[dict] = []  # besides the one that runs the agent, whose id is 5
+        self.more_logs: dict[str, str] = {}  # id of such a job → its log
         self.log_status = 200
         self.steps: list[list[str]] = []  # used up one by one: the steps a running job has done
         self.preview = "success"
@@ -224,7 +226,8 @@ class FakeGitHub:
             return self._api(request)
         if request.url.host == "logs.example":
             assert "authorization" not in request.headers  # the token is for GitHub only
-            return httpx.Response(self.log_status, text=self.log)
+            log = self.more_logs.get(request.url.path.strip("/"), self.log)
+            return httpx.Response(self.log_status, text=log)
 
         assert request.url == "https://github.com/login/oauth/access_token"
         form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
@@ -473,9 +476,10 @@ class FakeGitHub:
                 done = self.steps.pop(0) if self.steps else []
                 steps = [{"name": step, "conclusion": "success"} for step in done]
                 job = {"id": 5, "conclusion": run["conclusion"], "steps": steps, **self.job}
-                return httpx.Response(200, json={"jobs": [job]})
-            case "GET", ["actions", "jobs", "5", "logs"]:
-                return httpx.Response(302, headers={"Location": "https://logs.example/5?sig=x"})
+                return httpx.Response(200, json={"jobs": [{"name": "agent", **job}, *self.more_jobs]})
+            case "GET", ["actions", "jobs", number, "logs"]:
+                where = f"https://logs.example/{number}?sig=x"
+                return httpx.Response(302, headers={"Location": where})
         return None
 
     def _repo_api(self, login: str, request: httpx.Request) -> httpx.Response:
@@ -570,7 +574,7 @@ async def db(anyio_backend):
     from app.db import SessionLocal, engine
 
     async with engine.begin() as conn:
-        tables = "users, sessions, github_tokens, sites, requests, events, agent_runs"
+        tables = "users, sessions, github_tokens, sites, site_keys, requests, events, agent_runs"
         await conn.execute(text(f"TRUNCATE {tables}"))
     async with SessionLocal() as session:
         yield session
@@ -632,9 +636,9 @@ def pauses(monkeypatch) -> list[float]:
 
 def set_up_claude(github: FakeGitHub) -> None:
     """The workflow file is in the default branch."""
-    from app.agent_setup import OAUTH_SECRET, WORKFLOWS
+    from app.agent_setup import WORKFLOW
 
-    github.workflows["trunk"] = WORKFLOWS[OAUTH_SECRET]
+    github.workflows["trunk"] = WORKFLOW
 
 
 async def connect_with_claude(client, github, repo_id: int = 10, installation_id: int = 1) -> str:

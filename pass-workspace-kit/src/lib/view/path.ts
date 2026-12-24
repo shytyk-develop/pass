@@ -3,9 +3,8 @@
 import { ENGINE } from '../config';
 import type { MessageOf, Stage, WorkspaceState } from '../engine/types';
 import { ago, plural } from '../format';
-import { modelName } from '../models';
 import { trackOf, type Track } from './activity';
-import type { Derived } from './derive';
+import { workerName, type Derived } from './derive';
 
 /** `you`: it is the person's turn. */
 export type StepState = 'wait' | 'run' | 'you' | 'done' | 'stop';
@@ -17,8 +16,8 @@ export type PathStep = {
 /** A stretch of the run. `to`: null while it goes on. `lead`: the agent's own work. */
 export type Bar = { key: string; label: string; /** In full. */ title: string; from: number; to: number | null; lead: boolean };
 export type Path = {
-  claude: PathStep; changes: PathStep; preview: PathStep; live: PathStep;
-  /** The Claude at work, when it is known. */ model?: string;
+  agent: PathStep; changes: PathStep; preview: PathStep; live: PathStep;
+  /** The model at work, when it is known: “Codex GPT-6.2 Sol”. */ by?: string;
   /** How long it worked. */ time?: string;
   /** What the time went into. */ bars?: Bar[];
   /** Its run on GitHub. */ run?: string;
@@ -42,13 +41,14 @@ function workTime(plan: MessageOf<'plan'> | undefined, track: Track | undefined)
 
 /** What each part is called, in short and in full. */
 const SPENT: Record<Stage, [string, string]> = {
-  queue: ['Queue', 'Waiting for a free machine'], setup: ['Setup', 'Getting the project ready'], work: ['Claude', 'Claude at work'],
+  queue: ['Queue', 'Waiting for a free machine'], setup: ['Setup', 'Getting the project ready'], work: ['{agent}', '{agent} at work'],
   save: ['Save', 'Saving the changes'], deploy: ['Hosting', 'Waiting for the hosting'], build: ['Build', 'Building the draft'],
 };
 /** Undefined when the times do not add up: then nothing is claimed. */
 function barsOf(s: WorkspaceState, plan: MessageOf<'plan'> | undefined, track: Track | undefined): Bar[] | undefined {
+  const said = (text: string) => text.replace('{agent}', track?.who ?? '');
   const bars: Bar[] = track
-    ? track.spans.map(({ stage, from, to }) => ({ key: stage, label: SPENT[stage][0], title: SPENT[stage][1], from, to, lead: stage === 'work' }))
+    ? track.spans.map(({ stage, from, to }) => ({ key: stage, label: said(SPENT[stage][0]), title: said(SPENT[stage][1]), from, to, lead: stage === 'work' }))
     : ENGINE !== 'mock' || !plan ? [] : Object.entries(plan.range).flatMap(([id, x]) => {
       const title = s.cards.find((c) => c.id === +id)?.title ?? '';
       return x.t0 ? [{ key: id, label: title, title, from: x.t0, to: x.t1 ?? null, lead: true }] : [];
@@ -75,16 +75,16 @@ export function pathView(s: WorkspaceState, d: Derived): Path | null {
   // The last change came to nothing, and the draft from before it is still there.
   const kept = d.reviewing && !!plan && Object.values(plan.range).some((r) => r.stopped);
 
-  const claude: PathStep = { state: 'done', value: 'Finished', sub: '' };
-  if (s.awaiting) Object.assign(claude, { state: 'you', value: 'Has a question', sub: 'answer it in the chat' });
-  else if (kept) Object.assign(claude, { state: 'stop', value: 'Stopped', sub: 'the draft is kept' });
+  const agent: PathStep = { state: 'done', value: 'Finished', sub: '' };
+  if (s.awaiting) Object.assign(agent, { state: 'you', value: 'Has a question', sub: 'answer it in the chat' });
+  else if (kept) Object.assign(agent, { state: 'stop', value: 'Stopped', sub: 'the draft is kept' });
   else if (unchanged) { /* finished: there was nothing to do */ }
-  else if (!made && s.stopped) Object.assign(claude, { state: 'stop', value: failed, sub: 'the chat says why' });
-  else if (!made) Object.assign(claude, { state: 'run', value: !plan ? 'Starting' : stage === 'queue' ? 'In the queue' : 'Working', sub: plan ? '' : 'reading the request', clock: track });
+  else if (!made && s.stopped) Object.assign(agent, { state: 'stop', value: failed, sub: 'the chat says why' });
+  else if (!made) Object.assign(agent, { state: 'run', value: !plan ? 'Starting' : stage === 'queue' ? 'In the queue' : 'Working', sub: plan ? '' : 'reading the request', clock: track });
 
   const hunks = d.mine.filter((c) => ['review', 'live'].includes(c.status)).flatMap((c) => c.diffHunks ?? c.diffHunk ?? []);
   const sum = (sign: RegExp) => hunks.reduce((n, h) => n + Number(sign.exec(h.stats)?.[1] ?? 0), 0);
-  const changes: PathStep = { state: 'wait', value: 'Waiting', sub: 'for ' + (track || ENGINE === 'api' ? 'Claude' : 'the agents') };
+  const changes: PathStep = { state: 'wait', value: 'Waiting', sub: 'for ' + (track || ENGINE === 'api' ? workerName(s) : 'the agents') };
   if (unchanged) Object.assign(changes, { state: 'done', value: 'No changes', sub: 'the files are the same' });
   else if (s.stopped && !made) Object.assign(changes, { value: 'None', sub: 'nothing was saved' });
   else if (!made || s.awaiting) { /* still to come */ }
@@ -116,10 +116,9 @@ export function pathView(s: WorkspaceState, d: Derived): Path | null {
   else if (d.reviewing) Object.assign(out, { state: 'you', value: 'Your turn', sub: 'approve or ask for changes' });
 
   const why = mine.findLast((m) => m.kind === 'text');
-  const model = plan?.model ?? result?.model;
   return {
-    claude, changes, preview, live: out,
-    model: model && modelName(model),
+    agent, changes, preview, live: out,
+    by: plan?.by ?? result?.by,
     time: made ? workTime(plan, track) : undefined, bars: barsOf(s, plan, track),
     run: plan?.href ?? why?.href,
     reason: (s.stopped && !unchanged) || kept ? why?.text : undefined,

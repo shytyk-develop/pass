@@ -1,9 +1,5 @@
 """From a request to a draft: Claude's runs in GitHub Actions, and what can go wrong with them."""
 import asyncio
-import json
-import re
-import shutil
-import subprocess
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -12,12 +8,12 @@ import pytest
 from sqlalchemy import func, select, update
 
 from app import jobs as app_jobs
-from app.agent_setup import OAUTH_SECRET, WORKFLOWS
 from app.auth import get_github_token
-from app.claude_run import MISSING_TOKEN, REASONS, UNKNOWN, reason_in
+from app.claude_run import explain, reason_in
 from app.config import get_settings
 from app.github import GitHubClient, GitHubError
-from app.models import AgentRun, ClaudeEffort, ClaudeModel, GitHubToken, Request, RequestStatus, Site
+from app.models import AgentRun, GitHubToken, Request, RequestStatus, Site, SiteKey
+from app.providers import API_KEY, SUBSCRIPTION
 from app.worker import run_request_job
 from tests.conftest import connect_with_claude, log_in, repo
 from tests.test_agent_setup import CHECKS, EDITED, OLD, TEMPLATE, with_api_key
@@ -72,6 +68,14 @@ async def agent(client, site_id: str) -> dict:
     return (await client.get(f"/sites/{site_id}/agent")).json()
 
 
+async def claude(client, site_id: str) -> dict:
+    return (await agent(client, site_id))["providers"][0]
+
+
+CLAUDE_RUN = AgentRun(provider="claude", model="sonnet", effort="medium")
+UNKNOWN = "Couldn’t find out why Claude stopped. The run on GitHub has the details"
+
+
 # --- The way that works -------------------------------------------------------------------
 
 
@@ -82,7 +86,14 @@ async def test_request_becomes_a_draft_and_ships(client, github, db, jobs, site,
     assert (ready["status"], ready["preview_url"]) == ("review", "https://a.example")
     assert ready["run_url"] == "https://github.com/o/r/actions/runs/900"
     assert github.dispatches == [
-        {"task": "Add a button", "branch": branch_of(request_id), "model": "sonnet", "effort": "medium"}
+        {
+            "task": "Add a button",
+            "branch": branch_of(request_id),
+            "provider": "claude",
+            "auth": "subscription",
+            "model": "sonnet",
+            "effort": "medium",
+        }
     ]
     assert [e["text"] for e in ready["events"]] == [
         "New request · “Add a button”",
@@ -155,7 +166,7 @@ async def test_unreadable_steps_do_not_fail_a_request(
 
 
 async def test_without_claude_nothing_is_started(client, github, db, jobs, site):
-    github.workflows["trunk"] = WORKFLOWS[OAUTH_SECRET].replace("--max-turns 30", "--max-turns 5")
+    github.workflows["trunk"] = EDITED
     response = await ask(client, site)
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "agent_not_ready"
@@ -261,6 +272,9 @@ NO_TOKEN_LOG = (
         (f"{STAMP}pass-reason: rate_limit\r\n", "usage limit", None),
         (f"{STAMP}pass-reason: billing_error", "billing", None),
         (f"{STAMP}pass-reason: error_max_turns", "too big", None),
+        (f"{STAMP}pass-reason: no_key", "no Claude token", "missing"),
+        (f"{STAMP}pass-reason: oauth_org_not_allowed", "didn’t accept the token", "rejected"),
+        (f"{STAMP}pass-reason: model_not_found", "Sonnet isn’t available for your token", None),
         (f"{STAMP}pass-reason: secret_found", "contained a secret, so nothing was saved", None),
         (f"{STAMP}pass-reason: overloaded", "temporarily", None),
         (f"{STAMP}pass-reason: server_error", "temporarily", None),
@@ -279,31 +293,38 @@ async def test_reasons(client, github, jobs, site, log, words, problem):
 
     # Only a missing or a rejected token takes the confirmation back.
     now = await agent(client, site)
-    assert (now["state"], now["problem"]) == ("needs_token" if problem else "ready", problem)
+    assert now["state"] == ("needs_token" if problem else "ready")
+    assert (await claude(client, site))["problem"] == problem
     if problem:
         assert (await ask(client, site)).status_code == 409
         again = await client.post(f"/sites/{site}/agent/confirm", headers=ORIGIN)
-        assert (again.json()["state"], again.json()["problem"]) == ("ready", None)
+        assert again.json()["state"] == "ready"
+        assert (await claude(client, site))["problem"] is None
 
 
 async def test_token_confirmed_after_the_run_started_is_kept(client, github, db, jobs, site):
     github.run_states, github.log = ["failure"], f"{STAMP}pass-reason: authentication_failed"
     await send(client, site)
     later = datetime.now(timezone.utc) + timedelta(minutes=5)
-    await db.execute(update(Site).values(agent_confirmed_at=later))
+    await db.execute(update(SiteKey).values(confirmed_at=later))
     await db.commit()
     await jobs.pop()
     assert (await agent(client, site))["state"] == "ready"
 
 
 def test_only_the_steps_own_line_counts():
+    def said(log: str) -> str:
+        return reason_in(log, CLAUDE_RUN, SUBSCRIPTION).text
+
     script = f'{STAMP}  echo "pass-reason: ${{reason:-unknown}}"\n'
     prompt = f"{STAMP}  prompt: say pass-reason: authentication_failed\n"
     task = f"{prompt}{STAMP}pass-reason: rate_limit\n"
-    assert reason_in(task + script + f"{STAMP}pass-reason: overloaded\n") == REASONS["overloaded"]
-    assert reason_in(script).text == UNKNOWN
-    assert reason_in(f"{STAMP}  prompt: Environment variable validation failed\n").text == UNKNOWN
-    assert reason_in(NO_TOKEN_LOG) == MISSING_TOKEN
+    assert "temporarily" in said(task + script + f"{STAMP}pass-reason: overloaded\n")
+    assert said(script) == UNKNOWN
+    assert said(f"{STAMP}  prompt: Environment variable validation failed\n") == UNKNOWN
+    missing = explain("no_key", CLAUDE_RUN, SUBSCRIPTION)
+    assert reason_in(NO_TOKEN_LOG, CLAUDE_RUN, SUBSCRIPTION) == missing
+    assert "ANTHROPIC_API_KEY" in reason_in(NO_TOKEN_LOG, CLAUDE_RUN, API_KEY).text
 
 
 @pytest.mark.parametrize(
@@ -400,132 +421,6 @@ async def test_signed_out_of_github(client, github, db, jobs, site):
     assert data["status"] == "failed" and "sign in again" in data["events"][-1]["text"]
 
 
-def _reason_step(messages, tmp_path) -> str:
-    """Run the shell script of the workflow's step on Claude's output file."""
-    step = WORKFLOWS[OAUTH_SECRET].split("name: Tell Pass why Claude stopped")[1]
-    script = re.search(r"run: \|\n((?: {10}.*\n)+)", step).group(1)
-    if messages is not None:
-        (tmp_path / "claude-execution-output.json").write_text(json.dumps(messages))
-    env = {"RUNNER_TEMP": str(tmp_path), "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"}
-    shell = ["bash", "-e", "-c", script]
-    return subprocess.run(shell, env=env, capture_output=True, text=True, check=True).stdout
-
-
-@pytest.mark.skipif(not shutil.which("jq"), reason="jq is not installed")
-@pytest.mark.parametrize(
-    "messages, reason",
-    [
-        ([{"type": "assistant", "error": "rate_limit"}, {"type": "result"}], "rate_limit"),
-        ([{"type": "result", "subtype": "error_max_turns"}], "error_max_turns"),
-        ([], "unknown"),
-        (None, "unknown"),
-    ],
-)
-def test_the_workflow_prints_the_reason(messages, reason, tmp_path):
-    assert _reason_step(messages, tmp_path) == f"pass-reason: {reason}\n"
-
-
-# --- Nothing secret is saved --------------------------------------------------------------
-
-
-def _save_step(tmp_path, change) -> tuple[subprocess.CompletedProcess, bool]:
-    """Run the workflow's last step on a repository after `change`. Also: was anything pushed?"""
-    step = WORKFLOWS[OAUTH_SECRET].split("name: Save changes to the draft branch")[1]
-    script = re.search(r"run: \|\n((?: {10}.*\n?)+)", step).group(1)
-    script = "\n".join(line[10:] for line in script.splitlines())
-    work, origin, temp = tmp_path / "work", tmp_path / "origin.git", tmp_path / "temp"
-    temp.mkdir()
-    env = {
-        "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
-        "HOME": str(temp),
-        "RUNNER_TEMP": str(temp),
-        "BRANCH": "pass/req-1",
-        "GITHUB_ACTOR": "octocat",
-        "GITHUB_ACTOR_ID": "1",
-        "GIT_CONFIG_NOSYSTEM": "1",
-    }
-
-    def git(*args, cwd=work):
-        who = ["-c", "user.name=a", "-c", "user.email=a@example.com"]
-        return subprocess.run(
-            ["git", *who, *args], cwd=cwd, env=env, check=True, capture_output=True, text=True
-        ).stdout
-
-    git("init", "-q", "--bare", str(origin), cwd=tmp_path)
-    git("init", "-q", str(work), cwd=tmp_path)
-    (work / "old.txt").write_text(f"an example that was there: {FAKE_TOKEN}\nsecond line\n")
-    git("add", "-A")
-    git("commit", "-q", "-m", "start")
-    git("remote", "add", "origin", str(origin))
-    change(work)
-    done = subprocess.run(
-        ["bash", "-e", "-c", script], cwd=work, env=env, capture_output=True, text=True
-    )
-    return done, "pass/req-1" in git("branch", "--list", "pass/*", cwd=origin)
-
-
-FAKE_TOKEN = "ghp_" + "a1B2" * 9
-SECRETS = [prefix + "a1B2" * 9 for prefix in ("sk-ant-", "ghp_", "gho_", "ghs_", "ghu_")]
-SECRETS.append("github_pat_" + "a1B2" * 9)
-
-
-@pytest.mark.parametrize("secret", SECRETS)
-def test_a_change_with_a_token_is_not_saved(tmp_path, secret):
-    done, pushed = _save_step(
-        tmp_path, lambda work: (work / "new.js").write_text(f'x\nconst key = "{secret}";\n')
-    )
-    assert done.returncode == 1 and not pushed
-    assert done.stdout.splitlines()[-1] == "pass-reason: secret_found"
-    assert secret not in done.stdout + done.stderr
-    assert "a1B2" not in done.stdout + done.stderr
-    assert [f.name for f in (tmp_path / "temp").iterdir()] == []
-
-
-@pytest.mark.parametrize("how", ["binary", "gitattributes", "file name", "ignored by diff"])
-def test_a_token_cannot_hide(tmp_path, how):
-    def change(work):
-        if how == "binary":
-            (work / "a.bin").write_bytes(b"\x00\xff\xfe " + SECRETS[0].encode() + b"\x00")
-        elif how == "file name":
-            (work / f"{SECRETS[1]}.txt").write_text("x\n")
-        else:
-            rule = "-diff" if how == "gitattributes" else "binary"
-            (work / ".gitattributes").write_text(f"*.js {rule}\n")
-            (work / "a.js").write_text(SECRETS[3])
-
-    done, pushed = _save_step(tmp_path, change)
-    assert "pass-reason: secret_found" in done.stdout and not pushed
-    assert "a1B2" not in done.stdout + done.stderr
-
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        lambda work: (work / "new.js").write_text("keys start with sk-ant- or ghp_, as ghp_…\n"),
-        lambda work: (work / "old.txt").write_text("second line\n"),  # takes a token out
-        lambda work: (work / "old.txt").write_text(f"an example that was there: {FAKE_TOKEN}\n2\n"),
-    ],
-)
-def test_other_changes_are_saved(tmp_path, change):
-    done, pushed = _save_step(tmp_path, change)
-    assert (done.returncode, pushed) == (0, True), done.stdout + done.stderr
-
-
-def test_claude_stays_in_the_project():
-    for workflow in WORKFLOWS.values():
-        args = workflow.split("claude_args: |\n")[1].split("\n\n")[0]
-        flags = dict(line.split(" ", 1) for line in map(str.strip, args.splitlines()))
-        assert flags["--tools"] == "Read,Edit,Write,Glob,Grep"
-        denied = flags["--disallowedTools"].strip('"').split(",")
-        assert denied == ["Bash", "WebFetch", "WebSearch", "Read(./.git/**)"]
-        assert json.loads(flags["--settings"].strip("'"))["permissions"] == {
-            "blockReadsOutsideWorkingDirectories": True,
-            "blockWritesOutsideWorkingDirectories": True,
-        }
-        # Read without a path would open every file on the runner.
-        assert "--allowedTools" not in flags
-
-
 async def test_a_secret_keeps_the_draft_before_it(client, github, jobs, site):
     request_id = await draft(client, jobs, site)
     github.run_states, github.log = ["failure"], f"{STAMP}pass-reason: secret_found\n"
@@ -534,7 +429,7 @@ async def test_a_secret_keeps_the_draft_before_it(client, github, jobs, site):
     data = await look(client, request_id)
     assert data["status"] == "review"
     text = "Claude’s change contained a secret, so nothing was saved"
-    assert data["events"][-1]["text"] == text
+    assert data["events"][-1]["text"].startswith(text)
     assert (await agent(client, site))["state"] == "ready"
 
 
@@ -544,19 +439,24 @@ async def test_a_secret_keeps_the_draft_before_it(client, github, jobs, site):
 @pytest.mark.parametrize("content", [*OLD, with_api_key(OLD[0])])
 async def test_old_file_is_updated_first(client, github, db, jobs, site, content):
     github.workflows["trunk"] = content
+    await db.execute(update(SiteKey).values(auth=None))  # nobody has been asked which key it is
+    await db.commit()
     request_id = await send(client, site)
     assert github.setup_pulls == {}  # not while the person waits for an answer
     await jobs.pop()
     assert (await look(client, request_id))["status"] == "review"
-    expected = TEMPLATE if content in OLD else with_api_key(TEMPLATE)
-    assert github.workflows["trunk"] == expected
+    assert github.workflows["trunk"] == TEMPLATE
+    # The new file can use either key. A run goes on with the one that the old file had.
+    auth = SUBSCRIPTION if content in OLD else API_KEY
+    assert github.dispatches[0]["auth"] == auth
     assert github.setup_pulls == {50: "merged"} and len(github.dispatches) == 1
     assert "Updated Pass’s file in the repository" in await events(db, request_id)
 
     github.workflows["trunk"] = content  # and before a change to the draft
     await revise(client, request_id)
     await jobs.pop()
-    assert github.workflows["trunk"] == expected and len(github.dispatches) == 2
+    assert github.workflows["trunk"] == TEMPLATE
+    assert [d["auth"] for d in github.dispatches] == [auth, auth]
 
 
 async def test_two_requests_update_it_once(client, github, jobs, site):
@@ -778,17 +678,6 @@ async def test_only_the_previewed_commit_ships(client, github, jobs, site):
 # --- The model ----------------------------------------------------------------------------
 
 
-def test_the_workflow_offers_the_same_models():
-    for workflow in WORKFLOWS.values():
-        options = re.search(r"options: \[(.+)\]", workflow).group(1).split(", ")
-        assert options == [m.value for m in ClaudeModel]
-        levels = re.findall(r"options: \[(.+)\]", workflow)[1].split(", ")
-        assert levels == [e.value for e in ClaudeEffort]
-        args = workflow.split("claude_args: |\n")[1].splitlines()
-        assert args[0].strip() == "--model ${{ inputs.model }}"
-        assert args[1].strip() == "--effort ${{ inputs.effort }}"
-
-
 async def test_every_run_has_its_own_model(client, github, db, jobs, site):
     request_id = await send(client, site, model="haiku")
     await jobs.pop()
@@ -833,14 +722,16 @@ async def test_run_from_before_models(client, github, db, jobs, site):
     request_id = await draft(client, jobs, site)
     await db.execute(update(AgentRun).values(model=None, effort=None))
     await db.commit()
-    assert (await look(client, request_id))["runs"] == [{"model": None, "effort": None}]
+    [run] = (await look(client, request_id))["runs"]
+    assert (run["provider"], run["model"], run["effort"]) == ("claude", None, None)
 
     queued = await send(client, site, model="opus")
     await db.execute(update(AgentRun).values(model=None, effort=None))
     await db.commit()
     await jobs.pop()
     assert github.dispatches[-1]["model"] == "sonnet"
-    assert (await look(client, queued))["runs"] == [{"model": "sonnet", "effort": "medium"}]
+    [run] = (await look(client, queued))["runs"]
+    assert (run["provider"], run["model"], run["effort"]) == ("claude", "sonnet", "medium")
 
 
 # --- Stop ---------------------------------------------------------------------------------

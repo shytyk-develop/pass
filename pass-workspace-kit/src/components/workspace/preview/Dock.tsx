@@ -9,9 +9,9 @@ import { elapsed } from '@/lib/view/activity';
 import { dockView, type Cell, type CellState } from '@/lib/view/dock';
 import { Chevron, Close, Dock as Screen, Lines, Pencil, Spinner, Tag, Terminal } from '../icons';
 import { Swap } from '../Swap';
+import { AgentWindow } from './AgentWindow';
 import { BlockLight } from './Blocks';
 import { ChangesWindow } from './ChangesWindow';
-import { ClaudeWindow } from './ClaudeWindow';
 import { DeploysWindow } from './DeploysWindow';
 import { LogsWindow } from './LogsWindow';
 import { PreviewWindow } from './PreviewWindow';
@@ -26,9 +26,9 @@ const GROWS = REST - OPEN;
 export const DOCK_ROOM = REST + BAR + 12;
 
 const WINDOW: Record<Panel, ReactNode> = {
-  claude: <ClaudeWindow />, changes: <ChangesWindow />, preview: <PreviewWindow />, deploys: <DeploysWindow />, logs: <LogsWindow />,
+  agent: <AgentWindow />, changes: <ChangesWindow />, preview: <PreviewWindow />, deploys: <DeploysWindow />, logs: <LogsWindow />,
 };
-const ICON: Record<Panel, typeof Lines> = { claude: Terminal, changes: Pencil, preview: Screen, deploys: Tag, logs: Lines };
+const ICON: Record<Panel, typeof Lines> = { agent: Terminal, changes: Pencil, preview: Screen, deploys: Tag, logs: Lines };
 
 const DOT: Record<CellState, string> = {
   idle: '#4a4a4a', run: 'var(--accent)', stream: 'var(--accent)', you: 'var(--accent)', ok: 'var(--ok)', warn: 'var(--warn)', bad: 'var(--danger)',

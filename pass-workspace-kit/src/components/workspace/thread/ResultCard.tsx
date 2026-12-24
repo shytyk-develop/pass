@@ -1,5 +1,6 @@
 import { bindResult } from '@/lib/focus';
-import { engine, ui } from '@/lib/store';
+import { agentName } from '@/lib/models';
+import { engine, ui, useWorkspace } from '@/lib/store';
 import type { ResultVM } from '@/lib/view/thread';
 import { ActionButton } from '../ActionButton';
 import { ArrowRight, Check, OkBadge, SoftOk, Warn } from '../icons';
@@ -7,6 +8,8 @@ import { ArrowRight, Check, OkBadge, SoftOk, Warn } from '../icons';
 const SECOND = 'h-[36px] px-[12px] rounded-[8px] border border-line bg-transparent text-[13px]';
 
 export function ResultCard({ r }: { r: ResultVM }) {
+  /** Who would make the draft again. */
+  const next = useWorkspace((s) => agentName(s.catalogue, s.choice.provider));
   return (
     <div ref={r.isActive ? bindResult : undefined} tabIndex={-1} className="ease border rounded-[12px] bg-surface overflow-hidden outline-none" style={{ borderColor: r.resBorder }}>
       <div className="ease h-[44px] px-[14px] border-b border-line-soft flex items-center gap-[10px]" style={{ background: r.resHead }}>
@@ -28,9 +31,9 @@ export function ResultCard({ r }: { r: ResultVM }) {
           <ArrowRight size={14} stroke="#6b6b6b" className="flex-none" />
         </button>
       ))}
-      {r.model && (
+      {r.by && (
         <div className="min-h-[40px] py-[8px] px-[14px] border-t border-line-soft flex items-center gap-[10px] text-[13px]">
-          <span className="text-muted">Made by</span><span className="mono ml-auto text-[11px] whitespace-nowrap">Claude {r.model}</span>
+          <span className="text-muted">Made by</span><span className="mono ml-auto text-[11px] whitespace-nowrap">{r.by}</span>
         </div>
       )}
       {r.showChecks && (
@@ -44,12 +47,18 @@ export function ResultCard({ r }: { r: ResultVM }) {
           <Warn size={13} className="flex-none" /><span className="min-w-0">{w}</span>
         </div>
       ))}
+      {r.builds.length > 0 && (
+        <div className="min-h-[40px] py-[8px] px-[14px] border-t border-line-soft flex items-center gap-[10px] text-[13px]" style={{ background: 'rgba(245,166,35,0.05)', color: '#f5c46b' }}>
+          <Warn size={13} className="flex-none" /><span className="flex-none">Changes build files</span>
+          <span title={r.builds.join('\n')} className="mono min-w-0 ml-auto truncate text-[11px] text-muted">{r.builds.join(', ')}</span>
+        </div>
+      )}
       {r.fit !== 'ok' && (
         <div role={r.fit === 'changed' ? undefined : 'alert'} className="min-h-[40px] py-[10px] px-[14px] border-t border-line-soft flex items-start gap-[10px] text-[13px] leading-[20px]" style={{ background: 'rgba(245,166,35,0.05)', color: '#f5c46b' }}>
           <Warn size={13} className="flex-none mt-[4px]" />
           <span className="min-w-0">
             {r.fit === 'conflict'
-              ? 'The site has changed in the same place as this draft, so the draft can’t go live as it is. Claude can make it again on the site as it is now.'
+              ? `The site has changed in the same place as this draft, so the draft can’t go live as it is. ${next} can make it again on the site as it is now.`
               : 'The site has changed since this preview. The result may look different.'}
             {r.fit === 'ask' && <span className="block text-text">Publish it anyway?</span>}
           </span>

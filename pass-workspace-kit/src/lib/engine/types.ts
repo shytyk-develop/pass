@@ -1,9 +1,9 @@
 import type { ActionStatus } from '../action';
-import type { ClaudeEffort, ClaudeModel } from '../models';
+import type { Catalogue, Choice } from '../models';
 import type { ApiAgent, ApiDraft, ApiSite, ApiStatus, ApiSummary } from './client';
 
 export type StepType = 'read' | 'search' | 'edit' | 'check' | 'warn' | 'run';
-/** What goes on between two real steps of Claude's run: see view/activity.ts. */
+/** What goes on between two real steps of a run: see view/activity.ts. */
 export type Stage = 'queue' | 'setup' | 'work' | 'save' | 'deploy' | 'build';
 export type Step = { type: StepType; text: string; /** When it was done. */ t?: number; /** The stage that begins with it. */ starts?: Stage };
 
@@ -11,7 +11,7 @@ export type CardStatus = 'todo' | 'working' | 'review' | 'live' | 'reverted' | '
 
 /** `@` stands where lines are left out; its text is the number of the next line. */
 export type DiffSign = ' ' | '+' | '-' | '@';
-export type DiffHunk = { file: string; stats: string; lines: [DiffSign, string][]; /** The whole file is new, or was deleted. */ is?: 'new' | 'gone' };
+export type DiffHunk = { file: string; stats: string; lines: [DiffSign, string][]; /** The whole file is new, or was deleted. */ is?: 'new' | 'gone'; /** It decides how the site is built. */ build?: boolean };
 
 export type Card = {
   id: number;
@@ -35,7 +35,7 @@ export type Option = { key: string; label: string; sub: string; href?: string };
 export type PersonMessage = { kind: 'person'; who: string; initials: string; avatar?: string | null; text: string };
 export type ThinkMessage = { kind: 'think'; reqId: number; done: boolean; lines: string[]; shown: number; dur?: number };
 export type AskMessage = { kind: 'ask'; reqId: number; q: string; sub: string; options: Option[]; answer: string | null };
-export type PlanMessage = { kind: 'plan'; reqId: number; text: string; range: Record<number, Range>; revision?: boolean; /** The run on GitHub. */ href?: string; /** The Claude that works on it, when it is known. */ model?: ClaudeModel };
+export type PlanMessage = { kind: 'plan'; reqId: number; text: string; range: Record<number, Range>; revision?: boolean; /** The run on GitHub. */ href?: string; /** The model that works on it, when it is known. */ by?: string };
 export type ResultMessage = {
   kind: 'result';
   reqId: number;
@@ -47,8 +47,8 @@ export type ResultMessage = {
   chips?: string[];
   checkLabel?: string;
   checkDetail?: string;
-  /** The Claude that made this draft, when it is known. */
-  model?: ClaudeModel;
+  /** The model that made this draft, when it is known. */
+  by?: string;
 };
 /** What a message offers to do next: see ui.act. */
 export type Action = 'versions' | 'edit' | 'update' | 'restore' | 'recheck';
@@ -74,8 +74,8 @@ export type Toast = { text: string; tag: number };
 
 export type Mode = 'live' | 'draft';
 /** The windows of the bar under the preview. */
-export type Panel = 'claude' | 'changes' | 'preview' | 'deploys' | 'logs';
-export type LogSrc = 'all' | 'pass' | 'agents' | 'build' | 'deploy' | 'claude' | `agent-${number}`;
+export type Panel = 'agent' | 'changes' | 'preview' | 'deploys' | 'logs';
+export type LogSrc = 'all' | 'pass' | 'agents' | 'build' | 'deploy' | (string & {}); // or one agent
 
 export type CheckStatus = 'idle' | 'run' | 'wait' | 'pass' | 'fail';
 export type CheckItem = { name: string; detail: string; status: CheckStatus };
@@ -92,13 +92,13 @@ export type EngineEvent =
   | { type: 'think.progress'; lines: string[] }
   | { type: 'think.done'; lines?: string[] }
   | { type: 'ask'; q: string; sub: string; options: Option[] }
-  | { type: 'plan'; text: string; revision?: boolean; tasks: PlanTaskInput[]; model?: ClaudeModel }
+  | { type: 'plan'; text: string; revision?: boolean; tasks: PlanTaskInput[]; by?: string }
   /** Where the latest plan is carried out. */
   | { type: 'plan.link'; href: string }
   | { type: 'task.start'; cardId: number; pace?: number }
   | { type: 'task.step'; cardId: number; step: Step }
   | { type: 'task.done'; cardId: number }
-  | { type: 'draft.ready'; warns?: string[]; previewUrl?: string | null; chips?: string[]; checkLabel?: string; checkDetail?: string; model?: ClaudeModel }
+  | { type: 'draft.ready'; warns?: string[]; previewUrl?: string | null; chips?: string[]; checkLabel?: string; checkDetail?: string; by?: string }
   | { type: 'log'; src: string; text: string; lvl?: LogLevel; meta?: LogMeta }
   | { type: 'log.group'; text: string }
   | { type: 'checks'; items: CheckItem[] }
@@ -170,21 +170,26 @@ export type WorkspaceState = {
   load: 'loading' | 'ready' | { error: string };
   /** Another site takes the place of one that was removed, or a new one was added: its shape is shown for a moment. */
   turning: boolean;
-  /** The Claude for the next message and how hard it thinks, remembered for each site. */
-  model: ClaudeModel;
-  effort: ClaudeEffort;
+  /** Every provider and model there is; null in the demo and until it has come. */
+  catalogue: Catalogue | null;
+  /** The model for the next message and how hard it thinks, remembered for each site. */
+  choice: Choice;
+  /** The provider that works on the request on screen, or did last. */
+  worker: string;
   /** The backend's status of the request on screen. */
   phase: ApiStatus | null;
-  /** Claude in the site's GitHub Actions; null until the backend has looked. */
+  /** The agents in the site's GitHub Actions; null until the backend has looked. */
   agent: ApiAgent | null;
   agentError: string;
+  /** The provider whose key the Agent window asks for. Empty: none; null: the one that needs it. */
+  keyFor: string | null;
   /** Messages up to this id were there when the conversation was opened. Only later ones come in with motion. */
   still: number;
   /** The site the pointer is on: its page is loaded ahead. */
   warm: string | null;
   /** How often each site went live since this page was loaded: its live preview is then loaded again. */
   reloads: Record<string, number>;
-  /** A request was not sent because Claude is not set up: offer to do that. */
+  /** A request was not sent because the agent is not set up: offer to do that. */
   offerAgent: boolean;
   /** Whether the draft in review still goes with the site; null while nobody has looked. */
   fit: ApiDraft | null;

@@ -38,7 +38,7 @@ const INSIDE = {
   ),
 };
 
-/** Claude's logo stands without the cards, in the middle of where the front one is. */
+/** A logo stands without the cards, in the middle of where the front one is. */
 const Picture = ({ of }: { of: keyof typeof INSIDE | { logo: ReactNode } }) => (
   <div data-slot="empty-media" aria-hidden="true" className="relative flex-none w-[208px] h-[88px] mb-[32px]">
     {typeof of === 'object' ? <div className="absolute inset-x-0 bottom-0 h-[64px] grid place-items-center">{of.logo}</div> : (

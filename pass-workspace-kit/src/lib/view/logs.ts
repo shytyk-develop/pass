@@ -1,5 +1,5 @@
 // Logs window: filters, rows, details.
-import { isAgent } from '../engine/data';
+import { isAgent, isScripted, whoOf } from '../engine/data';
 import type { LogEntry, LogGroup, LogLevel, LogLine, LogSrc, WorkspaceState } from '../engine/types';
 import { clock, plural } from '../format';
 
@@ -11,9 +11,6 @@ export type LogRowVM =
       /** A step was finished: these are the lines to find one's way by. */ done: boolean;
       open: boolean; details: { k: string; v: string; href?: string }[];
     };
-
-const WHO: Record<string, string> = { pass: 'Pass', review: 'Review', claude: 'Claude', build: 'Build', checks: 'Checks', deploy: 'Hosting' };
-export const whoOf = (src: string) => WHO[src] ?? src.replace(/^agent-/, 'Agent ');
 
 /** `tone`: what one looks for in a line is brighter than the words around it, and what only divides is darker. */
 export type LogPart = { text: string; tone?: 'bright' | 'dark' };
@@ -43,7 +40,7 @@ export function partsOf(text: string): LogPart[] {
 }
 
 /** Lines that report a finished step, in the words of the backend and the live engine. */
-const DONE = /^(Project downloaded|Claude finished|Finish ·|Done ·|Preview ready|Draft (ready|updated)|Merged PR|Production is live|Deployed v)/;
+const DONE = /^(Project downloaded|\S+ finished$|Finish ·|Done ·|Preview ready|Draft (ready|updated)|Merged PR|Production is live|Deployed v)/;
 
 const inF = (k: LogSrc, e: LogLine) => k === 'all' || (k === 'pass' && (e.src === 'pass' || e.src === 'review')) || (k === 'agents' && isAgent(e.src)) || (k === 'build' && (e.src === 'build' || e.src === 'checks')) || (k === 'deploy' && e.src === 'deploy');
 
@@ -105,12 +102,19 @@ function troublesOf(lines: LogLine[]): string {
   return errors ? plural(errors, 'error') : warnings ? plural(warnings, 'warning') : '';
 }
 
+/** The name of the agent, when there is only one. */
+function agentsIn(logs: LogEntry[]): string {
+  const all = new Set(logs.flatMap((e) => (!e.group && isAgent(e.src) ? e.src : [])));
+  const [one] = all;
+  return all.size === 1 && !isScripted(one) ? whoOf(one) : 'Agents';
+}
+
 export function logsView(s: WorkspaceState) {
   const mine = requestLogs(s);
   const logs = s.logAll ? s.logs : mine;
   const lines = logs.filter((e): e is LogLine => !e.group);
   const agentOnly = isAgent(s.logSrc);
-  const sources = ([['all', 'All'], ['pass', 'Pass'], ['agents', s.logs.some((e) => !e.group && e.src === 'claude') ? 'Claude' : 'Agents'], ['build', 'Build'], ['deploy', 'Hosting']] as [LogSrc, string][]).map(([key, label]) => ({
+  const sources = ([['all', 'All'], ['pass', 'Pass'], ['agents', agentsIn(s.logs)], ['build', 'Build'], ['deploy', 'Hosting']] as [LogSrc, string][]).map(([key, label]) => ({
     key, label: key === 'agents' && agentOnly ? whoOf(s.logSrc) : label,
     on: s.logSrc === key || (key === 'agents' && agentOnly), some: lines.some((e) => inF(key, e)),
   })).filter((x) => x.some || x.on);

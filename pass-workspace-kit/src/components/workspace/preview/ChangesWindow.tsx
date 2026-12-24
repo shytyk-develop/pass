@@ -1,6 +1,7 @@
 'use client';
 import { useState, type ReactNode } from 'react';
 import { useView } from '@/lib/view';
+import { workerName } from '@/lib/view/derive';
 import type { Edit, Paint, Word } from '@/lib/view/edits';
 import { pathView } from '@/lib/view/path';
 import { changesView } from '@/lib/view/preview';
@@ -25,10 +26,10 @@ const NONE: Record<string, [title: string, text?: string]> = {
 
 /** What the request has changed: the code, and under it what that means for the site in words, colors and pictures. */
 export function ChangesWindow() {
-  const { files, step } = useView((s, d) => ({ files: changesView(s, d), step: pathView(s, d)?.changes }));
+  const { files, step, who } = useView((s, d) => ({ who: workerName(s), files: changesView(s, d), step: pathView(s, d)?.changes }));
   if (!files.length) {
     const [title, text] = !step ? ['No changes yet', 'Send a request first']
-      : step.state === 'run' || step.value === 'Waiting' ? ['No changes yet', 'Claude is still working']
+      : step.state === 'run' || step.value === 'Waiting' ? ['No changes yet', who + ' is still working']
         : NONE[step.value] ?? ['Nothing was changed', 'The files are as they were'];
     return <Empty picture="changes" title={title}>{text}</Empty>;
   }

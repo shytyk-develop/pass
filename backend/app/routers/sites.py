@@ -9,16 +9,19 @@ from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import jobs
-from app.agent_setup import agent_status, confirm_token, enable_agent
+from app.agent_setup import agent_status, confirm_key, enable_agent
 from app.auth import AuthError, check_origin, current_user, get_github_token
 from app.config import get_settings
 from app.db import get_session
 from app.github import GitHubError, client_for, list_installation_repos, list_repos, read_blob
 from app.icons import ICON_LIMIT, KEEP_FOUND, KEEP_MISSING, Icon, picture_type, site_icon
 from app.models import STOPPABLE, AgentRun, Request, RequestStatus, Site, User
+from app.providers import EFFORTS, PROVIDERS
 from app.restore import plan_restore, start_restore
 from app.schemas import (
     AgentOut,
+    CatalogueOut,
+    KeyConfirm,
     ReposOut,
     RequestOut,
     RestorePlan,
@@ -162,7 +165,7 @@ async def disconnect_site(
 ) -> Response:
     """Delete the site with its requests, their events and runs. The repository stays as it is.
 
-    Runs that Claude is still busy with are cancelled. 409 while a draft is being shipped.
+    Runs that are still busy are cancelled. 409 while a draft is being shipped.
     """
     site = await own_site(session, site_id, user)
     # Locked, so that nothing is added or approved while everything goes.
@@ -212,15 +215,21 @@ async def get_icon(
     return _picture(await site_icon(url) if url else None, KEEP_FOUND)
 
 
+@router.get("/agents", response_model=CatalogueOut)
+async def get_agents() -> dict:
+    """Every provider, model and effort level that a request may ask for."""
+    return {"providers": PROVIDERS, "efforts": EFFORTS}
+
+
 @router.get("/sites/{site_id}/agent", response_model=AgentOut)
 async def get_agent(
     site_id: uuid.UUID,
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """Whether Claude is set up in the site's repository."""
+    """What is set up in the site's repository, and which providers have a key there."""
     site = await own_site(session, site_id, user)
-    return await agent_status(client_for(site), site)
+    return await agent_status(session, client_for(site), site)
 
 
 @router.post("/sites/{site_id}/agent", response_model=AgentOut)
@@ -269,8 +278,11 @@ async def restore(
 @router.post("/sites/{site_id}/agent/confirm", response_model=AgentOut)
 async def confirm_agent(
     site_id: uuid.UUID,
+    body: KeyConfirm | None = None,
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """“I've added it”. Takes no token: that goes into the repository's secrets, never to Pass."""
-    return await confirm_token(session, await own_site(session, site_id, user))
+    """“I've added it”. Takes no key: that goes into the repository's secrets, never to Pass."""
+    body = body or KeyConfirm()
+    site = await own_site(session, site_id, user)
+    return await confirm_key(session, site, body.provider, body.auth)

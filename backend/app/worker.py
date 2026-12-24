@@ -1,6 +1,6 @@
 """Background jobs.
 
-run_request_job: branch → Claude in GitHub Actions → preview → review.
+run_request_job: branch → an agent in GitHub Actions → preview → review.
 run_ship_job: pull request → squash merge → production deployment → live. Going back to a version
 (app/restore.py) is only this, with a commit that Pass makes itself.
 
@@ -17,12 +17,12 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 
 import httpx
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.agent_setup import SetupBlocked, update_file
+from app.agent_setup import SetupBlocked, forget_key, key_of, update_file
 from app.auth import AuthError, GitHubLoginRequired, GitHubUnavailable
 from app.claude_run import (
     NothingChanged,
@@ -35,7 +35,8 @@ from app.claude_run import (
 )
 from app.db import SessionLocal
 from app.github import GitHubClient, GitHubError, client_for
-from app.models import AgentRun, ClaudeEffort, ClaudeModel, Event, Request, RequestStatus, Site
+from app.models import AgentRun, Event, Request, RequestStatus, Site
+from app.providers import CLAUDE, agent_name
 from app.reference import draft_reference, published_reference
 from app.restore import Mismatch, SiteMoved, check_result, make_commit
 
@@ -222,7 +223,7 @@ async def wait_for_production(gh: GitHubClient, commit_sha: str) -> str:
     )
 
 
-# --- A request: Claude makes a draft ------------------------------------------------------
+# --- A request: an agent makes a draft ----------------------------------------------------
 
 
 async def _check_stop(session: AsyncSession, run: AgentRun) -> None:
@@ -235,7 +236,7 @@ async def _check_stop(session: AsyncSession, run: AgentRun) -> None:
 async def _task(
     session: AsyncSession, gh: GitHubClient, req: Request, runs: list[AgentRun], base: str
 ) -> str:
-    """What Claude is told, with what it needs to know about earlier changes."""
+    """What the agent is told, with what it needs to know about earlier changes."""
     task = task_for(req, runs)
     if runs[-1].updates_draft:
         return task + await draft_reference(gh, task, base, req.draft_sha)
@@ -244,18 +245,24 @@ async def _task(
     try:
         return task + await published_reference(session, gh, task, req.site_id)
     except (*RETRYABLE, AuthError) as exc:
-        logger.warning("Request %s: no earlier changes for Claude: %r", req.id, exc)
+        logger.warning("Request %s: no earlier changes for the agent: %r", req.id, exc)
         await session.commit()
         return task
 
 
 async def _dispatch(
-    session: AsyncSession, gh: GitHubClient, req: Request, run: AgentRun, task: str, base: str
+    session: AsyncSession,
+    gh: GitHubClient,
+    req: Request,
+    run: AgentRun,
+    task: str,
+    base: str,
+    auth: str,
 ) -> dict | None:
     """Ask GitHub to start the run; again, while it does not see the workflow file yet."""
     for attempt in range(1, SEE_FILE_TRIES + 1):
         try:
-            return await dispatch(gh, base, req.branch, task, run.model, run.effort)
+            return await dispatch(gh, base, run, req.branch, task, auth)
         except NotSeenYet as exc:
             if attempt == SEE_FILE_TRIES:
                 raise
@@ -265,7 +272,7 @@ async def _dispatch(
 
 
 async def _put_on_site(gh: GitHubClient, req: Request, base: str) -> str:
-    """Make the draft's branch the site as it is now, for Claude to do the draft again.
+    """Make the draft's branch the site as it is now, for the agent to do the draft again.
 
     The new commit follows both the draft and the site, so the two cannot be in conflict any more.
     """
@@ -324,12 +331,13 @@ async def _start_run(session: AsyncSession, gh: GitHubClient, req: Request, site
         task = task or await _task(session, gh, req, runs, base)
         await _check_stop(session, run)
         run.dispatched_at = _now()
-        # Empty: queued before Pass was updated.
-        run.model = run.model or ClaudeModel.sonnet
-        run.effort = run.effort or ClaudeEffort.medium
+        if run.model is None:  # queued before Pass was updated
+            usual = CLAUDE.find(CLAUDE.model)
+            run.model, run.effort = usual.id, usual.effort
+        auth = await key_of(session, site, run.provider)
         await session.commit()
         try:
-            details = await _dispatch(session, gh, req, run, task, base)
+            details = await _dispatch(session, gh, req, run, task, base, auth)
         except RETRYABLE as exc:
             if _is_final(exc) or attempt == DISPATCH_TRIES - 1:
                 raise
@@ -357,19 +365,28 @@ def _is_final(exc: Exception) -> bool:
     )
 
 
-# Steps of the workflow that the chat tells about once they are done: a part of the step's name on
-# GitHub, and the event.
-RUN_STEPS = (
-    ("actions/checkout", "Repository checked out"),
-    ("claude-code-action", "Claude finished working"),
-)
+# The step of the workflow that is the agent's work: a part of its name on GitHub.
+AGENT_STEP = {
+    "claude": "claude-code-action",
+    "openai": "codex-action",
+    "gemini": "run-gemini-cli",
+}
+
+
+def _run_steps(run: AgentRun) -> tuple[tuple[str, str], ...]:
+    """Steps that the chat tells about once they are done, with the event for each."""
+    return (
+        ("actions/checkout", "Repository checked out"),
+        (AGENT_STEP[run.provider], f"{agent_name(run.provider)} finished working"),
+    )
 
 
 async def _report_steps(
     session: AsyncSession, gh: GitHubClient, req: Request, run: AgentRun, reported: set[str]
 ) -> None:
     """Tell how far a run has got. Only for show, so a failure here never fails the request."""
-    if len(reported) == len(RUN_STEPS):
+    steps = _run_steps(run)
+    if len(reported) == len(steps):
         return
     try:
         jobs = await gh.list_run_jobs(run.workflow_run_id)
@@ -380,7 +397,7 @@ async def _report_steps(
         step["name"] for job in jobs for step in job.get("steps") or []
         if step.get("conclusion") == "success"
     ]
-    for part, text in RUN_STEPS:
+    for part, text in steps:
         if text not in reported and any(part in name for name in done):
             reported.add(text)
             await _add_event_once(session, req.id, run.dispatched_at, text)
@@ -420,21 +437,11 @@ async def _finished_run(
         started = data and data["status"] == "in_progress"
         if started and not stop and req.status == RequestStatus.queued:
             req.status = RequestStatus.working
-            await _add_event(session, req.id, "claude", "Claude started working")
+            agent = agent_name(run.provider)
+            await _add_event(session, req.id, agent.lower(), f"{agent} started working")
         if started and not stop:
             await _report_steps(session, gh, req, run, reported)
         await _pause()
-
-
-async def _forget_token(session: AsyncSession, site: Site, run: AgentRun, problem: str) -> None:
-    """The run disproved “I've added it”, unless the user has said so again since it started."""
-    await session.execute(
-        update(Site)
-        .where(Site.id == site.id, Site.agent_confirmed_at < run.dispatched_at)
-        .values(agent_confirmed_at=None, agent_problem=problem)
-        .execution_options(synchronize_session=False)
-    )
-    await session.commit()
 
 
 async def _end_without_draft(
@@ -492,9 +499,12 @@ async def run_request_job(request_id: uuid.UUID) -> None:
 
             result = await _finished_run(session, gh, req, run)
             if result["conclusion"] != "success":
-                failure = await why_failed(gh, result)
-                if failure.token_problem:
-                    await _forget_token(session, site, run, failure.token_problem)
+                auth = await key_of(session, site, run.provider)
+                failure = await why_failed(gh, result, run, auth)
+                if failure.key_problem:
+                    await forget_key(
+                        session, site, run.provider, failure.key_problem, run.dispatched_at
+                    )
                 raise failure
 
             commit_sha = await gh.get_ref_sha(req.branch)
@@ -542,7 +552,7 @@ class DraftConflict(RuntimeError):
     def __init__(self) -> None:
         super().__init__(
             "The draft conflicts with the site: the same place was changed in both. "
-            "Ask Claude to update the draft"
+            "Update the draft first"
         )
 
 

@@ -2,16 +2,37 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.models import ClaudeEffort, ClaudeModel, RequestStatus
+from app.models import RequestStatus
+from app.providers import BY_ID, CLAUDE
 
 
-class RequestCreate(BaseModel):
+class Choice(BaseModel):
+    """Who does the work. What is left out is the usual: Claude, the provider's and the model's own."""
+
+    provider: str = CLAUDE.id
+    model: str = ""
+    effort: str = ""  # stays empty for a model without such a setting
+
+    @model_validator(mode="after")
+    def _from_the_list(self) -> "Choice":
+        provider = BY_ID.get(self.provider)
+        if provider is None:
+            raise ValueError("Pass doesn’t know this provider")
+        model = provider.find(self.model if "model" in self.model_fields_set else provider.model)
+        if model is None:
+            raise ValueError(f"Pass doesn’t offer this {provider.name} model")
+        effort = self.effort if "effort" in self.model_fields_set else model.effort
+        if effort not in (model.efforts or ("",)):
+            raise ValueError(f"{model.name} doesn’t have this effort level")
+        self.model, self.effort = model.id, effort
+        return self
+
+
+class RequestCreate(Choice):
     site_id: uuid.UUID
     text: str = Field(min_length=1, max_length=4000)
-    model: ClaudeModel = ClaudeModel.sonnet
-    effort: ClaudeEffort = ClaudeEffort.medium
 
 
 class Approval(BaseModel):
@@ -20,12 +41,10 @@ class Approval(BaseModel):
     seen: str | None = Field(default=None, max_length=64)
 
 
-class Revision(BaseModel):
+class Revision(Choice):
     # Make the draft again on top of the site as it is now, instead of changing it.
     update: bool = False
     text: str = Field(min_length=1, max_length=4000)
-    model: ClaudeModel = ClaudeModel.sonnet
-    effort: ClaudeEffort = ClaudeEffort.medium
 
 
 class EventOut(BaseModel):
@@ -41,9 +60,11 @@ class EventOut(BaseModel):
 class RunOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
+    provider: str
     # Empty for runs from before they could be chosen.
-    model: ClaudeModel | None
-    effort: ClaudeEffort | None
+    model: str | None
+    effort: str | None
+    drafted: bool  # its work is in the draft
 
 
 class RequestOut(BaseModel):
@@ -55,10 +76,10 @@ class RequestOut(BaseModel):
     branch: str | None
     preview_url: str | None
     pr_number: int | None
-    run_url: str | None  # Claude's latest run on GitHub
+    run_url: str | None  # the latest run on GitHub
     runs: list[RunOut]  # oldest first: the request itself, then every change to its draft
     stopping: bool  # stopped by the user, but GitHub has not confirmed it yet
-    restore: bool  # goes back to a version; Claude has no part in it
+    restore: bool  # goes back to a version; no agent has a part in it
     merged: bool  # in the default branch, so approving again only checks on the deployment
     created_at: datetime
     events: list[EventOut]
@@ -84,6 +105,9 @@ class RequestSummaryOut(BaseModel):
     view_url: str | None  # where the host keeps this version
     not_built: bool  # merged after the current version, but the site did not come up with it
     merged: bool
+    # Who made the draft, or who is at work on the first one. Empty for a restore and very old requests.
+    provider: str | None
+    model: str | None
 
 
 class RestoreStart(BaseModel):
@@ -151,13 +175,68 @@ class SiteOut(BaseModel):
     production_url: str | None
 
 
+class EffortOut(BaseModel):
+    id: str
+    name: str
+    hint: str
+
+
+class ModelOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    hint: str
+    efforts: list[str]  # ids, the least first; empty: the model has no such setting
+    effort: str  # the usual one
+
+
+class KeyOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    auth: str
+    secret: str  # its name among the repository's secrets
+    name: str
+    billing: str
+    note: str  # what one should know before using it; may be empty
+    get_url: str | None
+
+
+class ProviderOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    agent: str
+    keys: list[KeyOut]
+    models: list[ModelOut]
+    model: str  # the usual one
+
+
+class CatalogueOut(BaseModel):
+    providers: list[ProviderOut]
+    efforts: list[EffortOut]
+
+
+class SiteProviderOut(BaseModel):
+    id: str
+    auth: str  # which of its keys
+    ready: bool  # the user said that the key is there
+    # Why the key is needed again, when a run found that out.
+    problem: Literal["missing", "rejected"] | None
+
+
+class KeyConfirm(BaseModel):
+    provider: str = CLAUDE.id
+    auth: str | None = None  # left out: the one the site uses already
+
+
 class AgentOut(BaseModel):
     # changed: the user has edited the file, and Pass asks before it replaces that.
     # blocked: GitHub does not let Pass merge its pull request.
+    # ready: the file is there, and at least one provider has a key.
     state: Literal["not_connected", "changed", "blocked", "needs_token", "ready"]
-    secret_name: str  # the repository secret that the workflow reads
-    # Why the token is needed again, when a run found that out.
-    problem: Literal["missing", "rejected"] | None
+    providers: list[SiteProviderOut]
     public: bool  # anyone can read the runs, and the tasks in them
     # The pull request that Pass could not merge, and GitHub's reason right after a try.
     pr_number: int | None
@@ -170,6 +249,7 @@ class FileChangeOut(BaseModel):
     additions: int
     deletions: int
     patch: str | None = None  # GitHub omits it for binary and very large files
+    build: bool = False  # it decides how the site is built: see app/build_files.py
 
 
 class UserOut(BaseModel):

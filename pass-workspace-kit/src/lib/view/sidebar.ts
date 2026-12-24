@@ -2,13 +2,14 @@ import { ENGINE } from '../config';
 import type { ApiSummary } from '../engine/client';
 import { MOCK_SITES } from '../engine/mock-data';
 import type { WorkspaceState } from '../engine/types';
+import { fullName } from '../models';
 import { siteIcon, siteLabel, versionsOf } from '../site';
 import type { Derived } from './derive';
 
 type K = 'grey' | 'blue' | 'working' | 'live';
 
 /** `id` opens the request; the demo's rows have none. */
-type Row = { id: string | null; key: string; title: string; k: K; meta: string; cur: boolean };
+type Row = { id: string | null; key: string; title: string; k: K; meta: string; /** The model that made the change. */ by: string; cur: boolean };
 
 const API_ROW: Record<Exclude<ApiSummary['status'], 'live'>, [K, string]> = {
   thinking: ['working', 'Working'], queued: ['working', 'Queued'], working: ['working', 'Working'], building: ['working', 'Working'], deploying: ['working', 'Shipping'],
@@ -27,7 +28,7 @@ function apiRows(s: WorkspaceState, d: Derived): Row[] {
       else if (s.stopped && s.phase === 'unchanged') [k, meta] = API_ROW.unchanged;
       else if (s.stopped && s.phase !== 'failed' && r.status !== 'failed') [k, meta] = ['grey', 'Stopped'];
     }
-    return { id: r.id, key: r.id, title: r.text, k, meta, cur };
+    return { id: r.id, key: r.id, title: r.text, k, meta, by: r.provider ? fullName(s.catalogue, r.provider, r.model) : '', cur };
   });
 }
 
@@ -55,12 +56,12 @@ export function sidebarView(s: WorkspaceState, d: Derived) {
     else if (cs.some((c) => c.status === 'reverted')) meta = 'Reverted';
     else if (cs.some((c) => c.status === 'discarded')) meta = 'Discarded';
     else if (cs.some((c) => c.status === 'stopped')) meta = 'Stopped';
-    return { id: null, key: 'r' + r.id, title: r.text, k, meta, cur };
+    return { id: null, key: 'r' + r.id, title: r.text, k, meta, by: '', cur };
   });
   const nq = s.navQ.trim().toLowerCase();
   const liveTag = s.version ? 'v' + s.version : '';
   const history = reqRows.filter((h) => !nq || h.title.toLowerCase().indexOf(nq) >= 0).map((h) => ({
-    id: h.id, key: h.key, title: h.title, meta: h.meta, open: h.cur, isWorking: h.k === 'working', isWaiting: h.k === 'blue',
+    id: h.id, key: h.key, title: h.title, meta: h.meta, by: h.by, open: h.cur, isWorking: h.k === 'working', isWaiting: h.k === 'blue',
     /** The version that visitors see. */
     isNow: h.k === 'live' && h.meta === liveTag,
   }));

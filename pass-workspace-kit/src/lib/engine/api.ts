@@ -1,23 +1,23 @@
 // The real engine (NEXT_PUBLIC_ENGINE=api): the live engine fed by the Pass API (backend/).
 // A request is sent with POST /requests; GET /requests/{id} is then polled every second and every
 // new backend event becomes what the screen shows: thinking lines, the plan, agent steps, Logs.
-// Claude works in the site's GitHub Actions. Statuses drive the states: queued → a plan with its run on
-// GitHub, working → Claude at work, building → its commit is being deployed, review → Draft ready with the preview
+// The agent works in the site's GitHub Actions. Statuses drive the states: queued → a plan with its run on
+// GitHub, working → the agent at work, building → its commit is being deployed, review → Draft ready with the preview
 // and the files from GET /requests/{id}/changes. Approving sends POST /requests/{id}/approve and
 // polls on until the merge is live in production.
 // The backend keeps the sites and their history. Opening a request replays its stored events through
 // the same code, so a past request looks as it did while it ran, in any browser.
 // Going to another site and back finds the first one as it was left (`left`), and what the backend has since then is
 // filled in afterwards. All of that lives in this page only: after a reload every site opens with a new request.
-// Going back to a version is a request too, without Claude: it is only published (POST /sites/{id}/restore).
+// Going back to a version is a request too, without an agent: it is only published (POST /sites/{id}/restore).
 // Static for now in this mode: questions from Pass, a second agent, the other checks.
-import { forgetPick, lastPick, rememberEffort, rememberModel, type ClaudeEffort, type ClaudeModel } from '../models';
+import { agentName, choiceOf, CLAUDE, forgetChoice, fullName, hasChosen, lastChoice, missing, providerOf, rememberChoice, siteKey as keyOf, type Choice } from '../models';
 import { learnPace, paceOf } from '../pace';
 import { me, useSession } from '../session';
 import { siteLabel, targetNamed, versionsOf } from '../site';
 import { derive } from '../view/derive';
 import {
-  client, ApiError, type ApiAgent, type ApiEvent, type ApiFileChange, type ApiRequest, type ApiRestorePlan, type ApiSite, type ApiSummary, type SiteInput,
+  client, ApiError, type ApiAgent, type ApiEvent, type ApiFileChange, type ApiRequest, type ApiRestorePlan, type ApiRun, type ApiSite, type ApiSummary, type SiteInput,
 } from './client';
 import { idleChecks } from './data';
 import { createLiveEngine, type StoreApi } from './live';
@@ -33,14 +33,17 @@ const FINISHED = new Set(['review', 'live', 'failed', 'stopped', 'unchanged']);
 const MAX_DIFF_LINES = 2000;
 
 /** Backend events the chat already says in its own words. */
-const SILENT = /^(New request · |Revision · |Claude started working$|Repository checked out$|Claude finished working$|Approved$)/;
+const SILENT = /^(New request · |Revision · |\S+ started working$|Repository checked out$|\S+ finished working$|Approved$)/;
 /** The last event of a finished draft. What follows belongs to shipping it. */
 const DRAFT_DONE = /^(Preview ready|No changes to preview)$/;
 const REVISION = /^Revision · “([\s\S]*)”$/;
 const RUN = /^Started a run in GitHub Actions · (\S+)$/;
-/** Claude, or Pass before it, gave up or was stopped. */
+/** “Codex started working”: every agent says it in the same words. */
+const STARTED = /^\S+ started working$/;
+const FINISHED_WORK = /^\S+ finished working$/;
+/** The agent, or Pass before it, gave up or was stopped. */
 const gaveUp = (e: ApiEvent) => e.level === 'error' || e.text === 'Stopped' || e.text === UNCHANGED;
-/** Claude is done and found nothing to change. */
+/** The agent is done and found nothing to change. */
 const UNCHANGED = 'Nothing changed';
 /** Why a draft or a version did not go live, when that needs another way on. */
 const CONFLICT = /^The draft conflicts with the site/;
@@ -54,9 +57,8 @@ type Job = {
   text: string;
   /** A change to the draft under review, in the same request: no thinking block, the plan is marked as a revision. */
   revision: boolean;
-  /** The Claude it was given to; null for a run from before it could be chosen. */
-  model: ClaudeModel | null;
-  effort: ClaudeEffort | null;
+  /** Who it was given to; null for a request from before Claude. */
+  run: ApiRun | null;
   id: string | null;
   seen: Set<string>;
   thoughts: string[];
@@ -66,7 +68,7 @@ type Job = {
   /** File the agent is expected to start from; replaced by the first file it edits. */
   file: string;
   edited: boolean;
-  /** When Claude got to work, by this browser's clock, and whether it is done. */
+  /** When the agent got to work, by this browser's clock, and whether it is done. */
   workFrom: number | null;
   worked: boolean;
   noChanges: boolean;
@@ -83,7 +85,7 @@ type Job = {
 };
 
 const newJob = (text: string, more: Partial<Job> = {}): Job => ({
-  text, revision: false, model: null, effort: null, id: null, seen: new Set(), thoughts: [], cardId: null, started: false, file: '', edited: false,
+  text, revision: false, run: null, id: null, seen: new Set(), thoughts: [], cardId: null, started: false, file: '', edited: false,
   workFrom: null, worked: false, noChanges: false, sent: null, errors: 0, shipping: false, resumed: false, delay: POLL_MS, ...more,
 });
 
@@ -106,7 +108,9 @@ const shipFailure = (why: string, merged: boolean) => ({
 });
 
 /** A request that was just sent, as a line of the history. */
-const summaryOf = (r: ApiRequest): ApiSummary => ({ ...r, updated_at: r.created_at, version: null, view_url: null, not_built: false });
+const summaryOf = (r: ApiRequest): ApiSummary => ({
+  ...r, updated_at: r.created_at, version: null, view_url: null, not_built: false, provider: r.runs.at(-1)?.provider ?? null, model: r.runs.at(-1)?.model ?? null,
+});
 
 /** How long the shape of the next site is seen: as long as the window over it takes to go. */
 const TURN_MS = 600;
@@ -133,10 +137,10 @@ const lastSite = () => { try { return localStorage.getItem(siteKey()); } catch {
 const rememberSite = (id: string) => { try { localStorage.setItem(siteKey(), id); } catch { /* not remembered */ } };
 
 /** `replace` overwrites a file that the user has changed. */
-export type AgentStep = 'enable' | 'replace' | 'confirm';
-const AGENT_STEPS: Record<AgentStep, (siteId: string) => Promise<ApiAgent>> = {
-  enable: client.enableAgent, replace: client.replaceAgentFile, confirm: client.confirmAgent,
-};
+export type AgentStep = 'enable' | 'replace';
+const AGENT_STEPS: Record<AgentStep, (siteId: string) => Promise<ApiAgent>> = { enable: client.enableAgent, replace: client.replaceAgentFile };
+/** The person says that this secret is in the repository. */
+export type KeySaid = { provider: string; auth: string };
 
 /** A site as it was left: its screen, and the work that was being followed there. */
 type Left = { screen: Partial<WorkspaceState>; job: Job | null; draft: Job | null; /** Its request had not arrived yet. */ unread: boolean };
@@ -144,7 +148,7 @@ type Left = { screen: Partial<WorkspaceState>; job: Job | null; draft: Job | nul
 const screenOf = (s: WorkspaceState): Partial<WorkspaceState> => ({
   messages: s.messages, cards: s.cards, logs: s.logs, history: s.history, request: s.request, openId: s.openId, draft: s.draft,
   splitting: s.splitting, shipping: s.shipping, ship: s.shipping ? 'busy' : 'idle', ready: s.ready, awaiting: s.awaiting, stopped: s.stopped,
-  mode: s.mode, previewUrl: s.previewUrl, open: s.open, checks: s.checks, phase: s.phase, offerAgent: s.offerAgent,
+  mode: s.mode, previewUrl: s.previewUrl, open: s.open, checks: s.checks, phase: s.phase, offerAgent: s.offerAgent, worker: s.worker,
   fit: s.fit, sure: s.sure, restore: s.restore,
 });
 
@@ -174,18 +178,18 @@ export type ApiEngine = Engine & {
   /** Both change the backend, and return what shows the change on screen. */
   connectSite(input: SiteInput): Promise<() => void>;
   removeSite(id: string): Promise<() => void>;
-  /** Which Claude gets the next message on the open site. */
-  pickModel(model: ClaudeModel): void;
-  pickEffort(effort: ClaudeEffort): void;
-  /** Look at Claude's setup on the open site, or take its next step. The answer is in the store too; null: it failed. */
-  askAgent(what?: AgentStep): Promise<ApiAgent | null>;
+  /** Which model gets the next message on the open site. */
+  pickModel(provider: string, model: string): void;
+  pickEffort(effort: string): void;
+  /** Look at the agents' setup on the open site, or take its next step. The answer is in the store too; null: it failed. */
+  askAgent(what?: AgentStep | KeySaid): Promise<ApiAgent | null>;
   /** What going back to a version undoes. Throws with a reason to show. */
   planRestore(to: string | null): Promise<ApiRestorePlan>;
   /** Go back to it, as confirmed. Returns what shows it on screen. */
   startRestore(to: string | null, head: string): Promise<() => void>;
   /** A merged version did not come up: look at the hosting once more. */
   recheck(): void;
-  /** Have Claude make the draft again on the site as it is now. */
+  /** Have the draft made again on the site as it is now. */
   updateDraft(): void;
   /** Whether the draft on screen still goes with the site. */
   checkFit(): Promise<void>;
@@ -237,7 +241,7 @@ function hunk(f: ApiFileChange): DiffHunk {
     } else if (sign === '+' || sign === '-') lines.push([sign, raw.slice(1)]);
     else if (sign === ' ' || !raw) lines.push([' ', raw.slice(1)]); // anything else is “\ No newline at end of file”
   }
-  return { file: f.filename, stats, lines, is };
+  return { file: f.filename, stats, lines, is, build: f.build };
 }
 
 export function createApiEngine(outer: StoreApi): ApiEngine {
@@ -291,7 +295,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
   let turn = 0;
   let refreshes = 0;
   let job: Job | null = null;
-  /** Answers about Claude's setup: a slow one must not replace a newer one. */
+  /** Answers about the setup: a slow one must not replace a newer one. */
   let agentTurn = 0;
   let agentBusy = false;
   /** The finished job whose draft is under review: what Approve ships. */
@@ -317,6 +321,11 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     if (j.revision) draft = j;
   };
 
+  /** Who works on it, “Codex”, and with what, “Codex GPT-6.2 Sol”. */
+  const agentOf = (j: Job) => agentName(get().catalogue, j.run?.provider ?? CLAUDE);
+  const byOf = (j: Job) => (j.run ? fullName(get().catalogue, j.run.provider, j.run.model) : undefined);
+  const providerIn = (j: Job) => providerOf(get().catalogue, j.run?.provider ?? CLAUDE);
+
   function plan(j: Job) {
     if (j.cardId != null) return;
     if (!j.revision) live.ingest({ type: 'think.done', lines: j.thoughts.length ? j.thoughts : undefined });
@@ -324,9 +333,9 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     live.ingest({
       type: 'plan',
       revision: j.revision,
-      model: j.model ?? undefined,
+      by: byOf(j),
       text: j.revision ? 'Updating the draft:' : 'One task, on a draft branch:',
-      tasks: [{ title: j.text, file: j.file, agent: 'claude' }],
+      tasks: [{ title: j.text, file: j.file, agent: agentOf(j).toLowerCase() }],
     });
   }
 
@@ -335,7 +344,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     plan(j);
     if (j.started) return;
     j.started = true;
-    live.ingest({ type: 'task.start', cardId: j.cardId as number, pace: paceOf(j.model, j.effort) });
+    live.ingest({ type: 'task.start', cardId: j.cardId as number, pace: paceOf(providerIn(j), j.run?.model ?? null, j.run?.effort ?? null) });
   }
 
   function apply(j: Job, e: ApiEvent) {
@@ -356,7 +365,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
       // Requests from before Claude: another agent worked inside the backend.
       if (/^Starting agent/.test(e.text) || e.source.startsWith('agent-')) begin(j);
     }
-    if (e.text === 'Claude started working') begin(j);
+    if (STARTED.test(e.text)) begin(j);
 
     if (j.cardId == null || !j.started) return;
     const cardId = j.cardId;
@@ -373,10 +382,10 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     } else if (e.text === 'Repository checked out') {
       j.workFrom = clock ?? Date.now();
       done(cardId, 'Project downloaded', 'work');
-    } else if (e.text === 'Claude finished working') {
+    } else if (FINISHED_WORK.test(e.text)) {
       worked(j, cardId);
     } else if (/^Committed /.test(e.text)) {
-      worked(j, cardId); // GitHub may be done before anybody has asked how far Claude is
+      worked(j, cardId); // GitHub may be done before anybody has asked how far the agent is
       done(cardId, e.text.replace(/^Committed/, 'Commit'), 'deploy');
     } else if (/^Preview deployment started/.test(e.text)) {
       done(cardId, e.text, 'build');
@@ -394,8 +403,8 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     if (j.worked) return;
     j.worked = true;
     // Only what this browser has seen from start to end says how long it took.
-    if (clock == null && !j.resumed && j.workFrom != null) learnPace(j.model, j.effort, (Date.now() - j.workFrom) / 1000);
-    done(cardId, 'Claude finished', 'save');
+    if (clock == null && !j.resumed && j.workFrom != null) learnPace(providerIn(j), j.run?.model ?? null, j.run?.effort ?? null, (Date.now() - j.workFrom) / 1000);
+    done(cardId, agentOf(j) + ' finished', 'save');
   }
 
   function shipped(r: ApiRequest) {
@@ -478,7 +487,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
       warns: j.noChanges ? ['The agent made no changes'] : [],
       checkLabel: r.preview_url ? 'Preview deployed' : undefined,
       checkDetail: r.preview_url ? r.branch || '' : undefined,
-      model: j.model ?? undefined,
+      by: byOf(j),
     });
   }
 
@@ -593,7 +602,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     // It had ended by itself just before, or Stop did not get through: show what is really there.
     if (!asShown && !job && get().openId === id) {
       await show(id);
-      if (!r) live.ingest({ type: 'note', text: 'Couldn’t stop Claude: ' + sentence(failure) + ' Press ■ again, or cancel the run on GitHub.' });
+      if (!r) live.ingest({ type: 'note', text: 'Couldn’t stop ' + agentOf(j) + ': ' + sentence(failure) + ' Press ■ again, or cancel the run on GitHub.' });
     }
     return asShown;
   }
@@ -604,8 +613,12 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     const { requests } = get();
     // Counted from the end: a request from before Claude has no run of its own, only its later changes do.
     let changesLeft = r.events.filter((e) => REVISION.test(e.text)).length;
-    const runNow = () => { const run = r.runs[r.runs.length - 1 - changesLeft]; return { model: run?.model ?? null, effort: run?.effort ?? null }; };
-    let j = newJob(r.text, { id: r.id, ...runNow(), resumed: true });
+    const runNow = () => {
+      const run = r.runs[r.runs.length - 1 - changesLeft] ?? null;
+      set({ worker: run?.provider ?? CLAUDE });
+      return run;
+    };
+    let j = newJob(r.text, { id: r.id, run: runNow(), resumed: true });
     let phase: 'work' | 'ready' | 'shipping' | 'live' = 'work';
     let merged = false;
     let kept = false; // a draft is there, and the work is a change to it
@@ -621,7 +634,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
         if (revision) {
           live.submit(revision[1]);
           changesLeft--;
-          j = newJob(revision[1], { revision: true, id: r.id, ...runNow(), seen: j.seen, resumed: true });
+          j = newJob(revision[1], { revision: true, id: r.id, run: runNow(), seen: j.seen, resumed: true });
           phase = 'work';
           kept = true;
           continue;
@@ -745,20 +758,46 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     else if (job === mine && get().request === shown && !sameNews(known, r)) renew(r);
   }
 
-  /** Claude is not set up for the open site, so far as anybody has looked. */
-  const notReady = () => { const { agent } = get(); return !!agent && agent.state !== 'ready'; };
+  /** The chosen agent can't work on the open site yet, so far as anybody has looked. */
+  const notReady = () => { const { agent, choice } = get(); return missing(agent, choice.provider) !== null; };
   const offer = () => { if (notReady()) set({ offerAgent: true }); };
 
-  async function askAgent(what?: AgentStep): Promise<ApiAgent | null> {
+  /** The next message goes with this. An offer to set up another agent has then had its day. */
+  function choose(choice: Choice) {
+    const { siteId } = get();
+    if (!siteId) return;
+    rememberChoice(siteId, choice);
+    set({ choice });
+    if (!notReady()) set({ offerAgent: false });
+  }
+
+  /**
+   * One provider with a key is enough. Whoever has just added a key wants to use it, and who has never chosen starts
+   * with what is there. Nothing else goes over to another provider by itself: that would be another bill.
+   */
+  function settle(agent: ApiAgent, added: string | undefined, first: boolean) {
+    const { siteId, catalogue, choice } = get();
+    if (!siteId || missing(agent, choice.provider) !== 'key') return;
+    const to = added ?? (first && !hasChosen(siteId) ? agent.providers.find((p) => p.ready)?.id : undefined);
+    if (!to || !keyOf(agent, to)?.ready) return;
+    if (added) choose(choiceOf(catalogue, to)); else set({ choice: choiceOf(catalogue, to) });
+  }
+
+  async function askAgent(what?: AgentStep | KeySaid): Promise<ApiAgent | null> {
     const { siteId } = get();
     if (!siteId || (agentBusy && !what)) return null; // the answer to a click is on its way
     const n = ++agentTurn;
     if (what) agentBusy = true;
-    const ask = what ? AGENT_STEPS[what] : client.getAgent;
+    const key = typeof what === 'object' ? what : undefined;
+    const first = !agents.has(siteId);
     try {
-      const agent = await ask(siteId);
+      const agent = key ? await client.confirmKey(siteId, key) : await (what ? AGENT_STEPS[what as AgentStep] : client.getAgent)(siteId);
       if (n === agentTurn || siteId !== get().siteId) agents.set(siteId, agent);
-      if (n === agentTurn) set({ agent, agentError: '', ...(agent.state === 'ready' ? { offerAgent: false } : {}) });
+      if (n === agentTurn) {
+        set({ agent, agentError: '' });
+        settle(agent, key?.provider, first);
+        if (!notReady()) set({ offerAgent: false });
+      }
       return agent;
     } catch (err) {
       if (n === agentTurn) set({ agentError: message(err) });
@@ -792,7 +831,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     const known = lists.get(site.id);
     left.delete(site.id);
     const current = turnTo({
-      ...facts(known ?? []), ...labels(site), siteId: site.id, ...lastPick(site.id), navQ: '', load: known ? 'ready' : 'loading',
+      ...facts(known ?? []), ...labels(site), siteId: site.id, choice: lastChoice(site.id, get().catalogue), navQ: '', load: known ? 'ready' : 'loading',
       agent: agents.get(site.id) ?? null, agentError: '', now: Date.now(), still: get().mc, ...was?.screen,
     });
     job = was?.job ?? null;
@@ -878,9 +917,9 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
   async function load() {
     const current = turnTo({ load: 'loading' });
     try {
-      const sites = await client.getSites();
+      const [sites, catalogue] = await Promise.all([client.getSites(), client.getCatalogue()]);
       if (!current()) return;
-      set({ sites });
+      set({ sites, catalogue });
       const last = lastSite();
       const site = sites.find((x) => x.id === last) ?? sites[0];
       if (site) await showSite(site);
@@ -910,7 +949,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
   async function removeSite(id: string) {
     await client.deleteSite(id);
     return () => atOnce(() => {
-      forgetPick(id);
+      forgetChoice(id);
       left.delete(id);
       lists.delete(id);
       const at = get().sites.findIndex((x) => x.id === id);
@@ -1012,18 +1051,19 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     const kept = before.ready ? draft : null;
     draft = null;
     const siteId = get().siteId as string;
-    const { model, effort } = before;
-    const j = newJob(text, kept ? { revision: true, id: kept.id, model, effort } : { model, effort });
+    const { choice } = before;
+    rememberChoice(siteId, choice);
+    const j = newJob(text, kept ? { revision: true, id: kept.id, run: choice } : { run: choice });
     job = j;
-    set({ phase: 'queued', offerAgent: false, ...(kept ? {} : { openId: null }) });
+    set({ phase: 'queued', offerAgent: false, worker: choice.provider, ...(kept ? {} : { openId: null }) });
     const shown = get().request;
     const send = async () => {
-      if (!kept) return client.createRequest(siteId, text, model, effort);
+      if (!kept) return client.createRequest(siteId, text, choice);
       // A run that was just stopped may still hold the draft's branch.
       const asShown = await woundUp(kept.id);
       if (job !== j) return null; // stopped before it was sent
       if (!asShown) { await show(kept.id as string); set({ draft: text }); return null; }
-      return client.reviseRequest(kept.id as string, text, model, effort, update);
+      return client.reviseRequest(kept.id as string, text, choice, update);
     };
     try {
       const sending = send();
@@ -1044,10 +1084,10 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
       if (job !== j) return;
       if (kept) draft = kept;
       if (err instanceof ApiError && err.code === 'agent_not_ready') {
-        // Nothing was started. Take the message back into the field and offer to set Claude up.
+        // Nothing was started. Take the message back into the field and offer to set the agent up.
         drop();
-        const { messages, cards, history, request, ready, stopped, mode, previewUrl, checks, phase, openId, reqId } = before;
-        set({ messages, cards, history, request, ready, stopped, mode, previewUrl, checks, phase, openId, reqId, splitting: false, draft: text });
+        const { messages, cards, history, request, ready, stopped, mode, previewUrl, checks, phase, openId, reqId, worker } = before;
+        set({ messages, cards, history, request, ready, stopped, mode, previewUrl, checks, phase, openId, reqId, worker, splitting: false, draft: text });
         await askAgent();
         offer();
         return;
@@ -1100,18 +1140,12 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     recheck: () => { void recheck(); },
     updateDraft,
     checkFit,
-    pickModel: (model) => {
-      const { siteId } = get();
-      if (!siteId) return;
-      rememberModel(siteId, model);
-      set({ model });
+    pickModel: (provider, model) => {
+      const { catalogue, choice } = get();
+      // Another provider's levels mean something else, so it starts with its usual one.
+      choose(choiceOf(catalogue, provider, model, provider === choice.provider ? choice.effort : undefined));
     },
-    pickEffort: (effort) => {
-      const { siteId } = get();
-      if (!siteId) return;
-      rememberEffort(siteId, effort);
-      set({ effort });
-    },
+    pickEffort: (effort) => choose({ ...get().choice, effort }),
     askAgent,
     tick: () => {
       const { requests, openId } = get();

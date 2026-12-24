@@ -24,7 +24,7 @@ export function RemoveSiteDialog({ site }: { site: ApiSite }) {
     >
       <div className="p-[20px] flex flex-col gap-[12px]">
         <h2 id="remove-site" className="text-[16px] font-medium break-words">Remove {siteLabel(site).name}?</h2>
-        <p className="text-text-2">Pass deletes the site with all its requests, drafts and logs. This can’t be undone. If Claude is working on it, the run is cancelled.</p>
+        <p className="text-text-2">Pass deletes the site with all its requests, drafts and logs. This can’t be undone. If an agent is working on it, the run is cancelled.</p>
         <p className="text-muted">The live site and the repository <span className="text-text-2 break-all">{site.repo}</span> on GitHub stay as they are.</p>
         {error && <p role="alert" className="rise text-[13px] text-danger">{error}</p>}
         <div className="mt-[4px] flex justify-end gap-[8px]">

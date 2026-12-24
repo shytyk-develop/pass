@@ -86,7 +86,7 @@ deploys it. The workspace shows it as a new live version.
 |---|---|
 | **Workspace** (`pass-workspace-kit/`) | The screen you see: chat, plan, agent steps, preview, changes and logs. Built with Next.js. |
 | **Pass API** (`backend/`) | Takes a request, keeps its history in Postgres, and runs the work in the background. Built with FastAPI. |
-| **Agent** | Claude, in the site's own GitHub Actions and with the site owner's own token. You pick Haiku, Sonnet or Opus for each request. It can read, search and edit files inside the project, and nothing else. |
+| **Agent** | Claude, OpenAI's Codex or Gemini, in the site's own GitHub Actions and with the site owner's own key, which stays in the repository's secrets. One provider is enough, and you pick the model for each request. The agent's job can't write to the repository: a second job checks the changes and commits them. |
 | **GitHub** | Every request gets its own draft branch. The agent's edits become commits there. |
 | **Vercel** | Builds a preview of each draft branch. Approving a draft ships it to the production site. |
 
@@ -97,9 +97,13 @@ The workspace also has a **demo mode**. It plays a scripted request on a made-up
 backend and no AI behind it. The screenshots above are from demo mode, so they show every part of the
 screen without spending anything on AI.
 
-Some parts work only in demo mode for now: questions from Pass, two agents working at once, the four
-checks and rolling back to an older version. With the real backend, a request is handled by one agent,
-and only the build check runs.
+**Going back.** Deployments lists every version, down to the site as it was before Pass. Restore puts the
+exact files of a version back as a new version, without the AI, so going back can be undone too. Nothing is
+erased from the history on GitHub. Only files go back: a database and the settings of the hosting stay as
+they are, and so do the workflow files in `.github/workflows`.
+
+Some parts work only in demo mode for now: questions from Pass, two agents working at once and the four
+checks. With the real backend, a request is handled by one agent, and only the build check runs.
 
 ## Made at
 

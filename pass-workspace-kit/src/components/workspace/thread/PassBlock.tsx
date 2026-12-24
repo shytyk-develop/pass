@@ -11,7 +11,7 @@ import { ThinkBlock } from './ThinkBlock';
 
 type PassMessage = Extract<MessageVM, { type: 'pass' }>;
 
-/** The logo beside the answer. While Claude changes the project it takes up the pencil, in step with the lines below. */
+/** The logo beside the answer. While the agent changes the project it takes up the pencil, in step with the lines below. */
 function Avatar({ live }: { live: PassMessage['live'] }) {
   const now = useNow(!!live?.track);
   return <LiveLogo size={26} live={!!live} drawing={!!live && (live.changing || (!!live.track && changingAt(live.track, now)))} />;

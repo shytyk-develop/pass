@@ -1,4 +1,4 @@
-"""What Claude is told about earlier changes, next to the task: numbers, words and diffs.
+"""What the agent is told about earlier changes, next to the task: numbers, words and diffs.
 
 It has no access to the history of the repository, so without this it could not know what “bring the
 old button back” means.
@@ -130,6 +130,6 @@ async def published_reference(
 
 
 async def draft_reference(gh: GitHubClient, task: str, base: str, draft_sha: str) -> str:
-    """What the draft changed. Raises if GitHub does not tell: Claude would have to guess."""
+    """What the draft changed. Raises if GitHub does not tell: the agent would have to guess."""
     files = (await gh.compare(base, draft_sha)).get("files") or []
     return _reference(task, "It shows what the draft changed.", [("The draft", _diff(files))])

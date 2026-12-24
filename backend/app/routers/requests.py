@@ -5,11 +5,13 @@ from datetime import datetime, timezone
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import jobs
 from app.agent_setup import can_run
 from app.auth import AuthError, check_origin, current_user
+from app.build_files import is_build_file
 from app.db import get_session
 from app.github import GitHubError, client_for
 from app.models import (
@@ -22,6 +24,7 @@ from app.models import (
     Site,
     User,
 )
+from app.providers import BY_ID
 from app.restore import refuse_while_busy
 from app.schemas import (
     Approval,
@@ -56,12 +59,13 @@ def _event(request_id: uuid.UUID, text: str) -> Event:
     return Event(request_id=request_id, source="pass", level="info", text=text)
 
 
-async def _require_agent(site: Site) -> None:
-    """Only Claude works on requests, so there is nothing to start without it."""
-    if not await can_run(client_for(site), site):
+async def _require_agent(session: AsyncSession, site: Site, provider: str) -> None:
+    """Without the file or the provider's key there is nothing to start."""
+    if not await can_run(session, client_for(site), site, provider):
+        name = BY_ID[provider].name
+        message = f"Set {name} up for this site first"
         raise HTTPException(
-            status_code=409,
-            detail={"code": "agent_not_ready", "message": "Connect Claude to this site first"},
+            status_code=409, detail={"code": "agent_not_ready", "message": message}
         )
 
 
@@ -80,6 +84,17 @@ async def list_requests(
         .limit(1)
         .scalar_subquery()
     )
+    # The one who made the draft; without a draft, the latest.
+    author = (
+        select(AgentRun.request_id, AgentRun.provider, AgentRun.model)
+        .ext(distinct_on(AgentRun.request_id))
+        .join(Request)
+        .where(Request.site_id == site.id)
+        .order_by(
+            AgentRun.request_id, AgentRun.commit_sha.is_(None), AgentRun.created_at.desc()
+        )
+        .subquery()
+    )
     rows = await session.execute(
         select(
             Request.id,
@@ -89,10 +104,13 @@ async def list_requests(
             Request.restore_sha.is_not(None).label("restore"),
             Request.created_at,
             func.coalesce(func.max(Event.ts), Request.created_at).label("updated_at"),
+            author.c.provider,
+            author.c.model,
         )
         .outerjoin(Event)
+        .outerjoin(author, author.c.request_id == Request.id)
         .where(Request.site_id == site.id)
-        .group_by(Request.id)
+        .group_by(Request.id, author.c.provider, author.c.model)
         .order_by(Request.created_at.desc(), Request.id)
     )
     merged = await merged_requests(session, site.id)
@@ -129,16 +147,24 @@ async def create_request(
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> Request:
-    """Ask Claude for a change. 409 if Claude is not set up for the site."""
+    """Ask an agent for a change. 409 if its provider is not set up for the site."""
     site = await own_site(session, body.site_id, user)
-    await _require_agent(site)
+    await _require_agent(session, site, body.provider)
     await lock_site(session, site.id)
     await refuse_while_restoring(session, site.id)
     text = body.text.strip()
     req = Request(id=uuid.uuid4(), site_id=site.id, text=text, status=RequestStatus.queued)
     session.add(req)
     await session.flush()
-    session.add(AgentRun(request_id=req.id, text=text, model=body.model, effort=body.effort))
+    session.add(
+        AgentRun(
+            request_id=req.id,
+            text=text,
+            provider=body.provider,
+            model=body.model,
+            effort=body.effort,
+        )
+    )
     session.add(_event(req.id, f"New request · “{text}”"))
     await session.commit()
     jobs.start(req.id)
@@ -243,10 +269,11 @@ async def revise_request(
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> Request:
-    """Ask Claude to change the draft, in the same branch. If that fails, the draft stays."""
+    """Ask an agent to change the draft, in the same branch. If that fails, the draft stays."""
     row = await load_request(session, request_id, user)
     if row.status == RequestStatus.review:
-        await _require_agent(await own_site(session, row.site_id, user))
+        site = await own_site(session, row.site_id, user)
+        await _require_agent(session, site, body.provider)
         await lock_site(session, row.site_id)
         await refuse_while_restoring(session, row.site_id)
     # One conditional UPDATE, so that two clicks cannot start two runs.
@@ -267,6 +294,7 @@ async def revise_request(
         AgentRun(
             request_id=request_id,
             text=text,
+            provider=body.provider,
             model=body.model,
             effort=body.effort,
             updates_draft=body.update,
@@ -284,7 +312,7 @@ async def stop_request(
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> Request:
-    """Cancel Claude's run. Safe to repeat.
+    """Cancel the agent's run. Safe to repeat.
 
     The answer has `stopping` until GitHub confirms that the run is over; poll GET /requests/{id}.
     """
@@ -317,4 +345,8 @@ async def get_request_changes(
         return []  # branch not created yet
     site = await own_site(session, row.site_id, user)
     comparison = await client_for(site).compare(site.default_branch, row.branch)
-    return comparison.get("files") or []
+    files = comparison.get("files") or []
+    return [
+        f | {"build": is_build_file(f["filename"]) or is_build_file(f.get("previous_filename"))}
+        for f in files
+    ]
