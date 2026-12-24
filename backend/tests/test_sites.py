@@ -28,8 +28,8 @@ async def connect(client, repo_id: int = 10, installation_id: int = 1, **extra):
     return await client.post("/sites", json=body, headers=ORIGIN)
 
 
-async def ask(client, site_id: str, text: str = "Add a button"):
-    body = {"site_id": site_id, "text": text}
+async def ask(client, site_id: str, text: str = "Add a button", **extra):
+    body = {"site_id": site_id, "text": text, **extra}
     return await client.post("/requests", json=body, headers=ORIGIN)
 
 

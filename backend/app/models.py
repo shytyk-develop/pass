@@ -32,6 +32,14 @@ class RequestStatus(str, enum.Enum):
     stopped = "stopped"
 
 
+class ClaudeModel(str, enum.Enum):
+    """What the workflow's `model` input takes (app/templates/pass-agent.yml)."""
+
+    sonnet = "sonnet"
+    opus = "opus"
+    haiku = "haiku"
+
+
 class Site(Base):
     """A GitHub repository that a user has connected to Pass."""
 
@@ -123,6 +131,10 @@ class AgentRun(Base):
         UUID(as_uuid=True), ForeignKey("requests.id", ondelete="CASCADE"), nullable=False
     )
     text: Mapped[str] = mapped_column(Text, nullable=False)
+    # Empty for runs from before the model could be chosen: nobody knows which one they used.
+    model: Mapped[ClaudeModel | None] = mapped_column(
+        Enum(ClaudeModel, name="claude_model", native_enum=False, length=16), nullable=True
+    )
     # The branch before the run and after it. commit_sha stays empty unless there was a preview.
     base_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)

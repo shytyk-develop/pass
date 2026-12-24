@@ -12,7 +12,7 @@ import httpx
 from app.agent_setup import WORKFLOW_FILE, WORKFLOW_PATH
 from app.auth import AuthError
 from app.github import GitHubClient, GitHubError
-from app.models import AgentRun, Request
+from app.models import AgentRun, ClaudeModel, Request
 
 logger = logging.getLogger("pass.claude_run")
 
@@ -48,9 +48,12 @@ def task_for(req: Request, runs: list[AgentRun]) -> str:
     return "\n\n".join(parts)
 
 
-async def dispatch(gh: GitHubClient, base: str, branch: str, task: str) -> dict[str, Any] | None:
+async def dispatch(
+    gh: GitHubClient, base: str, branch: str, task: str, model: ClaudeModel
+) -> dict[str, Any] | None:
+    inputs = {"task": task, "branch": branch, "model": model.value}
     try:
-        return await gh.dispatch_workflow(WORKFLOW_FILE, base, {"task": task, "branch": branch})
+        return await gh.dispatch_workflow(WORKFLOW_FILE, base, inputs)
     except GitHubError as exc:
         if exc.status == 404:
             raise RunFailed(

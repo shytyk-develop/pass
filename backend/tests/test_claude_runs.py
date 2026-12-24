@@ -17,7 +17,7 @@ from app.auth import get_github_token
 from app.claude_run import MISSING_TOKEN, REASONS, UNKNOWN, reason_in
 from app.config import get_settings
 from app.github import GitHubClient
-from app.models import AgentRun, GitHubToken, Request, RequestStatus, Site
+from app.models import AgentRun, ClaudeModel, GitHubToken, Request, RequestStatus, Site
 from tests.conftest import connect_with_claude, log_in, repo
 from tests.test_sites import ORIGIN, ask, connect, events, switch_user
 
@@ -34,16 +34,16 @@ async def site(client, github, db, jobs, pauses) -> str:
     return await connect_with_claude(client, github)
 
 
-async def send(client, site_id: str, text: str = "Add a button") -> str:
-    response = await ask(client, site_id, text)
+async def send(client, site_id: str, text: str = "Add a button", **extra) -> str:
+    response = await ask(client, site_id, text, **extra)
     assert response.status_code == 201, response.text
     assert response.json()["status"] == "queued"
     return response.json()["id"]
 
 
-async def revise(client, request_id: str, text: str = "Make it bigger"):
+async def revise(client, request_id: str, text: str = "Make it bigger", **extra):
     path = f"/requests/{request_id}/revise"
-    return await client.post(path, json={"text": text}, headers=ORIGIN)
+    return await client.post(path, json={"text": text, **extra}, headers=ORIGIN)
 
 
 async def post(client, request_id: str, action: str):
@@ -79,7 +79,9 @@ async def test_request_becomes_a_draft_and_ships(client, github, db, jobs, site,
     ready = await look(client, request_id)
     assert (ready["status"], ready["preview_url"]) == ("review", "https://a.example")
     assert ready["run_url"] == "https://github.com/o/r/actions/runs/900"
-    assert github.dispatches == [{"task": "Add a button", "branch": branch_of(request_id)}]
+    assert github.dispatches == [
+        {"task": "Add a button", "branch": branch_of(request_id), "model": "sonnet"}
+    ]
     assert [e["text"] for e in ready["events"]] == [
         "New request · “Add a button”",
         f"Creating branch {branch_of(request_id)} from trunk",
@@ -496,6 +498,56 @@ async def test_only_the_previewed_commit_ships(client, github, jobs, site):
     data = await look(client, request_id)
     assert data["status"] == "review" and not github.merged
     assert "not in the preview" in data["events"][-1]["text"]
+
+
+# --- The model ----------------------------------------------------------------------------
+
+
+def test_the_workflow_offers_the_same_models():
+    for workflow in WORKFLOWS.values():
+        options = re.search(r"options: \[(.+)\]", workflow).group(1).split(", ")
+        assert options == [m.value for m in ClaudeModel]
+        args = workflow.split("claude_args: |\n")[1].splitlines()
+        assert args[0].strip() == "--model ${{ inputs.model }}"
+
+
+async def test_every_run_has_its_own_model(client, github, db, jobs, site):
+    request_id = await send(client, site, model="haiku")
+    await jobs.pop()
+    assert (await revise(client, request_id, model="opus")).status_code == 202
+    await jobs.pop()
+    await revise(client, request_id, "Now blue")  # not said: Sonnet
+    await jobs.pop()
+    used = ["haiku", "opus", "sonnet"]
+    assert [d["model"] for d in github.dispatches] == used
+    assert [r["model"] for r in (await look(client, request_id))["runs"]] == used
+    assert list(await db.scalars(select(AgentRun.model).order_by(AgentRun.created_at))) == used
+
+
+@pytest.mark.parametrize("model", ["claude-opus-5-6", "Opus", "", "sonnet --max-turns 999", None])
+async def test_other_models_are_refused(client, github, db, jobs, site, model):
+    assert (await ask(client, site, model=model)).status_code == 422
+    assert await db.scalar(select(func.count()).select_from(Request)) == 0
+
+    request_id = await draft(client, jobs, site)
+    assert (await revise(client, request_id, model=model)).status_code == 422
+    assert (await look(client, request_id))["status"] == "review"
+    assert jobs == [] and len(github.dispatches) == 1
+
+
+async def test_run_from_before_models(client, github, db, jobs, site):
+    """An old draft does not say which model made it; an old run still in the queue gets Sonnet."""
+    request_id = await draft(client, jobs, site)
+    await db.execute(update(AgentRun).values(model=None))
+    await db.commit()
+    assert (await look(client, request_id))["runs"] == [{"model": None}]
+
+    queued = await send(client, site, model="opus")
+    await db.execute(update(AgentRun).values(model=None))
+    await db.commit()
+    await jobs.pop()
+    assert github.dispatches[-1]["model"] == "sonnet"
+    assert (await look(client, queued))["runs"] == [{"model": "sonnet"}]
 
 
 # --- Stop ---------------------------------------------------------------------------------

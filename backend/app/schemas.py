@@ -4,16 +4,18 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models import RequestStatus
+from app.models import ClaudeModel, RequestStatus
 
 
 class RequestCreate(BaseModel):
     site_id: uuid.UUID
     text: str = Field(min_length=1, max_length=4000)
+    model: ClaudeModel = ClaudeModel.sonnet
 
 
 class Revision(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
+    model: ClaudeModel = ClaudeModel.sonnet
 
 
 class EventOut(BaseModel):
@@ -26,6 +28,12 @@ class EventOut(BaseModel):
     text: str
 
 
+class RunOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    model: ClaudeModel | None  # empty for runs from before the model could be chosen
+
+
 class RequestOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -36,6 +44,7 @@ class RequestOut(BaseModel):
     preview_url: str | None
     pr_number: int | None
     run_url: str | None  # Claude's latest run on GitHub
+    runs: list[RunOut]  # oldest first: the request itself, then every change to its draft
     stopping: bool  # stopped by the user, but GitHub has not confirmed it yet
     created_at: datetime
     events: list[EventOut]

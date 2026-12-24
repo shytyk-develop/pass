@@ -12,6 +12,12 @@ on:
         description: "Draft branch created by Pass"
         required: true
         type: string
+      model:
+        description: "Claude model"
+        required: true
+        type: choice
+        options: [sonnet, opus, haiku]
+        default: sonnet
 
 permissions:
   contents: write
@@ -41,6 +47,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           prompt: ${{ inputs.task }}
           claude_args: |
+            --model ${{ inputs.model }}
             --max-turns 30
             --permission-mode acceptEdits
             --allowedTools Read,Edit,Write,Glob,Grep

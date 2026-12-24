@@ -25,7 +25,7 @@ from app.auth import AuthError, GitHubLoginRequired, GitHubUnavailable
 from app.claude_run import RunFailed, dispatch, find_run, task_for, why_failed
 from app.db import SessionLocal
 from app.github import GitHubClient, GitHubError, client_for
-from app.models import AgentRun, Event, Request, RequestStatus, Site
+from app.models import AgentRun, ClaudeModel, Event, Request, RequestStatus, Site
 
 logger = logging.getLogger("pass.worker")
 
@@ -230,9 +230,10 @@ async def _start_run(session: AsyncSession, gh: GitHubClient, req: Request, base
                 break
         await _check_stop(session, run)
         run.dispatched_at = _now()
+        run.model = run.model or ClaudeModel.sonnet  # empty: queued before Pass was updated
         await session.commit()
         try:
-            details = await dispatch(gh, base, req.branch, task_for(req, runs))
+            details = await dispatch(gh, base, req.branch, task_for(req, runs), run.model)
         except RETRYABLE as exc:
             if _is_final(exc) or attempt == DISPATCH_TRIES - 1:
                 raise

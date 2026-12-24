@@ -110,7 +110,7 @@ async def create_request(
     req = Request(id=uuid.uuid4(), site_id=site.id, text=text, status=RequestStatus.queued)
     session.add(req)
     await session.flush()
-    session.add(AgentRun(request_id=req.id, text=text))
+    session.add(AgentRun(request_id=req.id, text=text, model=body.model))
     session.add(_event(req.id, f"New request · “{text}”"))
     await session.commit()
     jobs.start(req.id)
@@ -193,7 +193,7 @@ async def revise_request(
     if not claimed.rowcount:
         raise HTTPException(status_code=409, detail="Only a draft in review can be changed")
     text = body.text.strip()
-    session.add(AgentRun(request_id=request_id, text=text))
+    session.add(AgentRun(request_id=request_id, text=text, model=body.model))
     session.add(_event(request_id, f"Revision · “{text}”"))
     await session.commit()
     jobs.start(request_id)
