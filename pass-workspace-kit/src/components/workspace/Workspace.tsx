@@ -1,6 +1,6 @@
 'use client';
 import { useEffect } from 'react';
-import { ui, useWorkspace } from '@/lib/store';
+import { api, ui, useWorkspace } from '@/lib/store';
 import { PreviewPanel } from './preview/PreviewPanel';
 import { Toast } from './preview/Toast';
 import { Sidebar } from './sidebar/Sidebar';
@@ -33,6 +33,13 @@ export function Workspace() {
   useEffect(() => {
     const id = setInterval(ui.tick, 30_000);
     return () => clearInterval(id);
+  }, []);
+
+  // Look at Claude's setup again when the person comes back from GitHub, where they merge and add the token.
+  useEffect(() => {
+    const look = () => { if (useWorkspace.getState().siteId) void api?.askAgent(); };
+    window.addEventListener('focus', look);
+    return () => window.removeEventListener('focus', look);
   }, []);
 
   // The saved workspace is loaded after mount; until then the screen shows the default state.

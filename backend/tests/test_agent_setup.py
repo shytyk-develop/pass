@@ -66,6 +66,8 @@ async def test_setup_from_start_to_ready(client, github, agent):
         "state": "not_connected",
         "outdated": False,
         "secret_name": OAUTH_SECRET,
+        "problem": None,
+        "public": True,
         "pr_number": None,
         "pr_url": None,
     }
@@ -76,6 +78,8 @@ async def test_setup_from_start_to_ready(client, github, agent):
         "state": "waiting_merge",
         "outdated": False,
         "secret_name": OAUTH_SECRET,
+        "problem": None,
+        "public": True,
         "pr_number": 50,
         "pr_url": "https://github.com/octocat/a/pull/50",
     }
@@ -178,3 +182,10 @@ async def test_only_the_owner_reaches_the_agent(client, github, agent, monkeypat
     assert github.calls == []
     client.cookies.clear()
     assert (await client.get(agent)).status_code == 401
+
+
+async def test_private_repositories_are_not_called_public(client, github):
+    github.installations["octocat"] = {1: [repo(10, "octocat/a", branch="trunk", private=True)]}
+    await log_in(client, github)
+    site_id = (await connect(client)).json()["id"]
+    assert (await client.get(f"/sites/{site_id}/agent")).json()["public"] is False

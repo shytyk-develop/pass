@@ -1,14 +1,11 @@
 import uuid
-from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import select, update
 
-from app import worker
-from app.auth import get_github_token
 from app.config import get_settings
-from app.models import Event, GitHubToken, Request, RequestStatus, Site
-from tests.conftest import log_in, repo
+from app.models import Event, Request, RequestStatus
+from tests.conftest import connect_with_claude, log_in, repo
 
 pytestmark = pytest.mark.anyio
 
@@ -140,7 +137,7 @@ async def test_other_peoples_sites_and_requests_are_404(client, github, db, jobs
     shared = repo(10, "agency/site", branch="trunk")
     github.installations = {"octocat": {1: [shared]}, "anna": {1: [shared]}}
     await log_in(client, github)
-    site_id = (await connect(client)).json()["id"]
+    site_id = await connect_with_claude(client, github)
     request_id = (await ask(client, site_id)).json()["id"]
     await db.execute(
         update(Request).values(status=RequestStatus.review, preview_url="https://p", branch="b")
@@ -154,11 +151,16 @@ async def test_other_peoples_sites_and_requests_are_404(client, github, db, jobs
         ("GET", f"/requests/{request_id}"),
         ("GET", f"/requests/{request_id}/changes"),
         ("POST", f"/requests/{request_id}/approve"),
+        ("POST", f"/requests/{request_id}/stop"),
         ("DELETE", f"/sites/{site_id}"),
     ]:
         response = await client.request(method, path, headers=ORIGIN)
         assert response.status_code == 404, (method, path)
     assert (await ask(client, site_id)).status_code == 404
+    revised = await client.post(
+        f"/requests/{request_id}/revise", json={"text": "x"}, headers=ORIGIN
+    )
+    assert revised.status_code == 404
     assert len(jobs) == 1  # nothing was started for the stranger
     assert await db.scalar(select(Request.status).execution_options(populate_existing=True)) == "review"
 
@@ -169,10 +171,11 @@ async def test_other_peoples_sites_and_requests_are_404(client, github, db, jobs
 
 
 async def test_disconnect_forgets_only_the_site(client, github, db, jobs):
-    github.installations["octocat"] = {1: [repo(10, "octocat/site")]}
+    github.installations["octocat"] = {1: [repo(10, "octocat/site", branch="trunk")]}
     await log_in(client, github)
-    site_id = (await connect(client)).json()["id"]
+    site_id = await connect_with_claude(client, github)
     request_id = (await ask(client, site_id)).json()["id"]
+    github.calls.clear()
 
     assert (await client.delete(f"/sites/{site_id}", headers=ORIGIN)).status_code == 204
     assert (await client.delete(f"/sites/{site_id}", headers=ORIGIN)).status_code == 404
@@ -189,117 +192,16 @@ async def test_disconnect_forgets_only_the_site(client, github, db, jobs):
 
 
 async def test_history_is_per_site_and_newest_first(client, github, db, jobs):
-    github.installations["octocat"] = {1: [repo(10, "octocat/a"), repo(11, "octocat/b")]}
+    github.installations["octocat"] = {
+        1: [repo(10, "octocat/a", branch="trunk"), repo(11, "octocat/b", branch="trunk")]
+    }
     await log_in(client, github)
-    a, b = [(await connect(client, n)).json()["id"] for n in (10, 11)]
+    a, b = [await connect_with_claude(client, github, n) for n in (10, 11)]
     for text in ("one", "two"):
         await ask(client, a, text)
     await ask(client, b, "three")
     history = (await client.get(f"/requests?site_id={a}")).json()
-    assert [(r["text"], r["status"]) for r in history] == [("two", "thinking"), ("one", "thinking")]
+    assert [(r["text"], r["status"]) for r in history] == [("two", "queued"), ("one", "queued")]
     assert history[0]["updated_at"] == history[0]["created_at"]
     assert (await client.get("/requests")).status_code == 422
     assert (await client.get(f"/requests?site_id={uuid.uuid4()}")).status_code == 404
-
-
-async def test_requests_lost_in_a_restart_are_released(client, github, db, jobs):
-    github.installations["octocat"] = {1: [repo(10, "octocat/a")]}
-    await log_in(client, github)
-    site_id = (await connect(client)).json()["id"]
-    ids = {}
-    long_ago = datetime.now(timezone.utc) - timedelta(hours=1)
-    for name, status, event_at in [
-        ("lost", "building", long_ago),
-        ("lost shipping", "deploying", long_ago),
-        ("still running", "working", datetime.now(timezone.utc)),
-        ("done", "live", long_ago),
-    ]:
-        ids[name] = uuid.UUID((await ask(client, site_id, name)).json()["id"])
-        await db.execute(
-            update(Request)
-            .where(Request.id == ids[name])
-            .values(status=RequestStatus(status), created_at=long_ago)
-        )
-        db.add(Event(request_id=ids[name], source="pass", text="x", ts=event_at))
-    await db.commit()
-    for _ in range(2):
-        history = (await client.get(f"/requests?site_id={site_id}")).json()
-    assert {r["text"]: r["status"] for r in history} == {
-        "lost": "failed",
-        "lost shipping": "review",
-        "still running": "working",
-        "done": "live",
-    }
-    assert len(await events(db, str(ids["lost"]))) == 2  # said once
-
-
-# --- Jobs ---------------------------------------------------------------------------------
-
-
-async def test_job_works_in_its_site_with_its_users_token(
-    client, github, db, jobs, two_people, monkeypatch
-):
-    """Two people, two repositories, default branch `trunk`, a token renewed halfway."""
-
-    async def agent(*, gh, branch, page_tsx, **_):
-        assert page_tsx == "old"
-        # Meanwhile another request of the same user renews the token, which ends the old one.
-        user_id = await db.scalar(select(Site.user_id).where(Site.repo == gh.repo))
-        await db.execute(
-            update(GitHubToken)
-            .where(GitHubToken.user_id == user_id)
-            .values(access_token_expires_at=datetime.now(timezone.utc))
-        )
-        await db.commit()
-        await get_github_token(user_id)
-        return {"app/page.tsx": "new"}, "Changed the page"
-
-    monkeypatch.setattr(worker, "run_grok_agent", agent)
-    github.installations = {
-        "octocat": {1: [repo(10, "octocat/site", branch="trunk")]},
-        "anna": {2: [repo(20, "anna/shop", branch="trunk")]},
-    }
-    await log_in(client, github)
-    await ask(client, (await connect(client)).json()["id"])
-    await switch_user(client, github, "anna", 77)
-    request_id = (await ask(client, (await connect(client, 20, 2)).json()["id"])).json()["id"]
-
-    first, second = jobs
-    jobs.clear()
-    await second
-    assert {(login, path.split("/")[2]) for login, _, path in github.calls} == {("anna", "anna")}
-    ready = (await client.get(f"/requests/{request_id}")).json()
-    assert (ready["status"], ready["preview_url"]) == ("review", "https://shop.example")
-    assert (await client.get(f"/requests/{request_id}/changes")).json()[0]["additions"] == 1
-
-    await client.post(f"/requests/{request_id}/approve", headers=ORIGIN)
-    await jobs.pop()
-    texts = await events(db, request_id)
-    assert (await client.get(f"/requests/{request_id}")).json()["status"] == "live", texts
-    assert any(t.startswith("Creating branch pass/req-") and t.endswith("from trunk") for t in texts)
-    assert "Merged PR #7 into trunk · merge-s" in texts
-    assert "Approved" in texts
-
-    github.calls.clear()
-    github.refresh_token = "ghr_secret1"  # the fake remembers one refresh token: the first user's
-    await first
-    assert {(login, path.split("/")[2]) for login, _, path in github.calls} == {
-        ("octocat", "octocat")
-    }
-
-
-async def test_job_without_github_access_says_so(client, github, db, jobs):
-    github.installations["octocat"] = {1: [repo(10, "octocat/site", branch="trunk")]}
-    await log_in(client, github)
-    request_id = (await ask(client, (await connect(client)).json()["id"])).json()["id"]
-    await db.execute(
-        update(GitHubToken).values(
-            access_token_expires_at=datetime.now(timezone.utc),
-            refresh_token_expires_at=datetime.now(timezone.utc),
-        )
-    )
-    await db.commit()
-    await jobs.pop()
-    data = (await client.get(f"/requests/{request_id}")).json()
-    assert data["status"] == "failed"
-    assert "sign in again" in data["events"][-1]["text"]

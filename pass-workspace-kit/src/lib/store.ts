@@ -7,7 +7,7 @@ import { useMockSite } from './engine/mock-site';
 import { createApiEngine } from './engine/api';
 import { createMockEngine } from './engine/mock';
 import type { Engine, LogSrc, Mode, Tab, WorkspaceState } from './engine/types';
-import { focus, scrollPreviewTop } from './focus';
+import { focus, scrollPreviewTop, scrollToAgent } from './focus';
 
 export function fresh(now = Date.now()): WorkspaceState {
   return {
@@ -24,6 +24,7 @@ export function fresh(now = Date.now()): WorkspaceState {
     siteName: ENGINE === 'mock' ? SITE.name : '',
     siteHost: ENGINE === 'mock' ? SITE.host : '',
     sites: [], siteId: null, requests: [], openId: null, load: ENGINE === 'mock' ? 'ready' : 'loading', adding: false,
+    phase: null, stopping: false, agent: null, agentError: '', offerAgent: false,
     now,
     mc: 0,
     lid: 0,
@@ -89,6 +90,8 @@ export const ui = {
     set({ tab: 'preview', mode: 'live' });
     scrollPreviewTop();
   },
+  /** Bring the Claude card on screen, where its setup goes on. */
+  showAgent: () => { set({ tab: 'preview' }); scrollToAgent(); },
   answerOption: (n: number) => {
     const s = get();
     const m = s.messages.find((x) => x.id === s.awaiting);

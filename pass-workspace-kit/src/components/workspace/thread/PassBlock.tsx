@@ -4,6 +4,7 @@ import { ChipRow } from './ChipRow';
 import { PlanCard } from './PlanCard';
 import { QuestionCard } from './QuestionCard';
 import { ResultCard } from './ResultCard';
+import { RunLink } from './RunLink';
 import { ThinkBlock } from './ThinkBlock';
 
 export function PassBlock({ m }: { m: Extract<MessageVM, { type: 'pass' }> }) {
@@ -17,6 +18,7 @@ export function PassBlock({ m }: { m: Extract<MessageVM, { type: 'pass' }> }) {
         {m.think && <ThinkBlock t={m.think} />}
         {m.ask && <QuestionCard a={m.ask} />}
         {m.text !== undefined && <p className="text-[15px] leading-[23px] text-text-2">{m.text}</p>}
+        {m.href && <RunLink href={m.href} />}
         {m.plan && <PlanCard p={m.plan} />}
         {m.result && <ResultCard r={m.result} />}
         {m.chips && <ChipRow c={m.chips} />}

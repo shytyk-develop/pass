@@ -1,11 +1,13 @@
 // Elements the keyboard shortcuts and flows move focus to, registered with callback refs.
-const nodes: { composer: HTMLInputElement | null; search: HTMLInputElement | null; previewScroll: HTMLDivElement | null } = {
-  composer: null, search: null, previewScroll: null,
+const nodes: { composer: HTMLInputElement | null; search: HTMLInputElement | null; previewScroll: HTMLDivElement | null; agent: HTMLElement | null } = {
+  composer: null, search: null, previewScroll: null, agent: null,
 };
 
 export function bindComposer(el: HTMLInputElement | null) { nodes.composer = el; }
 export function bindSearch(el: HTMLInputElement | null) { nodes.search = el; }
 export function bindPreviewScroll(el: HTMLDivElement | null) { nodes.previewScroll = el; }
+
+export function bindAgent(el: HTMLElement | null) { nodes.agent = el; }
 
 type Field = 'composer' | 'search';
 
@@ -24,6 +26,10 @@ export function focus(target: Field) {
 export function focusIsFree(target: Field) {
   const a = document.activeElement;
   return !a || a === document.body || a === nodes[target];
+}
+
+export function scrollToAgent() {
+  requestAnimationFrame(() => nodes.agent?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
 }
 
 export function scrollPreviewTop() {

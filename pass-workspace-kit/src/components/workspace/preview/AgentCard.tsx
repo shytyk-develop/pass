@@ -1,6 +1,8 @@
 'use client';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { client, type ApiAgent, type ApiSite } from '@/lib/engine/client';
+import { useState, type ReactNode } from 'react';
+import type { ApiAgent, ApiSite } from '@/lib/engine/client';
+import { bindAgent } from '@/lib/focus';
+import { api, useWorkspace } from '@/lib/store';
 import { ArrowUpRight, Spinner } from '../icons';
 
 const STATE: Record<ApiAgent['state'], [label: string, color: string]> = {
@@ -14,44 +16,24 @@ const LINK = 'text-text underline underline-offset-[3px] inline-flex items-cente
 
 /** Claude in the site's own GitHub Actions: where its setup stands and what to do next. */
 export function AgentCard({ site }: { site: ApiSite }) {
-  const [agent, setAgent] = useState<ApiAgent | null>(null);
-  const [error, setError] = useState('');
+  const agent = useWorkspace((s) => s.agent);
+  const error = useWorkspace((s) => s.agentError);
   const [busy, setBusy] = useState(false);
-  const turn = useRef(0); // a slow answer must not replace a newer one
-
-  const run = async (ask: (siteId: string) => Promise<ApiAgent>) => {
-    const n = ++turn.current;
-    try {
-      const next = await ask(site.id);
-      if (n === turn.current) { setAgent(next); setError(''); }
-    } catch (err) {
-      if (n === turn.current) setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-  const act = async (ask: (siteId: string) => Promise<ApiAgent>) => { setBusy(true); await run(ask); setBusy(false); };
-
-  // Look again when the person comes back from GitHub, where they merge the pull request.
-  const look = useRef(() => {});
-  useEffect(() => { look.current = () => { if (!busy) void run(client.getAgent); }; });
-  useEffect(() => {
-    const again = () => look.current();
-    again();
-    window.addEventListener('focus', again);
-    return () => window.removeEventListener('focus', again);
-  }, []);
+  const act = async (what?: 'enable' | 'confirm') => { setBusy(true); await api?.askAgent(what); setBusy(false); };
 
   const [label, color] = agent ? STATE[agent.state] : [error ? 'Unknown' : 'Checking…', 'var(--muted)'];
   return (
-    <section aria-label="Claude" className="col-span-full border border-line rounded-[12px] bg-bg overflow-hidden">
+    <section ref={bindAgent} aria-label="Claude" className="col-span-full border border-line rounded-[12px] bg-bg overflow-hidden">
       <div className="h-[44px] px-[14px] bg-surface border-b border-line-soft flex items-center gap-[8px]">
         <span className="font-medium">Claude</span>
         <span role="status" className="mono ease ml-auto text-[12px]" style={{ color }}>{label}</span>
       </div>
       <div className="p-[14px] flex flex-col items-start gap-[12px] text-[13px] text-muted">
-        {agent && <Body agent={agent} repo={site.repo} busy={busy} onEnable={() => void act(client.enableAgent)} onConfirm={() => void act(client.confirmAgent)} />}
+        {agent && <Body agent={agent} repo={site.repo} busy={busy} onEnable={() => void act('enable')} onConfirm={() => void act('confirm')} />}
+        {agent?.public && <p className="text-warn">This repository is public: anyone can read the text of your tasks and the log of every run.</p>}
         {!agent && !error && <p className="flex items-center gap-[10px]"><Spinner size={13} />Looking at the repository…</p>}
         {error && <p role="alert" className="text-warn">{error}</p>}
-        {!agent && error && <button onClick={() => void act(client.getAgent)} disabled={busy} className="h-[32px] px-[12px] rounded-[8px] border border-line bg-transparent text-text">Try again</button>}
+        {!agent && error && <button onClick={() => void act()} disabled={busy} className="h-[32px] px-[12px] rounded-[8px] border border-line bg-transparent text-text">Try again</button>}
       </div>
     </section>
   );
@@ -82,6 +64,13 @@ function Body({ agent, repo, busy, onEnable, onConfirm }: { agent: ApiAgent; rep
   const it = apiKey ? 'key' : 'token';
   return (
     <>
+      {agent.problem && (
+        <p className="text-warn">
+          {agent.problem === 'missing'
+            ? <>The last run found no {it} under this name in the repository’s secrets.</>
+            : <>Claude didn’t accept the {it} on the last run. It may have expired or been copied incompletely. Create a new one and replace the old one.</>}
+        </p>
+      )}
       <ol className="m-0 p-0 list-none flex flex-col gap-[10px]">
         <Step n={1}>
           {apiKey

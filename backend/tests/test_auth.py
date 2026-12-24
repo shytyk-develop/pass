@@ -12,7 +12,7 @@ from sqlalchemy import func, select, update
 from app import auth
 from app.config import get_settings
 from app.models import GitHubToken, Request, User, UserSession
-from tests.conftest import log_in, repo, start_login
+from tests.conftest import connect_with_claude, log_in, repo, start_login
 
 pytestmark = pytest.mark.anyio
 
@@ -238,7 +238,7 @@ def _closed_routes() -> list[tuple[str, str]]:
 
 async def test_every_route_needs_sign_in(client, db):
     routes = _closed_routes()
-    assert len(routes) == 12
+    assert len(routes) == 14
     for method, path in routes:
         response = await client.request(method, path, headers=ORIGIN)
         assert response.status_code == 401, (method, path)
@@ -246,12 +246,12 @@ async def test_every_route_needs_sign_in(client, db):
 
 
 async def test_changing_requests_need_our_origin(client, github, db, jobs):
-    github.installations["octocat"] = {1: [repo(10, "octocat/site")]}
+    github.installations["octocat"] = {1: [repo(10, "octocat/site", branch="trunk")]}
     await log_in(client, github)
     connect = {"installation_id": 1, "repo_id": 10}
     for headers in ({}, {"Origin": "https://evil.example"}, {"Origin": "null"}):
         assert (await client.post("/sites", json=connect, headers=headers)).status_code == 403
-    site_id = (await client.post("/sites", json=connect, headers=ORIGIN)).json()["id"]
+    site_id = await connect_with_claude(client, github)
 
     body = {"text": "hi", "site_id": site_id}
     for headers in ({}, {"Origin": "https://evil.example"}, {"Origin": "null"}):

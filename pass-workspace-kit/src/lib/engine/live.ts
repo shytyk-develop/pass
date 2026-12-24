@@ -146,8 +146,9 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
     toast('v' + v + ' is live on ' + host);
   }
 
-  /** Ends the running work: closes thinking and open plan ranges, stops unfinished cards, says why. */
-  function halt(text: string) {
+  /** Ends the running work: closes thinking and open plan ranges, stops unfinished cards, says why.
+   *  With `keepDraft` the draft from before this work goes back to review. */
+  function halt(text: string, { href, keepDraft = false }: { href?: string; keepDraft?: boolean } = {}) {
     const now = clock();
     set((s) => ({
       messages: s.messages.map((m) => {
@@ -164,13 +165,13 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
         return m;
       }),
     }));
-    const ids = mine().filter((c) => c.status === 'todo' || c.status === 'working' || c.status === 'review').map((c) => c.id);
+    const ids = mine().filter((c) => c.status === 'todo' || c.status === 'working' || (c.status === 'review' && !keepDraft)).map((c) => c.id);
     set((s) => ({
       cards: s.cards.map((c) => (ids.includes(c.id) ? { ...c, status: 'stopped' as const } : c)),
-      splitting: false, shipping: false, ready: false, stopped: true, toast: null, mode: 'live', awaiting: null,
+      splitting: false, shipping: false, ready: keepDraft, stopped: !keepDraft, toast: null, mode: keepDraft ? 'draft' : 'live', awaiting: null,
       checks: idleChecks(),
     }));
-    say({ kind: 'text', text, chips: ['Run again'] });
+    say({ kind: 'text', text, href, chips: keepDraft ? undefined : ['Run again'] });
   }
 
   function stop() {
@@ -254,6 +255,11 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
         say({ kind: 'plan', reqId: r.id, range, revision: event.revision, text: event.text });
         return;
       }
+      case 'plan.link': {
+        const plan = lastPlan();
+        if (plan) patch(plan.id, 'plan', (m) => ({ ...m, href: event.href }));
+        return;
+      }
       case 'task.start': {
         const c0 = card(event.cardId);
         const plan = lastPlan();
@@ -261,7 +267,7 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
         const started = clock();
         upd(event.cardId, (c) => ({ ...c, status: 'working' }));
         patch(plan.id, 'plan', (m) => ({ ...m, range: { ...m.range, [event.cardId]: { from: c0.log.length, to: null, t0: started, t1: null } } }));
-        emit(c0.agent, 'Started · ' + c0.file + ' on ' + (rm.branch || 'draft'), { ...rm, task: c0.title, file: c0.file });
+        emit(c0.agent, 'Started · ' + (c0.file ? c0.file + ' on ' : '') + (rm.branch || 'draft'), { ...rm, task: c0.title, file: c0.file });
         return;
       }
       case 'task.step': {
@@ -324,7 +330,18 @@ export function createLiveEngine({ get, set }: StoreApi, clock: () => number = D
         return;
       case 'failed':
         if (!s.request) return;
-        halt('Couldn’t finish: ' + event.text.replace(/\.?$/, '.') + ' Nothing changed on the live site.');
+        halt(
+          (event.keepDraft ? 'Couldn’t change the draft: ' : 'Couldn’t finish: ') + event.text.replace(/\.?$/, '.')
+            + (event.keepDraft ? ' The previous draft is still here.' : ' Nothing changed on the live site.'),
+          event,
+        );
+        return;
+      case 'stopped':
+        if (!s.request) return;
+        halt('Stopped. ' + (event.keepDraft ? 'The previous draft is still here.' : 'Nothing changed on the live site.'), event);
+        return;
+      case 'note':
+        say({ kind: 'text', text: event.text });
         return;
       case 'ship.start':
         set({ shipping: true, asking: false });

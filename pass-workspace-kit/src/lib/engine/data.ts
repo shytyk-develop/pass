@@ -41,6 +41,9 @@ const SITE_EXAMPLES: Example[] = [
 export const examplesFor = (host: string) =>
   ENGINE === 'mock' ? MOCK_EXAMPLES : host === 'demopass.vercel.app' ? PRODUCT_EXAMPLES : SITE_EXAMPLES;
 
+/** Log lines written by an agent rather than by Pass. */
+export const isAgent = (src: string) => src === 'claude' || src.startsWith('agent-');
+
 export const AGENTS = ['agent-1', 'agent-2'];
 
 export const SRC_COLOR: Record<string, string> = {
@@ -49,6 +52,7 @@ export const SRC_COLOR: Record<string, string> = {
   build: 'var(--subtle)',
   checks: 'var(--subtle)',
   deploy: 'var(--ok)',
+  claude: '#d4d4d4',
   'agent-1': '#d4d4d4',
   'agent-2': '#8a8a8a',
   'agent-3': '#5e5e5e',
@@ -61,6 +65,7 @@ export const LOG_COLOR: Record<string, string> = {
   build: '#4cc9e0',
   checks: '#5eead4',
   deploy: 'var(--ok)',
+  claude: '#c58af9',
   'agent-1': '#c58af9',
   'agent-2': '#ff7eb6',
   'agent-3': '#f0a6ff',

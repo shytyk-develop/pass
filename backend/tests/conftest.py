@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -166,6 +167,19 @@ class FakeGitHub:
         self.workflows: dict[str, str | None] = {"trunk": None}
         self.setup_pulls: dict[int, str] = {}  # number → open, closed or merged
         self.workflows_allowed = True
+        # Claude's runs. A new one goes through run_states, one for each time it is asked about.
+        self.branches: dict[str, str] = {}  # pass/req-… → its commit
+        self.runs: dict[int, dict] = {}
+        self.dispatches: list[dict] = []  # bodies of the calls that started a run
+        self.dispatch_answers: list = []  # used up first: a Response, or an exception to raise
+        self.answer_lost: BaseException | None = None  # raised once, after the run has started
+        self.run_states = ["queued", "in_progress", "success"]
+        self.claude_commits = True
+        self.cancels: list[tuple[int, str]] = []
+        self.job = {"started_at": "2026-01-01T10:00:00Z", "completed_at": "2026-01-01T10:03:00Z"}
+        self.log = ""
+        self.log_status = 200
+        self.preview = "success"
 
     @property
     def tokens(self) -> list[str]:
@@ -189,6 +203,9 @@ class FakeGitHub:
             raise httpx.ConnectError("no route to github.com", request=request)
         if request.url.host == "api.github.com":
             return self._api(request)
+        if request.url.host == "logs.example":
+            assert "authorization" not in request.headers  # the token is for GitHub only
+            return httpx.Response(self.log_status, text=self.log)
 
         assert request.url == "https://github.com/login/oauth/access_token"
         form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
@@ -294,6 +311,87 @@ class FakeGitHub:
                 return httpx.Response(201, json={"number": number})
         return None
 
+    def start_run(self, branch: str) -> dict:
+        number = 900 + len(self.runs)
+        run = {
+            "id": number,
+            "display_title": f"Pass - {branch}",
+            "html_url": f"https://github.com/o/r/actions/runs/{number}",
+            "status": "queued",
+            "conclusion": None,
+            "states": list(self.run_states),
+            "branch": branch,
+        }
+        self.runs[number] = run
+        return run
+
+    def _advance(self, run: dict) -> None:
+        state = run["states"].pop(0) if run["states"] else run["conclusion"] or run["status"]
+        if state in ("queued", "in_progress"):
+            run["status"] = state
+        elif run["status"] != "completed":
+            run["status"], run["conclusion"] = "completed", state
+            if state == "success" and self.claude_commits:
+                self.branches[run["branch"]] = f"commit-{run['id']}"
+
+    def _run_api(self, request: httpx.Request, path: str, body: dict) -> httpx.Response | None:
+        """Draft branches and the runs of Claude's workflow."""
+        parts = path.split("/")
+        match request.method, parts:
+            case "GET", ["git", "ref", "heads", "pass", name]:
+                if f"pass/{name}" not in self.branches:
+                    return httpx.Response(404, json={"message": "Not Found"})
+                return httpx.Response(200, json={"object": {"sha": self.branches[f"pass/{name}"]}})
+            case "POST", ["git", "refs"]:
+                branch = body["ref"].removeprefix("refs/heads/")
+                assert branch.startswith("pass/req-") and body["sha"]
+                if branch in self.branches:
+                    return httpx.Response(422, json={"message": "Reference already exists"})
+                self.branches[branch] = body["sha"]
+                return httpx.Response(201, json={})
+            case "PATCH", ["git", "refs", "heads", "pass", name]:
+                assert body["force"] is True
+                self.branches[f"pass/{name}"] = body["sha"]
+                return httpx.Response(200, json={})
+            case "POST", ["actions", "workflows", "pass-agent.yml", "dispatches"]:
+                if self.dispatch_answers:
+                    answer = self.dispatch_answers.pop(0)
+                    if isinstance(answer, Exception):
+                        raise answer
+                    return answer
+                assert body["ref"] == "trunk" and body["return_run_details"] is True
+                assert body["inputs"]["branch"] in self.branches
+                self.dispatches.append(body["inputs"])
+                run = self.start_run(body["inputs"]["branch"])
+                if self.answer_lost:
+                    lost, self.answer_lost = self.answer_lost, None
+                    raise lost
+                return httpx.Response(
+                    200, json={"workflow_run_id": run["id"], "html_url": run["html_url"]}
+                )
+            case "GET", ["actions", "workflows", "pass-agent.yml", "runs"]:
+                assert request.url.params["event"] == "workflow_dispatch"
+                return httpx.Response(200, json={"workflow_runs": list(self.runs.values())[::-1]})
+            case "GET", ["actions", "runs", number]:
+                run = self.runs[int(number)]
+                self._advance(run)
+                return httpx.Response(200, json=run)
+            case "POST", ["actions", "runs", number, ("cancel" | "force-cancel") as how]:
+                run = self.runs[int(number)]
+                self.cancels.append((run["id"], how))
+                if run["status"] == "completed":
+                    return httpx.Response(409, json={"message": "Cannot cancel a completed run"})
+                run["states"] = ["cancelled"]
+                return httpx.Response(202, json={})
+            case "GET", ["actions", "runs", number, "jobs"]:
+                run = self.runs[int(number)]
+                return httpx.Response(
+                    200, json={"jobs": [{"id": 5, "conclusion": run["conclusion"], **self.job}]}
+                )
+            case "GET", ["actions", "jobs", "5", "logs"]:
+                return httpx.Response(302, headers={"Location": "https://logs.example/5?sig=x"})
+        return None
+
     def _repo_api(self, login: str, request: httpx.Request) -> httpx.Response:
         """One repository whose default branch is `trunk`. Any other base branch is a 404."""
         method, path = request.method, request.url.path
@@ -303,7 +401,13 @@ class FakeGitHub:
         if f"{owner}/{name}" not in known:
             return httpx.Response(404, json={"message": "Not Found"})
         body = json.loads(request.content) if request.content else {}
+        if not rest:
+            repos = [r for found in self.installations[login].values() for r in found]
+            found = next(r for r in repos if r["full_name"] == f"{owner}/{name}")
+            return httpx.Response(200, json=found)
         if response := self._setup_api(request, "/".join(rest), body):
+            return response
+        if response := self._run_api(request, "/".join(rest), body):
             return response
         pull = {
             "number": 7,
@@ -311,28 +415,18 @@ class FakeGitHub:
             "merged": self.merged,
             "mergeable": True,
             "merge_commit_sha": "merge-sha",
-            "head": {"sha": "draft-sha"},
+            "head": {"sha": next(iter(self.branches.values()), "draft-sha")},
         }
         match method, "/".join(rest):
             case "GET", "git/ref/heads/trunk":
                 return httpx.Response(200, json={"object": {"sha": "trunk-sha"}})
-            case "POST", "git/refs":
-                assert body["sha"] == "trunk-sha"
-                return httpx.Response(201, json={})
-            case "GET", "git/trees/trunk-sha":
-                return httpx.Response(200, json={"tree": [{"type": "blob", "path": "app/page.tsx"}]})
-            case "GET", "contents/app/page.tsx":
-                content = base64.b64encode(b"old").decode()
-                return httpx.Response(200, json={"content": content, "sha": "file-sha"})
-            case "PUT", "contents/app/page.tsx":
-                assert body["branch"].startswith("pass/req-")
-                return httpx.Response(200, json={"commit": {"sha": "draft-sha"}})
             case "GET", "deployments":
-                sha = request.url.params.get("sha", "draft-sha")
+                draft = self.branches.get(request.url.params.get("ref"), "draft-sha")
+                sha = request.url.params.get("sha", draft)
                 kind = "Production" if sha == "merge-sha" else "Preview"
                 return httpx.Response(200, json=[{"id": 1, "sha": sha, "environment": kind}])
             case "GET", "deployments/1/statuses":
-                status = {"state": "success", "environment_url": f"https://{name}.example"}
+                status = {"state": self.preview, "environment_url": f"https://{name}.example"}
                 return httpx.Response(200, json=[status])
             case "GET", "pulls":
                 assert request.url.params["base"] == "trunk"
@@ -356,7 +450,10 @@ def github(monkeypatch) -> FakeGitHub:
     fake = FakeGitHub()
     for module in ("app.auth", "app.github"):
         monkeypatch.setattr(
-            f"{module}._http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(fake))
+            f"{module}._http",
+            lambda: httpx.AsyncClient(
+                transport=httpx.MockTransport(fake), follow_redirects=True
+            ),
         )
     return fake
 
@@ -369,7 +466,8 @@ async def db(anyio_backend):
     from app.db import SessionLocal, engine
 
     async with engine.begin() as conn:
-        await conn.execute(text("TRUNCATE users, sessions, github_tokens, sites, requests, events"))
+        tables = "users, sessions, github_tokens, sites, requests, events, agent_runs"
+        await conn.execute(text(f"TRUNCATE {tables}"))
     async with SessionLocal() as session:
         yield session
     await engine.dispose()  # pooled connections belong to this test's event loop
@@ -407,7 +505,39 @@ async def log_in(client, github, code: str = "code-1"):
 def jobs(monkeypatch) -> list:
     """Background jobs, collected instead of started: await them in the test."""
     started: list = []
-    monkeypatch.setattr("app.routers.requests._start_job", started.append)
+    monkeypatch.setattr("app.jobs._spawn", started.append)
     yield started
     for job in started:
         job.close()
+
+
+@pytest.fixture
+def pauses(monkeypatch) -> list[float]:
+    """Nobody waits in the tests. Returns how long each wait would have been."""
+    waited: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def sleep(seconds: float, *args) -> None:
+        waited.append(seconds)
+        await real_sleep(0)
+
+    monkeypatch.setattr("app.worker.asyncio", SimpleNamespace(sleep=sleep, timeout=asyncio.timeout))
+    return waited
+
+
+def set_up_claude(github: FakeGitHub) -> None:
+    """The workflow file is in the default branch."""
+    from app.agent_setup import OAUTH_SECRET, WORKFLOWS
+
+    github.workflows["trunk"] = WORKFLOWS[OAUTH_SECRET]
+
+
+async def connect_with_claude(client, github, repo_id: int = 10, installation_id: int = 1) -> str:
+    """Connect a repository whose default branch is `trunk` and make Claude ready."""
+    set_up_claude(github)
+    origin = {"Origin": "http://localhost:3000"}
+    body = {"installation_id": installation_id, "repo_id": repo_id}
+    site_id = (await client.post("/sites", json=body, headers=origin)).json()["id"]
+    confirmed = await client.post(f"/sites/{site_id}/agent/confirm", headers=origin)
+    assert confirmed.json()["state"] == "ready"
+    return site_id

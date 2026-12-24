@@ -21,7 +21,8 @@ from app.db import Base
 
 
 class RequestStatus(str, enum.Enum):
-    thinking = "thinking"
+    thinking = "thinking"  # only in requests from before Claude ran in GitHub Actions
+    queued = "queued"
     working = "working"
     building = "building"
     review = "review"
@@ -52,6 +53,8 @@ class Site(Base):
     agent_confirmed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Why a run took that confirmation back: the token is "missing" or was "rejected".
+    agent_problem: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -76,6 +79,11 @@ class Request(Base):
     branch: Mapped[str | None] = mapped_column(String(255), nullable=True)
     preview_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The commit that preview_url shows. Approving ships this one and no other.
+    draft_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # The server process that works on the request, and until when it has said so (app/jobs.py).
+    watched_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    watched_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -84,6 +92,40 @@ class Request(Base):
         back_populates="request",
         cascade="all, delete-orphan",
         order_by="Event.ts",
+    )
+    runs: Mapped[list["AgentRun"]] = relationship(
+        cascade="all, delete-orphan", order_by="AgentRun.created_at"
+    )
+
+    @property
+    def run_url(self) -> str | None:
+        """The latest run on GitHub."""
+        return self.runs[-1].url if self.runs else None
+
+
+class AgentRun(Base):
+    """One run of Claude in GitHub Actions: for the request itself or for a change to its draft."""
+
+    __tablename__ = "agent_runs"
+    __table_args__ = (Index("ix_agent_runs_request_id_created_at", "request_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    request_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("requests.id", ondelete="CASCADE"), nullable=False
+    )
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    # The branch before the run and after it. commit_sha stays empty unless there was a preview.
+    base_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Set before GitHub is asked to start: without workflow_run_id the run may exist all the same.
+    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    workflow_run_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    stop_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 

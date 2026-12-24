@@ -10,7 +10,7 @@ export type BarVM = {
 };
 
 export function barView(s: WorkspaceState, d: Derived): BarVM {
-  const { busy, mine, queued, working, review, reviewing, thinkingNow } = d;
+  const { phase, busy, mine, queued, working, review, reviewing, thinkingNow } = d;
   const prev = ENGINE === 'mock' ? s.deployments[1] : undefined; // the API cannot roll back yet
   const last = s.deployments[0];
   const lastWhen = last ? ago(last.at, s.now) : '';
@@ -23,7 +23,7 @@ export function barView(s: WorkspaceState, d: Derived): BarVM {
   else if (busy) {
     const n = queued.length ? mine.length : 0;
     const doneHere = n ? n - queued.length : 0;
-    bar = { ...B, working: true, title: thinkingNow ? 'Pass is reading the request' : s.splitting ? 'Planning the tasks' : s.shipping ? 'Shipping the draft' : 'Agents are writing code', count: n ? doneHere + ' of ' + plural(n, 'task') : '', pct: n ? Math.round(((doneHere + working.length * 0.4) / n) * 100) + '%' : '6%' };
+    bar = { ...B, working: true, title: phase ?? (thinkingNow ? 'Pass is reading the request' : s.splitting ? 'Planning the tasks' : s.shipping ? 'Shipping the draft' : 'Agents are writing code'), count: n ? doneHere + ' of ' + plural(n, 'task') : '', pct: n ? Math.round(((doneHere + working.length * 0.4) / n) * 100) + '%' : '6%' };
   } else if (reviewing) bar = { ...B, bg: 'var(--accent-soft)', line: 'var(--accent-line)', review: true, title: 'Draft ready · ' + plural(review.length, 'change') + ' waiting for you' };
   return bar;
 }

@@ -1,47 +1,25 @@
-import asyncio
-import logging
 import uuid
-from collections.abc import Coroutine
-from datetime import datetime, timedelta, timezone
-from typing import Any
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app import jobs
+from app.agent_setup import agent_status
 from app.auth import check_origin, current_user
 from app.db import get_session
 from app.github import client_for
-from app.models import Event, Request, RequestStatus, Site, User
-from app.schemas import FileChangeOut, RequestCreate, RequestOut, RequestSummaryOut
+from app.models import AgentRun, Event, Request, RequestStatus, Site, User
+from app.schemas import FileChangeOut, RequestCreate, RequestOut, RequestSummaryOut, Revision
 from app.sites import own_site
-from app.worker import run_request_job, run_ship_job
 
-logger = logging.getLogger("pass.api")
 router = APIRouter(
     prefix="/requests",
     tags=["requests"],
     dependencies=[Depends(current_user), Depends(check_origin)],
 )
-
-# A job writes an event at least every few minutes. After this long without one it is gone:
-# the server was restarted in the middle of it.
-LOST_AFTER = timedelta(minutes=20)
-
-# asyncio keeps only weak references to tasks; hold them until they finish.
-_jobs: set[asyncio.Task] = set()
-
-
-def _start_job(job: Coroutine[Any, Any, None]) -> None:
-    def done(task: asyncio.Task) -> None:
-        _jobs.discard(task)
-        if not task.cancelled() and task.exception():
-            logger.error("Background job error: %s", task.exception())
-
-    task = asyncio.create_task(job)
-    _jobs.add(task)
-    task.add_done_callback(done)
 
 
 async def _load_request(session: AsyncSession, request_id: uuid.UUID, user: User) -> Request:
@@ -50,7 +28,7 @@ async def _load_request(session: AsyncSession, request_id: uuid.UUID, user: User
         select(Request)
         .join(Site)
         .where(Request.id == request_id, Site.user_id == user.id)
-        .options(selectinload(Request.events))
+        .options(selectinload(Request.events), selectinload(Request.runs))
         .execution_options(populate_existing=True)
     )
     row = result.scalar_one_or_none()
@@ -60,34 +38,17 @@ async def _load_request(session: AsyncSession, request_id: uuid.UUID, user: User
     return row
 
 
-async def _release_lost(session: AsyncSession, site: Site) -> None:
-    """End requests whose job is gone, so that they do not look busy for ever.
+def _event(request_id: uuid.UUID, text: str) -> Event:
+    return Event(request_id=request_id, source="pass", level="info", text=text)
 
-    A lost deployment goes back to review: approving again picks up where it stopped.
-    """
-    last_event = (
-        select(func.max(Event.ts)).where(Event.request_id == Request.id).scalar_subquery()
-    )
-    silent = func.coalesce(last_event, Request.created_at) < datetime.now(timezone.utc) - LOST_AFTER
-    working = (RequestStatus.thinking, RequestStatus.working, RequestStatus.building)
-    for statuses, new_status, text in (
-        (working, RequestStatus.failed, "Pass was restarted while working on this. Send it again"),
-        (
-            (RequestStatus.deploying,),
-            RequestStatus.review,
-            "Pass was restarted while shipping this. Approve it again",
-        ),
-    ):
-        lost = await session.scalars(
-            update(Request)
-            .where(Request.site_id == site.id, Request.status.in_(statuses), silent)
-            .values(status=new_status)
-            .returning(Request.id)
-            .execution_options(synchronize_session=False)
+
+async def _require_agent(site: Site) -> None:
+    """Only Claude works on requests, so there is nothing to start without it."""
+    if (await agent_status(client_for(site), site))["state"] != "ready":
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "agent_not_ready", "message": "Connect Claude to this site first"},
         )
-        for request_id in lost.all():
-            session.add(Event(request_id=request_id, source="pass", level="error", text=text))
-    await session.commit()
 
 
 @router.get("", response_model=list[RequestSummaryOut])
@@ -98,7 +59,6 @@ async def list_requests(
 ) -> list[dict]:
     """The site's history, newest first."""
     site = await own_site(session, site_id, user)
-    await _release_lost(session, site)
     rows = await session.execute(
         select(
             Request.id,
@@ -112,7 +72,17 @@ async def list_requests(
         .group_by(Request.id)
         .order_by(Request.created_at.desc(), Request.id)
     )
-    return [dict(row) for row in rows.mappings()]
+    history = [dict(row) for row in rows.mappings()]
+
+    # A job can also die without a restart, for example when the database is away for a while.
+    # New requests have no deadline yet; give their job the time to start.
+    deadline = func.coalesce(Request.watched_until, Request.created_at + jobs.LEASE)
+    abandoned = select(Request.id).where(
+        Request.site_id == site.id, Request.status.in_(jobs.UNFINISHED), deadline < func.now()
+    )
+    for request_id in await session.scalars(abandoned):
+        jobs.start(request_id)
+    return history
 
 
 @router.post("", response_model=RequestOut, status_code=201)
@@ -121,20 +91,18 @@ async def create_request(
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> Request:
+    """Ask Claude for a change. 409 if Claude is not set up for the site."""
     site = await own_site(session, body.site_id, user)
-    req = Request(site_id=site.id, text=body.text.strip(), status=RequestStatus.thinking)
+    await _require_agent(site)
+    text = body.text.strip()
+    req = Request(id=uuid.uuid4(), site_id=site.id, text=text, status=RequestStatus.queued)
     session.add(req)
+    await session.flush()
+    session.add(AgentRun(request_id=req.id, text=text))
+    session.add(_event(req.id, f"New request · “{text}”"))
     await session.commit()
-    await session.refresh(req)
-
-    # Load empty events for response shape
-    result = await session.execute(
-        select(Request).where(Request.id == req.id).options(selectinload(Request.events))
-    )
-    req = result.scalar_one()
-
-    _start_job(run_request_job(req.id))
-    return req
+    jobs.start(req.id)
+    return await _load_request(session, req.id, user)
 
 
 @router.get("/{request_id}", response_model=RequestOut)
@@ -157,7 +125,7 @@ async def approve_request(
     Returns at once with status `deploying`; poll GET /requests/{id} for `live`. Safe to repeat:
     a request that is already deploying or live is returned unchanged.
     """
-    merged = (await _load_request(session, request_id, user)).status == RequestStatus.failed
+    await _load_request(session, request_id, user)
     # One conditional UPDATE, so that two clicks cannot start two jobs.
     claimed = await session.execute(
         update(Request)
@@ -177,13 +145,64 @@ async def approve_request(
     await session.commit()
     row = await _load_request(session, request_id, user)
     if claimed.rowcount:
-        _start_job(run_ship_job(request_id, merged))
+        jobs.start(request_id)
     elif row.status == RequestStatus.review:
         raise HTTPException(status_code=409, detail="This draft has no changes to ship")
     elif row.status not in (RequestStatus.deploying, RequestStatus.live):
         raise HTTPException(
-            status_code=409, detail=f"Only a draft in review can be approved, not {row.status.value}"
+            status_code=409,
+            detail=f"Only a draft in review can be approved, not {row.status.value}",
         )
+    return row
+
+
+@router.post("/{request_id}/revise", response_model=RequestOut, status_code=202)
+async def revise_request(
+    request_id: uuid.UUID,
+    body: Revision,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> Request:
+    """Ask Claude to change the draft, in the same branch. If that fails, the draft stays."""
+    row = await _load_request(session, request_id, user)
+    if row.status == RequestStatus.review:
+        await _require_agent(await own_site(session, row.site_id, user))
+    # One conditional UPDATE, so that two clicks cannot start two runs.
+    claimed = await session.execute(
+        update(Request)
+        .where(
+            Request.id == request_id,
+            Request.status == RequestStatus.review,
+            Request.branch.is_not(None),
+        )
+        .values(status=RequestStatus.queued)
+        .execution_options(synchronize_session=False)
+    )
+    if not claimed.rowcount:
+        raise HTTPException(status_code=409, detail="Only a draft in review can be changed")
+    text = body.text.strip()
+    session.add(AgentRun(request_id=request_id, text=text))
+    session.add(_event(request_id, f"Revision · “{text}”"))
+    await session.commit()
+    jobs.start(request_id)
+    return await _load_request(session, request_id, user)
+
+
+@router.post("/{request_id}/stop", response_model=RequestOut, status_code=202)
+async def stop_request(
+    request_id: uuid.UUID,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> Request:
+    """Cancel Claude's run. The request ends once GitHub confirms it; poll GET /requests/{id}."""
+    row = await _load_request(session, request_id, user)
+    working = (RequestStatus.queued, RequestStatus.working, RequestStatus.building)
+    if row.status in working and row.runs and row.runs[-1].stop_requested_at is None:
+        # The job that follows the run cancels it, so that a restart cannot lose the wish.
+        row.runs[-1].stop_requested_at = datetime.now(timezone.utc)
+        session.add(_event(request_id, "Stop requested"))
+        await session.commit()
+        return await _load_request(session, request_id, user)
     return row
 
 

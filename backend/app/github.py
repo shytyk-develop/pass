@@ -42,6 +42,11 @@ class GitHubError(RuntimeError):
         self.status = status
         self.reason = reason  # GitHub's own explanation, fit to show to a person
 
+    @property
+    def is_rate_limit(self) -> bool:
+        """Too many calls: trying again later helps, unlike with a missing permission."""
+        return self.status == 429 or "rate limit" in (self.reason or "").lower()
+
 
 def _reason(response: httpx.Response) -> str | None:
     """GitHub's message plus the details it puts in `errors`."""
@@ -122,6 +127,44 @@ class GitHubClient:
             await self._request(
                 "PATCH", f"/git/refs/heads/{_ref(branch)}", json={"sha": sha, "force": True}
             )
+
+    async def get_repo(self) -> dict[str, Any]:
+        return await self._request("GET", "")
+
+    async def dispatch_workflow(
+        self, file: str, ref: str, inputs: dict[str, str]
+    ) -> dict[str, Any] | None:
+        """Start a workflow. Returns workflow_run_id and html_url of exactly this run."""
+        return await self._request(
+            "POST",
+            f"/actions/workflows/{file}/dispatches",
+            json={"ref": ref, "inputs": inputs, "return_run_details": True},
+        )
+
+    async def list_dispatched_runs(self, file: str) -> list[dict[str, Any]]:
+        """The workflow's latest runs that were started through the API or by hand."""
+        params = {"event": "workflow_dispatch", "per_page": "50"}
+        data = await self._request("GET", f"/actions/workflows/{file}/runs", params=params)
+        return data["workflow_runs"]
+
+    async def get_run(self, run_id: int) -> dict[str, Any]:
+        return await self._request("GET", f"/actions/runs/{run_id}")
+
+    async def cancel_run(self, run_id: int, force: bool = False) -> None:
+        action = "force-cancel" if force else "cancel"
+        await self._request("POST", f"/actions/runs/{run_id}/{action}")
+
+    async def list_run_jobs(self, run_id: int) -> list[dict[str, Any]]:
+        return (await self._request("GET", f"/actions/runs/{run_id}/jobs"))["jobs"]
+
+    async def job_log(self, job_id: int) -> str:
+        """The job's log as text. GitHub redirects to a storage that must not get our token:
+        httpx drops the Authorization header when the host changes."""
+        headers = _headers(await self._token())
+        async with _http() as client:
+            r = await client.get(f"{self.base}/actions/jobs/{job_id}/logs", headers=headers)
+            _raise_for_error(r, "GET job logs")
+            return r.text
 
     async def list_file_paths(self, ref: str) -> list[str]:
         sha = await self.get_ref_sha(ref)

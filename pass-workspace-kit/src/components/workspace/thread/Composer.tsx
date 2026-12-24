@@ -4,7 +4,7 @@ import { engine, ui, useWorkspace } from '@/lib/store';
 import { ArrowUp } from '../icons';
 
 type ComposerVM = {
-  draft: string; busy: boolean; canStop: boolean; awaiting: boolean; placeholder: string; composerHint: string; agentsChip: string;
+  draft: string; busy: boolean; canStop: boolean; stopping: boolean; awaiting: boolean; placeholder: string; composerHint: string; agentsChip: string;
   composerBorder: string; composerGlow: string; sendBg: string; sendFg: string;
 };
 
@@ -44,7 +44,7 @@ export function Composer({ c }: { c: ComposerVM }) {
           <span className="mono h-[24px] px-[8px] rounded-[6px] bg-surface-2 text-muted text-[11px] inline-flex items-center">branch: draft</span>
           <span className="ml-auto text-[12px] text-subtle">{c.composerHint}</span>
           {c.canStop ? (
-            <button onClick={() => engine.stop()} aria-label="Stop the agents" title="Stop" className="ease w-[32px] h-[32px] rounded-full border-0 bg-text grid place-items-center">
+            <button onClick={() => engine.stop()} disabled={c.stopping} aria-label="Stop the agents" title="Stop" className="disabled:opacity-50 ease w-[32px] h-[32px] rounded-full border-0 bg-text grid place-items-center">
               <span className="w-[10px] h-[10px] rounded-[2px] bg-bg" />
             </button>
           ) : (

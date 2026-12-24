@@ -1,7 +1,8 @@
 """Claude in a site's own GitHub Actions: Pass adds the workflow file through a pull request.
 
 The workflow reads its credentials from the repository's secrets. Pass has no access to those and
-never asks for them, so the person says that the secret is there, and the first run proves it.
+never asks for them, so the person says that the secret is there. A run that finds it missing or
+rejected takes that back (app/worker.py).
 """
 from __future__ import annotations
 
@@ -19,7 +20,8 @@ from app.models import Site
 
 logger = logging.getLogger("pass.agent_setup")
 
-WORKFLOW_PATH = ".github/workflows/pass-agent.yml"
+WORKFLOW_FILE = "pass-agent.yml"
+WORKFLOW_PATH = f".github/workflows/{WORKFLOW_FILE}"
 SETUP_BRANCH = "pass/setup"
 
 OAUTH_SECRET = "CLAUDE_CODE_OAUTH_TOKEN"
@@ -55,11 +57,20 @@ def secret_of(content: str) -> str | None:
     return next((name for name, file in WORKFLOWS.items() if _plain(file) == plain), None)
 
 
-def _status(site: Site, state: str, secret: str, pr: int | None, outdated: bool = False) -> dict:
+async def _status(
+    gh: GitHubClient,
+    site: Site,
+    state: str,
+    secret: str,
+    pr: int | None,
+    outdated: bool = False,
+) -> dict[str, Any]:
     return {
         "state": state,
         "outdated": outdated,
         "secret_name": secret,
+        "problem": site.agent_problem if state == "needs_token" else None,
+        "public": not (await gh.get_repo())["private"],
         "pr_number": pr,
         "pr_url": f"https://github.com/{site.repo}/pull/{pr}" if pr else None,
     }
@@ -71,14 +82,14 @@ async def agent_status(gh: GitHubClient, site: Site) -> dict[str, Any]:
     secret = secret_of(content) if sha else None
     if secret:
         state = "ready" if site.agent_confirmed_at else "needs_token"
-        return _status(site, state, secret, site.agent_pr_number)
+        return await _status(gh, site, state, secret, site.agent_pr_number)
 
     # A file that was changed by hand still tells which of the two the client uses.
     wanted = API_KEY_SECRET if f"secrets.{API_KEY_SECRET}" in content else OAUTH_SECRET
     pull = await gh.find_open_pull(head=SETUP_BRANCH, base=site.default_branch)
     if pull is not None:
-        return _status(site, "waiting_merge", wanted, pull["number"])
-    return _status(site, "not_connected", wanted, None, outdated=sha is not None)
+        return await _status(gh, site, "waiting_merge", wanted, pull["number"])
+    return await _status(gh, site, "not_connected", wanted, None, outdated=sha is not None)
 
 
 async def enable_agent(session: AsyncSession, site: Site) -> dict[str, Any]:
@@ -103,7 +114,7 @@ async def enable_agent(session: AsyncSession, site: Site) -> dict[str, Any]:
         )
     except GitHubError as exc:
         # The branch was just written, so Contents is granted, and only this folder is refused.
-        if exc.status not in (403, 404) or "rate limit" in (exc.reason or "").lower():
+        if exc.status not in (403, 404) or exc.is_rate_limit:
             raise
         logger.warning("Workflow file refused in %s: %s", site.repo, exc)
         raise HTTPException(
@@ -121,8 +132,9 @@ async def enable_agent(session: AsyncSession, site: Site) -> dict[str, Any]:
     site.agent_pr_number = pull["number"]
     if not status["outdated"]:
         site.agent_confirmed_at = None  # set up from scratch: ask about the token again
+        site.agent_problem = None
     await session.commit()
-    return _status(site, "waiting_merge", secret, pull["number"])
+    return await _status(gh, site, "waiting_merge", secret, pull["number"])
 
 
 async def confirm_token(session: AsyncSession, site: Site) -> dict[str, Any]:
@@ -130,8 +142,9 @@ async def confirm_token(session: AsyncSession, site: Site) -> dict[str, Any]:
     status = await agent_status(client_for(site), site)
     if status["state"] == "needs_token":
         site.agent_confirmed_at = datetime.now(timezone.utc)
+        site.agent_problem = None
         await session.commit()
-        status["state"] = "ready"
+        status |= {"state": "ready", "problem": None}
     elif status["state"] != "ready":
         raise HTTPException(status_code=409, detail="Merge the setup pull request first")
     return status

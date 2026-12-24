@@ -12,6 +12,10 @@ class RequestCreate(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
 
 
+class Revision(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+
+
 class EventOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -31,6 +35,7 @@ class RequestOut(BaseModel):
     branch: str | None
     preview_url: str | None
     pr_number: int | None
+    run_url: str | None  # Claude's latest run on GitHub
     created_at: datetime
     events: list[EventOut]
 
@@ -86,6 +91,9 @@ class AgentOut(BaseModel):
     state: Literal["not_connected", "waiting_merge", "needs_token", "ready"]
     outdated: bool  # not connected because the workflow file differs from the template
     secret_name: str  # the repository secret that the workflow reads
+    # Why the token is needed again, when a run found that out.
+    problem: Literal["missing", "rejected"] | None
+    public: bool  # anyone can read the runs, and the tasks in them
     pr_number: int | None
     pr_url: str | None
 

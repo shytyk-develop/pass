@@ -11,7 +11,7 @@ type K = 'grey' | 'blue' | 'working' | 'live';
 type Row = { id: string | null; key: string; title: string; k: K; meta: string; cur: boolean };
 
 const API_ROW: Record<Exclude<ApiSummary['status'], 'live'>, [K, string]> = {
-  thinking: ['working', 'Working'], working: ['working', 'Working'], building: ['working', 'Working'], deploying: ['working', 'Shipping'],
+  thinking: ['working', 'Working'], queued: ['working', 'Queued'], working: ['working', 'Working'], building: ['working', 'Working'], deploying: ['working', 'Shipping'],
   review: ['blue', 'Draft'], failed: ['grey', 'Failed'], stopped: ['grey', 'Stopped'],
 };
 
@@ -22,9 +22,9 @@ function apiRows(s: WorkspaceState, d: Derived): Row[] {
     const cur = r.id === s.openId;
     let [k, meta]: [K, string] = r.status === 'live' ? ['live', 'v' + versions.get(r.id)] : API_ROW[r.status];
     if (cur && s.load === 'ready') {
-      if (d.busy) [k, meta] = ['working', s.shipping ? 'Shipping' : 'Working'];
+      if (d.busy) [k, meta] = ['working', s.shipping ? 'Shipping' : s.phase === 'queued' ? 'Queued' : 'Working'];
       else if (d.reviewing) [k, meta] = ['blue', 'Draft'];
-      else if (s.stopped && r.status !== 'failed') [k, meta] = ['grey', 'Stopped'];
+      else if (s.stopped && s.phase !== 'failed' && r.status !== 'failed') [k, meta] = ['grey', 'Stopped'];
     }
     return { id: r.id, key: r.id, title: r.text, k, meta, cur };
   });

@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app import jobs
 from app.auth import AuthError, GitHubLoginRequired
 from app.config import get_settings
 from app.db import engine
@@ -55,7 +56,9 @@ async def lifespan(app: FastAPI):
             type(exc).__name__,
             exc,
         )
+    jobs.start_picking_up()
     yield
+    await jobs.shutdown()
 
 
 settings = get_settings()
