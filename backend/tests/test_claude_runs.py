@@ -16,6 +16,7 @@ from app.agent_setup import OAUTH_SECRET, WORKFLOWS
 from app.auth import get_github_token
 from app.claude_run import MISSING_TOKEN, REASONS, UNKNOWN, reason_in
 from app.config import get_settings
+from app.github import GitHubClient
 from app.models import AgentRun, GitHubToken, Request, RequestStatus, Site
 from tests.conftest import connect_with_claude, log_in, repo
 from tests.test_sites import ORIGIN, ask, connect, events, switch_user
@@ -516,11 +517,48 @@ async def test_stop_cancels_the_run(client, github, db, jobs, site, monkeypatch)
     github.run_states = ["in_progress"] * 5 + ["success"]
     request_id = await send(client, site)
     await _stop_when(client, github, monkeypatch, request_id, jobs.pop(), "in_progress")
-    assert github.cancels == [(900, "cancel")]
+    assert set(github.cancels) == {(900, "cancel")}
     data = await look(client, request_id)
     assert data["status"] == "stopped"
     assert [e["text"] for e in data["events"]][-2:] == ["Stop requested", "Stopped"]
     assert (await post(client, request_id, "stop")).json()["status"] == "stopped"
+
+
+async def test_stop_is_passed_on_at_once(client, github, jobs, site, monkeypatch):
+    """Without waiting for the job, which may be between two polls or in another process."""
+    github.run_states = ["in_progress"] * 9
+    request_id = await send(client, site)
+    job = jobs.pop()
+    await _interrupt(github, monkeypatch, job, lambda: github.runs[900]["status"] == "in_progress")
+
+    async def stopping() -> tuple[bool, bool]:
+        [row] = (await client.get(f"/requests?site_id={site}")).json()
+        return (await look(client, request_id))["stopping"], row["stopping"]
+
+    assert await stopping() == (False, False)
+    for _ in range(2):
+        assert (await post(client, request_id, "stop")).json()["stopping"] is True
+    assert github.cancels == [(900, "cancel")]
+    assert await stopping() == (True, True)
+
+    await app_jobs.pick_up()
+    await jobs.pop()
+    assert await stopping() == (False, False)
+    assert (await look(client, request_id))["status"] == "stopped"
+
+
+async def test_stop_while_the_branch_is_made_starts_none(client, github, jobs, site, monkeypatch):
+    request_id = await send(client, site)
+    create_branch = GitHubClient.create_branch
+
+    async def stop_meanwhile(self, *args):
+        await create_branch(self, *args)
+        await post(client, request_id, "stop")
+
+    monkeypatch.setattr(GitHubClient, "create_branch", stop_meanwhile)
+    await jobs.pop()
+    assert (await look(client, request_id))["status"] == "stopped"
+    assert github.dispatches == []
 
 
 async def test_stop_just_after_the_run_ended(client, github, jobs, site, monkeypatch):
@@ -534,7 +572,7 @@ async def test_stop_just_after_the_run_ended(client, github, jobs, site, monkeyp
 
     monkeypatch.setattr("app.worker._pause", pause)
     await jobs.pop()
-    assert github.cancels == [(900, "cancel")]  # GitHub answers 409, and that is fine
+    assert set(github.cancels) == {(900, "cancel")}  # GitHub answers 409, and that is fine
     assert (await look(client, request_id))["status"] == "stopped"
 
 

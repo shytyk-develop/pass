@@ -226,7 +226,7 @@ async def _start_run(session: AsyncSession, gh: GitHubClient, req: Request, base
             if found:
                 details = {"workflow_run_id": found["id"], "html_url": found["html_url"]}
                 break
-            await _check_stop(session, run)
+        await _check_stop(session, run)
         run.dispatched_at = _now()
         await session.commit()
         try:
@@ -283,7 +283,8 @@ async def _finished_run(
             if stop:
                 raise Stopped
             return data
-        if data and data["status"] == "in_progress" and req.status == RequestStatus.queued:
+        started = data and data["status"] == "in_progress"
+        if started and not stop and req.status == RequestStatus.queued:
             req.status = RequestStatus.working
             await _add_event(session, req.id, "claude", "Claude started working")
         await _pause()

@@ -163,6 +163,7 @@ class FakeGitHub:
         self.page_size = 100
         self.calls: list[tuple[str, str, str]] = []  # (login, method, path) on repositories
         self.merged = False
+        self.pull_branch = ""  # the branch of pull request 7
         # The agent's setup: branch → its workflow file (None: the branch has none)
         self.workflows: dict[str, str | None] = {"trunk": None}
         self.setup_pulls: dict[int, str] = {}  # number → open, closed or merged
@@ -409,13 +410,16 @@ class FakeGitHub:
             return response
         if response := self._run_api(request, "/".join(rest), body):
             return response
+        if "/".join(rest) == "pulls":
+            head = body["head"] if method == "POST" else request.url.params["head"].split(":")[1]
+            self.pull_branch = head
         pull = {
             "number": 7,
             "state": "open",
             "merged": self.merged,
             "mergeable": True,
             "merge_commit_sha": "merge-sha",
-            "head": {"sha": next(iter(self.branches.values()), "draft-sha")},
+            "head": {"sha": self.branches.get(self.pull_branch, "draft-sha")},
         }
         match method, "/".join(rest):
             case "GET", "git/ref/heads/trunk":

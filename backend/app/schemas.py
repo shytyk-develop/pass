@@ -36,6 +36,7 @@ class RequestOut(BaseModel):
     preview_url: str | None
     pr_number: int | None
     run_url: str | None  # Claude's latest run on GitHub
+    stopping: bool  # stopped by the user, but GitHub has not confirmed it yet
     created_at: datetime
     events: list[EventOut]
 
@@ -46,6 +47,7 @@ class RequestSummaryOut(BaseModel):
     id: uuid.UUID
     text: str
     status: RequestStatus
+    stopping: bool
     created_at: datetime
     updated_at: datetime  # time of the last event
 

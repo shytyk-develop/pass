@@ -1,6 +1,8 @@
+import logging
 import uuid
 from datetime import datetime, timezone
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,12 +10,14 @@ from sqlalchemy.orm import selectinload
 
 from app import jobs
 from app.agent_setup import agent_status
-from app.auth import check_origin, current_user
+from app.auth import AuthError, check_origin, current_user
 from app.db import get_session
-from app.github import client_for
-from app.models import AgentRun, Event, Request, RequestStatus, Site, User
+from app.github import GitHubError, client_for
+from app.models import STOPPABLE, AgentRun, Event, Request, RequestStatus, Site, User
 from app.schemas import FileChangeOut, RequestCreate, RequestOut, RequestSummaryOut, Revision
 from app.sites import own_site
+
+logger = logging.getLogger("pass.requests")
 
 router = APIRouter(
     prefix="/requests",
@@ -59,11 +63,19 @@ async def list_requests(
 ) -> list[dict]:
     """The site's history, newest first."""
     site = await own_site(session, site_id, user)
+    stop_requested_at = (
+        select(AgentRun.stop_requested_at)
+        .where(AgentRun.request_id == Request.id)
+        .order_by(AgentRun.created_at.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
     rows = await session.execute(
         select(
             Request.id,
             Request.text,
             Request.status,
+            and_(Request.status.in_(STOPPABLE), stop_requested_at.is_not(None)).label("stopping"),
             Request.created_at,
             func.coalesce(func.max(Event.ts), Request.created_at).label("updated_at"),
         )
@@ -194,16 +206,25 @@ async def stop_request(
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> Request:
-    """Cancel Claude's run. The request ends once GitHub confirms it; poll GET /requests/{id}."""
+    """Cancel Claude's run. Safe to repeat.
+
+    The answer has `stopping` until GitHub confirms that the run is over; poll GET /requests/{id}.
+    """
     row = await _load_request(session, request_id, user)
-    working = (RequestStatus.queued, RequestStatus.working, RequestStatus.building)
-    if row.status in working and row.runs and row.runs[-1].stop_requested_at is None:
-        # The job that follows the run cancels it, so that a restart cannot lose the wish.
-        row.runs[-1].stop_requested_at = datetime.now(timezone.utc)
-        session.add(_event(request_id, "Stop requested"))
-        await session.commit()
-        return await _load_request(session, request_id, user)
-    return row
+    if row.status not in STOPPABLE or not row.runs or row.stopping:
+        return row
+    run = row.runs[-1]
+    run.stop_requested_at = datetime.now(timezone.utc)
+    session.add(_event(request_id, "Stop requested"))
+    await session.commit()
+    if run.workflow_run_id:
+        # The job that follows the run cancels it too, in case this fails. This is only sooner.
+        site = await own_site(session, row.site_id, user)
+        try:
+            await client_for(site).cancel_run(run.workflow_run_id)
+        except (GitHubError, AuthError, httpx.HTTPError) as exc:
+            logger.warning("Run %s not cancelled at once: %r", run.workflow_run_id, exc)
+    return await _load_request(session, request_id, user)
 
 
 @router.get("/{request_id}/changes", response_model=list[FileChangeOut])

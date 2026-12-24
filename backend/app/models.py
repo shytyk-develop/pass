@@ -60,6 +60,10 @@ class Site(Base):
     )
 
 
+# Claude is at work, or about to be.
+STOPPABLE = (RequestStatus.queued, RequestStatus.working, RequestStatus.building)
+
+
 class Request(Base):
     __tablename__ = "requests"
     __table_args__ = (Index("ix_requests_site_id_created_at", "site_id", "created_at"),)
@@ -101,6 +105,11 @@ class Request(Base):
     def run_url(self) -> str | None:
         """The latest run on GitHub."""
         return self.runs[-1].url if self.runs else None
+
+    @property
+    def stopping(self) -> bool:
+        """The user has stopped the latest run, and GitHub has yet to confirm that it is over."""
+        return self.status in STOPPABLE and bool(self.runs and self.runs[-1].stop_requested_at)
 
 
 class AgentRun(Base):
