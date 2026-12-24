@@ -19,6 +19,7 @@ from app.config import get_settings
 from app.github import GitHubClient
 from app.models import AgentRun, ClaudeModel, GitHubToken, Request, RequestStatus, Site
 from tests.conftest import connect_with_claude, log_in, repo
+from tests.test_agent_setup import CHECKS, EDITED, OLD, TEMPLATE, with_api_key
 from tests.test_sites import ORIGIN, ask, connect, events, switch_user
 
 pytestmark = pytest.mark.anyio
@@ -196,6 +197,7 @@ NO_TOKEN_LOG = (
         (f"{STAMP}pass-reason: rate_limit\r\n", "usage limit", None),
         (f"{STAMP}pass-reason: billing_error", "billing", None),
         (f"{STAMP}pass-reason: error_max_turns", "too big", None),
+        (f"{STAMP}pass-reason: secret_found", "contained a secret, so nothing was saved", None),
         (f"{STAMP}pass-reason: overloaded", "temporarily", None),
         (f"{STAMP}pass-reason: server_error", "temporarily", None),
         (f"{STAMP}pass-reason: account_on_hold", UNKNOWN, None),
@@ -269,18 +271,57 @@ async def test_unreadable_log_is_no_reason(client, github, jobs, site):
 @pytest.mark.parametrize(
     "status, message, words",
     [
-        (404, "Not Found", "is not in the branch trunk"),
         (403, "Resource not accessible by integration", "Actions permission"),
         (422, "Workflow is disabled", "Workflow is disabled"),
     ],
 )
-async def test_github_refuses_to_start(client, github, jobs, site, status, message, words):
+async def test_github_refuses_to_start(client, github, jobs, site, pauses, status, message, words):
     github.dispatch_answers = [httpx.Response(status, json={"message": message})]
     request_id = await send(client, site)
     await jobs.pop()
     data = await look(client, request_id)
     assert data["status"] == "failed" and words in data["events"][-1]["text"]
     assert data["run_url"] is None and github.runs == {}
+    assert pauses == []  # trying again would not help
+
+
+NOT_SEEN_YET = [
+    (404, "Not Found"),
+    (422, 'Unexpected inputs provided: ["model"]'),
+    (422, "Workflow does not have 'workflow_dispatch' trigger"),
+]
+
+
+async def test_github_needs_time_to_see_the_file(client, github, jobs, site, pauses):
+    github.dispatch_answers = [httpx.Response(s, json={"message": m}) for s, m in NOT_SEEN_YET]
+    request_id = await send(client, site)
+    await jobs.pop()
+    assert (await look(client, request_id))["status"] == "review"
+    assert len(github.dispatches) == 1 and pauses[:3] == [5, 5, 5]
+
+
+@pytest.mark.parametrize("status, message", NOT_SEEN_YET)
+async def test_github_never_sees_the_file(client, github, jobs, site, pauses, status, message):
+    refusal = httpx.Response(status, json={"message": message})
+    github.dispatch_answers = [refusal] * 6
+    request_id = await send(client, site)
+    await jobs.pop()
+    data = await look(client, request_id)
+    assert data["status"] == "failed" and data["events"][-1]["level"] == "error"
+    assert github.dispatch_answers == [] and github.runs == {} and pauses == [5] * 5
+
+
+async def test_stop_while_github_does_not_see_the_file(client, github, jobs, site, monkeypatch):
+    github.dispatch_answers = [httpx.Response(404, json={"message": "Not Found"})] * 6
+    request_id = await send(client, site)
+
+    async def pause():
+        await post(client, request_id, "stop")
+
+    monkeypatch.setattr("app.worker._pause", pause)
+    await jobs.pop()
+    assert (await look(client, request_id))["status"] == "stopped"
+    assert len(github.dispatch_answers) == 5 and github.runs == {}
 
 
 async def test_signed_out_of_github(client, github, db, jobs, site):
@@ -318,6 +359,176 @@ def _reason_step(messages, tmp_path) -> str:
 )
 def test_the_workflow_prints_the_reason(messages, reason, tmp_path):
     assert _reason_step(messages, tmp_path) == f"pass-reason: {reason}\n"
+
+
+# --- Nothing secret is saved --------------------------------------------------------------
+
+
+def _save_step(tmp_path, change) -> tuple[subprocess.CompletedProcess, bool]:
+    """Run the workflow's last step on a repository after `change`. Also: was anything pushed?"""
+    step = WORKFLOWS[OAUTH_SECRET].split("name: Save changes to the draft branch")[1]
+    script = re.search(r"run: \|\n((?: {10}.*\n?)+)", step).group(1)
+    script = "\n".join(line[10:] for line in script.splitlines())
+    work, origin, temp = tmp_path / "work", tmp_path / "origin.git", tmp_path / "temp"
+    temp.mkdir()
+    env = {
+        "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+        "HOME": str(temp),
+        "RUNNER_TEMP": str(temp),
+        "BRANCH": "pass/req-1",
+        "GITHUB_ACTOR": "octocat",
+        "GITHUB_ACTOR_ID": "1",
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+
+    def git(*args, cwd=work):
+        who = ["-c", "user.name=a", "-c", "user.email=a@example.com"]
+        return subprocess.run(
+            ["git", *who, *args], cwd=cwd, env=env, check=True, capture_output=True, text=True
+        ).stdout
+
+    git("init", "-q", "--bare", str(origin), cwd=tmp_path)
+    git("init", "-q", str(work), cwd=tmp_path)
+    (work / "old.txt").write_text(f"an example that was there: {FAKE_TOKEN}\nsecond line\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "start")
+    git("remote", "add", "origin", str(origin))
+    change(work)
+    done = subprocess.run(
+        ["bash", "-e", "-c", script], cwd=work, env=env, capture_output=True, text=True
+    )
+    return done, "pass/req-1" in git("branch", "--list", "pass/*", cwd=origin)
+
+
+FAKE_TOKEN = "ghp_" + "a1B2" * 9
+SECRETS = [prefix + "a1B2" * 9 for prefix in ("sk-ant-", "ghp_", "gho_", "ghs_", "ghu_")]
+SECRETS.append("github_pat_" + "a1B2" * 9)
+
+
+@pytest.mark.parametrize("secret", SECRETS)
+def test_a_change_with_a_token_is_not_saved(tmp_path, secret):
+    done, pushed = _save_step(
+        tmp_path, lambda work: (work / "new.js").write_text(f'x\nconst key = "{secret}";\n')
+    )
+    assert done.returncode == 1 and not pushed
+    assert done.stdout.splitlines()[-1] == "pass-reason: secret_found"
+    assert secret not in done.stdout + done.stderr
+    assert "a1B2" not in done.stdout + done.stderr
+    assert [f.name for f in (tmp_path / "temp").iterdir()] == []
+
+
+@pytest.mark.parametrize("how", ["binary", "gitattributes", "file name", "ignored by diff"])
+def test_a_token_cannot_hide(tmp_path, how):
+    def change(work):
+        if how == "binary":
+            (work / "a.bin").write_bytes(b"\x00\xff\xfe " + SECRETS[0].encode() + b"\x00")
+        elif how == "file name":
+            (work / f"{SECRETS[1]}.txt").write_text("x\n")
+        else:
+            rule = "-diff" if how == "gitattributes" else "binary"
+            (work / ".gitattributes").write_text(f"*.js {rule}\n")
+            (work / "a.js").write_text(SECRETS[3])
+
+    done, pushed = _save_step(tmp_path, change)
+    assert "pass-reason: secret_found" in done.stdout and not pushed
+    assert "a1B2" not in done.stdout + done.stderr
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda work: (work / "new.js").write_text("keys start with sk-ant- or ghp_, as ghp_…\n"),
+        lambda work: (work / "old.txt").write_text("second line\n"),  # takes a token out
+        lambda work: (work / "old.txt").write_text(f"an example that was there: {FAKE_TOKEN}\n2\n"),
+    ],
+)
+def test_other_changes_are_saved(tmp_path, change):
+    done, pushed = _save_step(tmp_path, change)
+    assert (done.returncode, pushed) == (0, True), done.stdout + done.stderr
+
+
+def test_claude_stays_in_the_project():
+    for workflow in WORKFLOWS.values():
+        args = workflow.split("claude_args: |\n")[1].split("\n\n")[0]
+        flags = dict(line.split(" ", 1) for line in map(str.strip, args.splitlines()))
+        assert flags["--tools"] == "Read,Edit,Write,Glob,Grep"
+        denied = flags["--disallowedTools"].strip('"').split(",")
+        assert denied == ["Bash", "WebFetch", "WebSearch", "Read(./.git/**)"]
+        assert json.loads(flags["--settings"].strip("'"))["permissions"] == {
+            "blockReadsOutsideWorkingDirectories": True,
+            "blockWritesOutsideWorkingDirectories": True,
+        }
+        # Read without a path would open every file on the runner.
+        assert "--allowedTools" not in flags
+
+
+async def test_a_secret_keeps_the_draft_before_it(client, github, jobs, site):
+    request_id = await draft(client, jobs, site)
+    github.run_states, github.log = ["failure"], f"{STAMP}pass-reason: secret_found\n"
+    await revise(client, request_id)
+    await jobs.pop()
+    data = await look(client, request_id)
+    assert data["status"] == "review"
+    text = "Claude’s change contained a secret, so nothing was saved"
+    assert data["events"][-1]["text"] == text
+    assert (await agent(client, site))["state"] == "ready"
+
+
+# --- Our file is brought up to date before a run ------------------------------------------
+
+
+@pytest.mark.parametrize("content", [*OLD, with_api_key(OLD[0])])
+async def test_old_file_is_updated_first(client, github, db, jobs, site, content):
+    github.workflows["trunk"] = content
+    request_id = await send(client, site)
+    assert github.setup_pulls == {}  # not while the person waits for an answer
+    await jobs.pop()
+    assert (await look(client, request_id))["status"] == "review"
+    expected = TEMPLATE if content in OLD else with_api_key(TEMPLATE)
+    assert github.workflows["trunk"] == expected
+    assert github.setup_pulls == {50: "merged"} and len(github.dispatches) == 1
+    assert "Updated Pass’s file in the repository" in await events(db, request_id)
+
+    github.workflows["trunk"] = content  # and before a change to the draft
+    await revise(client, request_id)
+    await jobs.pop()
+    assert github.workflows["trunk"] == expected and len(github.dispatches) == 2
+
+
+async def test_two_requests_update_it_once(client, github, jobs, site):
+    github.workflows["trunk"] = OLD[2]
+    ids = [await send(client, site), await send(client, site)]
+    await asyncio.gather(jobs.pop(), jobs.pop())
+    assert [(await look(client, i))["status"] for i in ids] == ["review", "review"]
+    assert github.setup_pulls == {50: "merged"} and len(github.dispatches) == 2
+
+
+async def test_blocked_update_is_explained(client, github, jobs, site):
+    request_id = await draft(client, jobs, site)
+    github.workflows["trunk"], github.protected = OLD[2], CHECKS
+    await revise(client, request_id)
+    await jobs.pop()
+    data = await look(client, request_id)
+    assert data["status"] == "review"  # the draft stays
+    for part in ("Required status check", "https://github.com/octocat/a/pull/50"):
+        assert part in data["events"][-1]["text"]
+    assert len(github.dispatches) == 1
+    assert (await agent(client, site))["state"] == "blocked"
+
+    github.protected = ""  # the checks are done: the next try gets it in
+    await revise(client, request_id)
+    await jobs.pop()
+    assert github.setup_pulls == {50: "merged"} and len(github.dispatches) == 2
+
+
+async def test_changed_file_is_not_run(client, github, jobs, site):
+    request_id = await send(client, site)
+    github.workflows["trunk"] = EDITED  # after the request was accepted
+    await jobs.pop()
+    data = await look(client, request_id)
+    assert data["status"] == "failed" and "differs from Pass’s" in data["events"][-1]["text"]
+    assert github.dispatches == [] and github.workflows == {"trunk": EDITED}
+    assert (await ask(client, site)).json()["detail"]["code"] == "agent_not_ready"
 
 
 # --- Exactly one run, also after a restart ------------------------------------------------

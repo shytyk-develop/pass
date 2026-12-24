@@ -48,6 +48,17 @@ def task_for(req: Request, runs: list[AgentRun]) -> str:
     return "\n\n".join(parts)
 
 
+class NotSeenYet(RunFailed):
+    """GitHub refused to start the workflow as if it did not know the file, or its latest version.
+
+    It takes a moment to notice a file that was just merged. Nothing was started.
+    """
+
+
+# “Unexpected inputs provided” and “Workflow does not have 'workflow_dispatch' trigger”.
+STALE = re.compile(r"unexpected inputs|workflow_dispatch", re.I)
+
+
 async def dispatch(
     gh: GitHubClient, base: str, branch: str, task: str, model: ClaudeModel
 ) -> dict[str, Any] | None:
@@ -56,9 +67,9 @@ async def dispatch(
         return await gh.dispatch_workflow(WORKFLOW_FILE, base, inputs)
     except GitHubError as exc:
         if exc.status == 404:
-            raise RunFailed(
-                f"The file {WORKFLOW_PATH} is not in the branch {base}. "
-                "Set Claude up again in the Claude card"
+            raise NotSeenYet(
+                f"GitHub doesn’t see the file {WORKFLOW_PATH} in the branch {base}. "
+                "Try again in a few minutes"
             ) from exc
         if exc.status == 403 and not exc.is_rate_limit:
             raise RunFailed(
@@ -67,7 +78,8 @@ async def dispatch(
                 + (f" · {exc.reason}" if exc.reason else "")
             ) from exc
         if exc.status == 422:
-            raise RunFailed(f"GitHub didn’t start Claude: {exc.reason or exc}") from exc
+            failure = NotSeenYet if STALE.search(exc.reason or "") else RunFailed
+            raise failure(f"GitHub didn’t start Claude: {exc.reason or exc}") from exc
         raise
 
 
@@ -87,7 +99,7 @@ async def find_run(gh: GitHubClient, branch: str, known: set[int]) -> dict[str, 
 NO_TOKEN = re.compile(
     r"^\S+Z ##\[error\]Action failed with error: Environment variable validation failed", re.M
 )
-# The line that the workflow's step “Tell Pass why Claude stopped” prints.
+# The line that the workflow's steps print when they know why there is no draft.
 REASON = re.compile(r"^\S+Z pass-reason: ([a-z_]+)\r?$", re.M)
 
 UNKNOWN = "Couldn’t find out why Claude stopped. The run on GitHub has the details"
@@ -117,6 +129,8 @@ REASONS = {
     "error_max_turns": Reason(
         "This task is too big for one run. Split it into parts and send them one by one"
     ),
+    # Not from Claude: the workflow's last step looks through the added lines before it saves them.
+    "secret_found": Reason("Claude’s change contained a secret, so nothing was saved"),
     "overloaded": Reason(TEMPORARY),
     "server_error": Reason(TEMPORARY),
 }

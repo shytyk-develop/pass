@@ -21,8 +21,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import StaleDataError
 
+from app.agent_setup import SetupBlocked, update_file
 from app.auth import AuthError, GitHubLoginRequired, GitHubUnavailable
-from app.claude_run import RunFailed, dispatch, find_run, task_for, why_failed
+from app.claude_run import NotSeenYet, RunFailed, dispatch, find_run, task_for, why_failed
 from app.db import SessionLocal
 from app.github import GitHubClient, GitHubError, client_for
 from app.models import AgentRun, ClaudeModel, Event, Request, RequestStatus, Site
@@ -34,6 +35,7 @@ POLL_INTERVAL = 5.0  # seconds
 
 DISPATCH_TRIES = 3
 FIND_RUN_TRIES = 3  # a new run may take a moment to show up in the list
+SEE_FILE_TRIES = 6  # and so may a workflow file that was just merged
 GITHUB_SILENCE = timedelta(minutes=10)  # how long GitHub may be unreachable during a run
 FORCE_CANCEL_AFTER = timedelta(minutes=1)
 
@@ -195,8 +197,25 @@ async def _check_stop(session: AsyncSession, run: AgentRun) -> None:
         raise Stopped
 
 
-async def _start_run(session: AsyncSession, gh: GitHubClient, req: Request, base: str) -> None:
+async def _dispatch(
+    session: AsyncSession, gh: GitHubClient, req: Request, runs: list[AgentRun], base: str
+) -> dict | None:
+    """Ask GitHub to start the latest run; again, while it does not see the workflow file yet."""
+    run = runs[-1]
+    for attempt in range(1, SEE_FILE_TRIES + 1):
+        try:
+            return await dispatch(gh, base, req.branch, task_for(req, runs), run.model)
+        except NotSeenYet as exc:
+            if attempt == SEE_FILE_TRIES:
+                raise
+            logger.info("Request %s: %s", req.id, exc)
+        await _pause()
+        await _check_stop(session, run)
+
+
+async def _start_run(session: AsyncSession, gh: GitHubClient, req: Request, site: Site) -> None:
     """Start the request's latest run on GitHub, exactly once."""
+    base = site.default_branch
     runs = list(
         await session.scalars(
             select(AgentRun).where(AgentRun.request_id == req.id).order_by(AgentRun.created_at)
@@ -205,6 +224,13 @@ async def _start_run(session: AsyncSession, gh: GitHubClient, req: Request, base
     run = runs[-1]
     if run.dispatched_at is None:
         await _check_stop(session, run)
+        try:
+            updated = await update_file(session, site)
+        except SetupBlocked as exc:
+            raise RunFailed(str(exc)) from exc
+        if updated:
+            await _add_event(session, req.id, "pass", "Updated Pass’s file in the repository")
+            await _check_stop(session, run)
         if req.branch is None:
             branch = f"pass/req-{req.id.hex[:12]}"
             await _add_event(session, req.id, "pass", f"Creating branch {branch} from {base}")
@@ -233,7 +259,7 @@ async def _start_run(session: AsyncSession, gh: GitHubClient, req: Request, base
         run.model = run.model or ClaudeModel.sonnet  # empty: queued before Pass was updated
         await session.commit()
         try:
-            details = await dispatch(gh, base, req.branch, task_for(req, runs), run.model)
+            details = await _dispatch(session, gh, req, runs, base)
         except RETRYABLE as exc:
             if _is_final(exc) or attempt == DISPATCH_TRIES - 1:
                 raise
@@ -355,7 +381,7 @@ async def run_request_job(request_id: uuid.UUID) -> None:
             if run is None:
                 raise RunFailed("Pass was updated while working on this. Send it again")
             if run.workflow_run_id is None:
-                await _start_run(session, gh, req, site.default_branch)
+                await _start_run(session, gh, req, site)
 
             result = await _finished_run(session, gh, req, run)
             if result["conclusion"] != "success":
@@ -442,7 +468,7 @@ async def _merge_pull(
             "Ask for a change to get a new preview"
         )
     try:
-        return await gh.squash_pull(number, f"{title} (#{number})", head_sha)
+        return await gh.merge_pull(number, f"{title} (#{number})", head_sha)
     except RETRYABLE:
         # The merge may have gone through even though its response was lost.
         pull = await gh.get_pull(number)

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app import jobs
-from app.agent_setup import agent_status
+from app.agent_setup import can_run
 from app.auth import AuthError, check_origin, current_user
 from app.db import get_session
 from app.github import GitHubError, client_for
@@ -48,7 +48,7 @@ def _event(request_id: uuid.UUID, text: str) -> Event:
 
 async def _require_agent(site: Site) -> None:
     """Only Claude works on requests, so there is nothing to start without it."""
-    if (await agent_status(client_for(site), site))["state"] != "ready":
+    if not await can_run(client_for(site), site):
         raise HTTPException(
             status_code=409,
             detail={"code": "agent_not_ready", "message": "Connect Claude to this site first"},

@@ -167,6 +167,12 @@ class FakeGitHub:
         # The agent's setup: branch → its workflow file (None: the branch has none)
         self.workflows: dict[str, str | None] = {"trunk": None}
         self.setup_pulls: dict[int, str] = {}  # number → open, closed or merged
+        self.setup_sha = ""  # the commit of pass/setup
+        self.setup_files = [".github/workflows/pass-agent.yml"]  # what that branch changes
+        self.merge_answers: list = []  # used up first: a Response, or an exception to raise
+        self.protected = ""  # why GitHub refuses to merge the setup, every time
+        self.merges: list[dict] = []  # bodies of the calls that merged the setup
+        self.repo_settings: dict[str, bool] = {}
         self.workflows_allowed = True
         # Claude's runs. A new one goes through run_states, one for each time it is asked about.
         self.branches: dict[str, str] = {}  # pass/req-… → its commit
@@ -261,7 +267,7 @@ class FakeGitHub:
         return self._repo_api(login, request)
 
     def end_setup_pull(self, state: str) -> None:
-        """Merge or close the open setup pull request on GitHub."""
+        """The user merges or closes the open setup pull request on GitHub."""
         number = next(n for n, s in self.setup_pulls.items() if s == "open")
         self.setup_pulls[number] = state
         if state == "merged":
@@ -276,15 +282,19 @@ class FakeGitHub:
                 if "pass/setup" in self.workflows:
                     return httpx.Response(422, json={"message": "Reference already exists"})
                 self.workflows["pass/setup"] = self.workflows["trunk"]
+                self.setup_sha = "trunk-sha"
                 return httpx.Response(201, json={})
             case "PATCH", "git/refs/heads/pass/setup":
                 assert body == {"sha": "trunk-sha", "force": True}
                 self.workflows["pass/setup"] = self.workflows["trunk"]
+                self.setup_sha = "trunk-sha"
+                self.setup_files = [".github/workflows/pass-agent.yml"]
                 for number in opened:  # GitHub closes a pull request that has nothing left in it
                     self.setup_pulls[number] = "closed"
                 return httpx.Response(200, json={})
             case "GET", "contents/.github/workflows/pass-agent.yml":
-                content = self.workflows[request.url.params["ref"]]
+                ref = request.url.params["ref"]
+                content = self.workflows["pass/setup" if ref == self.setup_sha else ref]
                 if content is None:
                     return httpx.Response(404, json={"message": "Not Found"})
                 encoded = base64.b64encode(content.encode()).decode()
@@ -297,11 +307,13 @@ class FakeGitHub:
                 exists = self.workflows["pass/setup"] is not None
                 assert body.get("sha") == ("workflow-sha" if exists else None)
                 self.workflows["pass/setup"] = base64.b64decode(body["content"]).decode()
-                return httpx.Response(200, json={"commit": {"sha": "setup-sha"}})
+                self.setup_sha = f"setup-sha-{len(self.setup_pulls)}"
+                return httpx.Response(200, json={"commit": {"sha": self.setup_sha}})
             case "GET", "pulls" if request.url.params["head"].endswith(":pass/setup"):
                 assert request.url.params["base"] == "trunk"
                 assert request.url.params["state"] == "open"
-                return httpx.Response(200, json=[{"number": n} for n in opened])
+                head = {"sha": self.setup_sha}
+                return httpx.Response(200, json=[{"number": n, "head": head} for n in opened])
             case "POST", "pulls" if body["head"] == "pass/setup":
                 assert body["base"] == "trunk"
                 assert self.workflows["pass/setup"] != self.workflows["trunk"]
@@ -310,6 +322,30 @@ class FakeGitHub:
                 number = 50 + len(self.setup_pulls)
                 self.setup_pulls[number] = "open"
                 return httpx.Response(201, json={"number": number})
+            case "GET", compare if compare == f"compare/trunk...{self.setup_sha}":
+                one = {"additions": 1, "deletions": 0}
+                changed = [{"filename": name, **one} for name in self.setup_files]
+                return httpx.Response(200, json={"files": changed})
+            case "GET", pull if (number := pull.removeprefix("pulls/")).isdigit() and int(
+                number
+            ) in self.setup_pulls:
+                state = self.setup_pulls[int(number)]
+                merged = state == "merged"
+                pull = {"merged": merged, "state": "open" if state == "open" else "closed"}
+                return httpx.Response(200, json=pull | {"mergeable": None})
+            case "PUT", merge if merge.startswith("pulls/5"):
+                number = int(merge.split("/")[1])
+                answer = self.merge_answers.pop(0) if self.merge_answers else None
+                if isinstance(answer, httpx.Response):
+                    return answer
+                if self.protected:
+                    return httpx.Response(405, json={"message": self.protected})
+                assert self.setup_pulls[number] == "open" and body["sha"] == self.setup_sha
+                self.end_setup_pull("merged")
+                self.merges.append(body)
+                if answer:
+                    raise answer
+                return httpx.Response(200, json={"sha": "setup-merge-sha"})
         return None
 
     def start_run(self, branch: str) -> dict:
@@ -405,7 +441,7 @@ class FakeGitHub:
         if not rest:
             repos = [r for found in self.installations[login].values() for r in found]
             found = next(r for r in repos if r["full_name"] == f"{owner}/{name}")
-            return httpx.Response(200, json=found)
+            return httpx.Response(200, json=found | self.repo_settings)
         if response := self._setup_api(request, "/".join(rest), body):
             return response
         if response := self._run_api(request, "/".join(rest), body):
@@ -526,6 +562,7 @@ def pauses(monkeypatch) -> list[float]:
         await real_sleep(0)
 
     monkeypatch.setattr("app.worker.asyncio", SimpleNamespace(sleep=sleep, timeout=asyncio.timeout))
+    monkeypatch.setattr("app.agent_setup.asyncio", SimpleNamespace(sleep=sleep))
     return waited
 
 

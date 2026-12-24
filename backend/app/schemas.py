@@ -99,14 +99,17 @@ class SiteOut(BaseModel):
 
 
 class AgentOut(BaseModel):
-    state: Literal["not_connected", "waiting_merge", "needs_token", "ready"]
-    outdated: bool  # not connected because the workflow file differs from the template
+    # changed: the user has edited the file, and Pass asks before it replaces that.
+    # blocked: GitHub does not let Pass merge its pull request.
+    state: Literal["not_connected", "changed", "blocked", "needs_token", "ready"]
     secret_name: str  # the repository secret that the workflow reads
     # Why the token is needed again, when a run found that out.
     problem: Literal["missing", "rejected"] | None
     public: bool  # anyone can read the runs, and the tasks in them
+    # The pull request that Pass could not merge, and GitHub's reason right after a try.
     pr_number: int | None
     pr_url: str | None
+    reason: str | None
 
 
 class FileChangeOut(BaseModel):

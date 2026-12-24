@@ -65,10 +65,15 @@ export type ApiRepo = {
   id: number; installation_id: number; full_name: string; private: boolean; default_branch: string; homepage: string | null; can_write: boolean;
 };
 export type ApiRepos = { repos: ApiRepo[]; install_url: string | null };
-/** Claude in the site's own GitHub Actions. `outdated`: the workflow file is there but differs from Pass's. */
+/**
+ * Claude in the site's own GitHub Actions. `changed`: the user has edited Pass's file, and Pass asks before it
+ * replaces that. `blocked`: GitHub does not let Pass merge its pull request.
+ */
 export type ApiAgent = {
-  state: 'not_connected' | 'waiting_merge' | 'needs_token' | 'ready';
-  outdated: boolean; secret_name: string; pr_number: number | null; pr_url: string | null;
+  state: 'not_connected' | 'changed' | 'blocked' | 'needs_token' | 'ready';
+  secret_name: string;
+  /** The pull request that Pass could not merge, and GitHub's reason right after a try. */
+  pr_number: number | null; pr_url: string | null; reason: string | null;
   /** Why the token is needed again, when a run found that out. */
   problem: 'missing' | 'rejected' | null;
   /** Anyone can read the repository, and with it the tasks and logs of the runs. */
@@ -88,6 +93,7 @@ export const client = {
   deleteSite: (id: string) => call<void>('/sites/' + encodeURIComponent(id), { method: 'DELETE' }),
   getAgent: (siteId: string) => call<ApiAgent>('/sites/' + encodeURIComponent(siteId) + '/agent'),
   enableAgent: (siteId: string) => call<ApiAgent>('/sites/' + encodeURIComponent(siteId) + '/agent', { method: 'POST' }),
+  replaceAgentFile: (siteId: string) => call<ApiAgent>('/sites/' + encodeURIComponent(siteId) + '/agent?replace=true', { method: 'POST' }),
   confirmAgent: (siteId: string) => call<ApiAgent>('/sites/' + encodeURIComponent(siteId) + '/agent/confirm', { method: 'POST' }),
   listRequests: (siteId: string) => call<ApiSummary[]>('/requests?site_id=' + encodeURIComponent(siteId)),
   createRequest: (siteId: string, text: string, model: ClaudeModel) => call<ApiRequest>('/requests', { method: 'POST', body: JSON.stringify({ site_id: siteId, text, model }) }),

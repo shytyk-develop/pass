@@ -1,15 +1,18 @@
 'use client';
 import { useState, type ReactNode } from 'react';
+import type { AgentStep } from '@/lib/engine/api';
 import type { ApiAgent, ApiSite } from '@/lib/engine/client';
 import { bindAgent } from '@/lib/focus';
 import { api, useWorkspace } from '@/lib/store';
 import { ArrowUpRight, Spinner } from '../icons';
 
-const STATE: Record<ApiAgent['state'], [label: string, color: string]> = {
-  not_connected: ['Not connected', 'var(--muted)'],
-  waiting_merge: ['Waiting for merge', 'var(--accent-text)'],
-  needs_token: ['Token needed', 'var(--warn)'],
-  ready: ['Ready', 'var(--ok)'],
+/** The next step is the card's title; once there is none, it says “Ready”. */
+const STATE: Record<ApiAgent['state'], [title: string, label: string, color: string]> = {
+  not_connected: ['Enable Claude', '', ''],
+  changed: ['Enable Claude', 'File changed', 'var(--warn)'],
+  blocked: ['Enable Claude', 'Blocked by GitHub', 'var(--warn)'],
+  needs_token: ['Add your token', '', ''],
+  ready: ['Claude', 'Ready', 'var(--ok)'],
 };
 const PRIMARY = 'h-[36px] px-[14px] rounded-[8px] border-0 bg-accent text-on-accent text-[13px] font-semibold flex items-center gap-[8px] disabled:opacity-60';
 const LINK = 'text-text underline underline-offset-[3px] inline-flex items-center gap-[4px]';
@@ -19,17 +22,17 @@ export function AgentCard({ site }: { site: ApiSite }) {
   const agent = useWorkspace((s) => s.agent);
   const error = useWorkspace((s) => s.agentError);
   const [busy, setBusy] = useState(false);
-  const act = async (what?: 'enable' | 'confirm') => { setBusy(true); await api?.askAgent(what); setBusy(false); };
+  const act = async (what?: AgentStep) => { setBusy(true); await api?.askAgent(what); setBusy(false); };
 
-  const [label, color] = agent ? STATE[agent.state] : [error ? 'Unknown' : 'Checking…', 'var(--muted)'];
+  const [title, label, color] = agent ? STATE[agent.state] : ['Claude', error ? 'Unknown' : 'Checking…', 'var(--muted)'];
   return (
     <section ref={bindAgent} aria-label="Claude" className="col-span-full border border-line rounded-[12px] bg-bg overflow-hidden">
       <div className="h-[44px] px-[14px] bg-surface border-b border-line-soft flex items-center gap-[8px]">
-        <span className="font-medium">Claude</span>
+        <span className="font-medium">{title}</span>
         <span role="status" className="mono ease ml-auto text-[12px]" style={{ color }}>{label}</span>
       </div>
       <div className="p-[14px] flex flex-col items-start gap-[12px] text-[13px] text-muted">
-        {agent && <Body agent={agent} repo={site.repo} busy={busy} onEnable={() => void act('enable')} onConfirm={() => void act('confirm')} />}
+        {agent && <Body agent={agent} repo={site.repo} busy={busy} act={(what) => void act(what)} />}
         {agent?.public && <p className="text-warn">This repository is public: anyone can read the text of your tasks and the log of every run.</p>}
         {!agent && !error && <p className="flex items-center gap-[10px]"><Spinner size={13} />Looking at the repository…</p>}
         {error && <p role="alert" className="text-warn">{error}</p>}
@@ -39,26 +42,37 @@ export function AgentCard({ site }: { site: ApiSite }) {
   );
 }
 
-function Body({ agent, repo, busy, onEnable, onConfirm }: { agent: ApiAgent; repo: string; busy: boolean; onEnable: () => void; onConfirm: () => void }) {
-  const pull = agent.pr_url && <Out href={agent.pr_url}>Pull request #{agent.pr_number}</Out>;
+function Body({ agent, repo, busy, act }: { agent: ApiAgent; repo: string; busy: boolean; act: (what: AgentStep) => void }) {
+  const pull = agent.pr_url && <Out href={agent.pr_url}>pull request #{agent.pr_number}</Out>;
   if (agent.state === 'not_connected') {
+    return (
+      <div className="flex flex-wrap items-center gap-x-[14px] gap-y-[10px]">
+        <button onClick={() => act('enable')} disabled={busy} className={PRIMARY}>{busy && <Spinner size={13} />}{busy ? 'Enabling…' : 'Enable Claude'}</button>
+        <p className="flex-1 min-w-[200px]">Pass will add one file to your repository and keep it up to date.</p>
+      </div>
+    );
+  }
+  if (agent.state === 'changed') {
     return (
       <>
         <p>
-          {agent.outdated
-            ? <>The workflow file in {repo} differs from the one Pass uses. Pass can open a pull request that brings it up to date.</>
-            : <>Let Claude work on this site in your own GitHub Actions. Pass opens a pull request with one file, and nothing changes until you merge it.</>}
+          The workflow file <Code>.github/workflows/pass-agent.yml</Code> in {repo} differs from Pass’s version, so Claude
+          doesn’t run here. Replace it? The changes made to that file will be lost.
         </p>
-        <button onClick={onEnable} disabled={busy} className={PRIMARY}>{busy && <Spinner size={13} />}{agent.outdated ? 'Update the file' : 'Enable Claude'}</button>
+        {pull && <Held agent={agent} pull={pull} />}
+        <button onClick={() => act('replace')} disabled={busy} className={PRIMARY}>{busy && <Spinner size={13} />}Replace with Pass’s version</button>
       </>
     );
   }
-  if (agent.state === 'waiting_merge') {
-    return <><p>Merge the pull request on GitHub, then come back here.</p><p>{pull}</p></>;
+  if (agent.state === 'blocked') {
+    return (
+      <>
+        <Held agent={agent} pull={pull} />
+        <button onClick={() => act('enable')} disabled={busy} className={PRIMARY}>{busy && <Spinner size={13} />}Try again</button>
+      </>
+    );
   }
-  if (agent.state === 'ready') {
-    return <><p className="text-[12px] leading-[16px]">Token will be checked on the first run</p>{pull && <p>{pull}</p>}</>;
-  }
+  if (agent.state === 'ready') return <p className="text-[12px] leading-[16px]">Token will be checked on the first run</p>;
 
   const apiKey = agent.secret_name === 'ANTHROPIC_API_KEY';
   const it = apiKey ? 'key' : 'token';
@@ -84,12 +98,20 @@ function Body({ agent, repo, busy, onEnable, onConfirm }: { agent: ApiAgent; rep
       </ol>
       <p className="text-text-2">Never paste the {it} into Pass, not even in the chat. Pass doesn’t need it and will never ask for it.</p>
       <div className="flex flex-wrap items-center gap-[14px]">
-        <button onClick={onConfirm} disabled={busy} className={PRIMARY}>{busy && <Spinner size={13} />}I’ve added it</button>
-        {pull}
+        <button onClick={() => act('confirm')} disabled={busy} className={PRIMARY}>{busy && <Spinner size={13} />}I’ve added it</button>
       </div>
     </>
   );
 }
+
+/** Why Pass's file is not in the repository yet, and how to get it there by hand. */
+const Held = ({ agent, pull }: { agent: ApiAgent; pull: ReactNode }) => (
+  <>
+    <p>GitHub didn’t let Pass put its file into the main branch. Usually the branch is protected, or its checks haven’t passed yet.</p>
+    {agent.reason && <p className="text-warn">GitHub says: {agent.reason}</p>}
+    <p>Merge {pull} on GitHub and come back here, or try again once the checks are done.</p>
+  </>
+);
 
 const Out = ({ href, children }: { href: string; children: ReactNode }) => (
   <a href={href} target="_blank" rel="noopener noreferrer" className={LINK}>{children}<ArrowUpRight size={12} /></a>
