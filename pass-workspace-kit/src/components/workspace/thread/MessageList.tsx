@@ -12,9 +12,9 @@ export function MessageList({ empty, messages }: { empty: boolean; messages: Mes
         {empty && <EmptyState />}
         {messages.map((m) => (
           <div key={m.id} className="rise" style={{ marginTop: m.mt }}>
-            {m.type === 'person' && <PersonMessage who={m.who} initials={m.initials} text={m.text} time={m.time} />}
+            {m.type === 'person' && <PersonMessage who={m.who} initials={m.initials} avatar={m.avatar} text={m.text} time={m.time} />}
             {m.type === 'pass' && <PassBlock m={m} />}
-            {m.type === 'deploy' && <DeployRow status={m.status} ver={m.ver} detail={m.detail} time={m.time} />}
+            {m.type === 'deploy' && <DeployRow status={m.status} ver={m.ver} detail={m.detail} who={m.who} time={m.time} />}
           </div>
         ))}
       </div>

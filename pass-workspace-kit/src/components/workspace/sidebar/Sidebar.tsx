@@ -1,6 +1,7 @@
 'use client';
 import { useView } from '@/lib/view';
 import { sidebarView } from '@/lib/view/sidebar';
+import { AccountRow } from './AccountRow';
 import { NewRequestButton } from './NewRequestButton';
 import { RequestHistory } from './RequestHistory';
 import { RequestSearch } from './RequestSearch';
@@ -20,6 +21,7 @@ export function Sidebar() {
         <SiteList sites={v.sites} />
         <RequestHistory history={v.history} empty={v.noHistory} navQ={v.navQ} />
       </div>
+      <AccountRow />
     </nav>
   );
 }

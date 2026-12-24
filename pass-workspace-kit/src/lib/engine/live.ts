@@ -1,4 +1,4 @@
-import { USER } from '../config';
+import { me } from '../session';
 import { idleChecks } from './data';
 import type {
   Card, Deployment, Engine, EngineEvent, LogLevel, LogMeta, Message, MessageBody, MessageOf, Option, Range, Request, WorkspaceState,
@@ -29,6 +29,7 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
     set((s) => { id = s.mc + 1; return { mc: id, messages: s.messages.concat({ id, t: Date.now(), ...body } as Message) }; });
     return id;
   };
+  const author = () => { const p = me(); return { who: p.who, initials: p.initials, avatar: p.avatar }; };
   const patch = <K extends Message['kind']>(id: number, kind: K, fn: (m: MessageOf<K>) => MessageOf<K>) =>
     set((s) => ({ messages: s.messages.map((m) => (m.id === id && m.kind === kind ? fn({ ...(m as MessageOf<K>) }) : m)) }));
   const msg = <K extends Message['kind']>(id: number | null, kind: K) =>
@@ -87,11 +88,11 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
       history: [req].concat(s.history), reqId, request: req, splitting: false, shipping: false, ready: false, stopped: false,
       draft: '', asking: false, mode: 'live', tab: keepLogs('preview'), checks: idleChecks().map((c, i) => ({ ...c, status: i === 0 ? 'run' : 'wait', detail: i === 0 ? 'running…' : 'waiting' })),
     });
-    say({ kind: 'person', who: USER.who, initials: USER.initials, text });
+    say({ kind: 'person', ...author(), text });
     say({ kind: 'think', reqId, done: false, lines: [], shown: 0 });
     const rm = rmeta(req);
     group('Request #' + reqId + ' · ' + text);
-    emit('pass', 'New request from ' + USER.short + ' · “' + text + '”', rm);
+    emit('pass', 'New request from ' + me().short + ' · “' + text + '”', rm);
     emit('pass', 'Reading ' + s.siteHost, rm);
   }
 
@@ -101,18 +102,18 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
     if (!m || m.answer || get().awaiting !== askId) return;
     const r = get().request as Request;
     patch(m.id, 'ask', (x) => ({ ...x, answer: opt.label }));
-    if (typed) say({ kind: 'person', who: USER.who, initials: USER.initials, text: opt.label });
+    if (typed) say({ kind: 'person', ...author(), text: opt.label });
     set({ awaiting: null, splitting: true, draft: '' });
-    emit('review', USER.short + ' answered · ' + opt.label, rmeta());
+    emit('review', me().short + ' answered · ' + opt.label, rmeta());
     void r;
   }
 
   function revise(text: string) {
     const r = get().request as Request;
     set({ draft: '', asking: false, mode: 'live', ready: false, splitting: true, checks: idleChecks().map((c, i) => ({ ...c, status: i === 0 ? 'run' : 'wait', detail: i === 0 ? 'running…' : 'waiting' })) });
-    say({ kind: 'person', who: USER.who, initials: USER.initials, text });
+    say({ kind: 'person', ...author(), text });
     group('Revision · ' + text);
-    emit('review', USER.short + ' asked for changes · “' + text + '”', rmeta());
+    emit('review', me().short + ' asked for changes · “' + text + '”', rmeta());
     void r;
   }
 
@@ -136,11 +137,11 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
     set((st) => ({
       cards: st.cards.map((c) => (ids.includes(c.id) ? { ...c, status: 'live' as const, ver: v } : c)),
       version: v, mode: 'live', tab, asking: false, ready: false, shipping: false, previewUrl: null,
-      deployments: [{ v, title: title || (st.request ? st.request.text : 'Update'), who: who || USER.short, at } satisfies Deployment, ...st.deployments],
+      deployments: [{ v, title: title || (st.request ? st.request.text : 'Update'), who: who || me().short, at } satisfies Deployment, ...st.deployments],
       now: at,
     }));
     emit('deploy', 'Deployed v' + v + ' to ' + host, rmeta());
-    say({ kind: 'deploy', text: 'Deployed v' + v + ' to ' + host, status: 'Deployed', ver: 'v' + v, detail: host });
+    say({ kind: 'deploy', text: 'Deployed v' + v + ' to ' + host, status: 'Deployed', ver: 'v' + v, detail: host, who: who || me().short });
     toast('v' + v + ' is live on ' + host);
   }
 
@@ -174,7 +175,7 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
   function stop() {
     if (!busy() || get().shipping) return; // an approved draft may already be merged
     halt('Stopped. Nothing changed on the live site, and the unfinished draft was thrown away.');
-    emit('pass', 'Stopped by ' + USER.short + ' · live site unchanged', rmeta(), 'warn');
+    emit('pass', 'Stopped by ' + me().short + ' · live site unchanged', rmeta(), 'warn');
   }
 
   function newSession() {
@@ -197,13 +198,13 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
     set((s) => ({
       now: at,
       cards: s.cards.map((c) => (c.status === 'live' && (c.ver || 0) > target ? { ...c, status: 'reverted' as const } : c.status === 'reverted' && (c.ver || 0) <= target ? { ...c, status: 'live' as const } : c)),
-      deployments: [{ v, title: 'Rollback to v' + target, who: USER.short, at, rollback: true } satisfies Deployment, ...s.deployments],
+      deployments: [{ v, title: 'Rollback to v' + target, who: me().short, at, rollback: true } satisfies Deployment, ...s.deployments],
       version: v, mode: 'live', tab, previewUrl: null,
     }));
     group('Rollback to v' + target);
-    emit('deploy', 'Rollback requested by ' + USER.short + ' · v' + (v - 1) + ' → v' + target);
+    emit('deploy', 'Rollback requested by ' + me().short + ' · v' + (v - 1) + ' → v' + target);
     emit('deploy', 'Deployed v' + v + ' (same as v' + target + ') to ' + host);
-    say({ kind: 'deploy', text: 'Rolled back to v' + target + ' · deployed as v' + v, status: 'Deployed', ver: 'v' + v, detail: 'rollback to v' + target + ' · ' + host });
+    say({ kind: 'deploy', text: 'Rolled back to v' + target + ' · deployed as v' + v, status: 'Deployed', ver: 'v' + v, detail: 'rollback to v' + target + ' · ' + host, who: me().short });
     toast('Rolled back · v' + v + ' is live');
   }
 
@@ -327,7 +328,7 @@ export function createLiveEngine({ get, set }: StoreApi): Engine {
       case 'ship.start':
         set({ shipping: true, asking: false });
         group('Deploy v' + (s.version + 1));
-        emit('deploy', 'Approved by ' + USER.short + ' · promoting ' + (rm.branch || 'draft') + ' to production', rm);
+        emit('deploy', 'Approved by ' + me().short + ' · promoting ' + (rm.branch || 'draft') + ' to production', rm);
         return;
       case 'ship.failed':
         set({ shipping: false });

@@ -1,6 +1,8 @@
-import { API_URL } from '../config';
+import { setSession, type ApiUser } from '../session';
 
-// HTTP client for the Pass API (backend/).
+// HTTP client for the Pass API (backend/). The browser calls this site's own /api, and next.config.ts
+// forwards it to the API, so that the sign-in cookie belongs to this site.
+const API = '/api';
 
 /** Shapes of backend/app/schemas.py. */
 export type ApiStatus = 'thinking' | 'working' | 'building' | 'review' | 'deploying' | 'live' | 'failed' | 'stopped';
@@ -22,9 +24,13 @@ export class ApiError extends Error {}
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(API_URL + path, { ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } });
+    res = await fetch(API + path, { ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } });
   } catch {
-    throw new ApiError('Can’t reach the Pass API at ' + API_URL + '.');
+    throw new ApiError('Can’t reach the Pass API.');
+  }
+  if (res.status === 401) {
+    setSession({ status: 'out' }); // never signed in, expired, or signed out in another tab
+    throw new ApiError('You are signed out. Sign in and try again.');
   }
   if (!res.ok) {
     let detail = res.statusText;
@@ -35,12 +41,14 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     } catch { /* not JSON */ }
     throw new ApiError('Pass API ' + res.status + (detail ? ' · ' + detail : ''));
   }
-  return res.json() as Promise<T>;
+  return (res.status === 204 ? undefined : await res.json()) as T;
 }
 
 export type ApiFileChange = { filename: string; additions: number; deletions: number; patch: string | null };
 
 export const client = {
+  me: () => call<ApiUser>('/auth/me'),
+  logout: () => call<void>('/auth/logout', { method: 'POST' }),
   createRequest: (text: string) => call<ApiRequest>('/requests', { method: 'POST', body: JSON.stringify({ text }) }),
   getRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id)),
   approveRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/approve', { method: 'POST' }),

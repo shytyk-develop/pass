@@ -27,7 +27,7 @@ export type Range = { from: number | null; to: number | null; t0?: number; t1?: 
 
 export type Option = { key: string; label: string; sub: string; href?: string };
 
-export type PersonMessage = { kind: 'person'; who: string; initials: string; text: string };
+export type PersonMessage = { kind: 'person'; who: string; initials: string; avatar?: string | null; text: string };
 export type ThinkMessage = { kind: 'think'; reqId: number; done: boolean; lines: string[]; shown: number; dur?: number };
 export type AskMessage = { kind: 'ask'; reqId: number; q: string; sub: string; options: Option[]; answer: string | null };
 export type PlanMessage = { kind: 'plan'; reqId: number; text: string; range: Record<number, Range>; revision?: boolean };
@@ -44,7 +44,7 @@ export type ResultMessage = {
   checkDetail?: string;
 };
 export type TextMessage = { kind: 'text'; text: string; chips?: string[] };
-export type DeployMessage = { kind: 'deploy'; text: string; status: 'Deployed'; ver: string; detail: string };
+export type DeployMessage = { kind: 'deploy'; text: string; status: 'Deployed'; ver: string; detail: string; who?: string };
 
 export type MessageBody = PersonMessage | ThinkMessage | AskMessage | PlanMessage | ResultMessage | TextMessage | DeployMessage;
 export type Message = { id: number; t: number } & MessageBody;

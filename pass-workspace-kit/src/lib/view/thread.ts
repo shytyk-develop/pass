@@ -2,6 +2,7 @@
 import { SRC_COLOR } from '../engine/data';
 import type { Card, CardStatus, Message, MessageOf, Option, StepType, WorkspaceState } from '../engine/types';
 import { hm, plural } from '../format';
+import { me } from '../session';
 import type { Derived } from './derive';
 
 const PASS_KINDS = ['think', 'ask', 'plan', 'result', 'text'];
@@ -31,8 +32,8 @@ export type ChipsVM = { label: string; items: { text: string; send: string | nul
 
 type Base = { id: number; mt: string; time: string };
 export type MessageVM =
-  | (Base & { type: 'person'; who: string; initials: string; text: string })
-  | (Base & { type: 'deploy'; status: string; ver: string; detail: string })
+  | (Base & { type: 'person'; who: string; initials: string; avatar?: string | null; text: string })
+  | (Base & { type: 'deploy'; status: string; ver: string; detail: string; who: string })
   | (Base & { type: 'pass'; showHead: boolean; think?: ThinkVM; ask?: AskVM; text?: string; plan?: PlanVM; result?: ResultVM; chips?: ChipsVM });
 
 export function threadView(s: WorkspaceState, d: Derived) {
@@ -49,8 +50,8 @@ export function threadView(s: WorkspaceState, d: Derived) {
     const head = isPassKind(m) && !isPassKind(prev);
     const base: Base = { id: m.id, mt: isPassKind(m) && !head ? '-8px' : '0', time: hm(m.t) };
 
-    if (m.kind === 'person') return { ...base, type: 'person', who: m.who, initials: m.initials, text: m.text };
-    if (m.kind === 'deploy') return { ...base, type: 'deploy', status: m.status, ver: m.ver, detail: m.detail };
+    if (m.kind === 'person') return { ...base, type: 'person', who: m.who, initials: m.initials, avatar: m.avatar, text: m.text };
+    if (m.kind === 'deploy') return { ...base, type: 'deploy', status: m.status, ver: m.ver, detail: m.detail, who: m.who || me().short };
 
     const pass = { ...base, type: 'pass' as const, showHead: head };
 

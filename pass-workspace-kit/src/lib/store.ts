@@ -7,6 +7,7 @@ import { useMockSite } from './engine/mock-site';
 import { createEngine } from './engine';
 import type { LogSrc, Mode, Tab, WorkspaceState } from './engine/types';
 import { focus, scrollPreviewTop } from './focus';
+import { useSession } from './session';
 
 export function fresh(now = Date.now()): WorkspaceState {
   return {
@@ -39,9 +40,27 @@ const saved = (s: WorkspaceState) => ({
   mockSite: useMockSite.getState(), // href and the page changes of the mock site
 });
 
+const STORAGE_KEY = 'pass-workspace-v1';
+
+/** Each signed-in person has their own saved workspace; the demo has the shared one. */
+function storageKey() {
+  const session = useSession.getState();
+  if (session.status !== 'in') return STORAGE_KEY;
+  const key = STORAGE_KEY + ':' + session.user.id;
+  try {
+    // A workspace from before sign-in existed goes to the first person who signs in here.
+    const old = localStorage.getItem(STORAGE_KEY);
+    if (old && !localStorage.getItem(key)) {
+      localStorage.setItem(key, old);
+      localStorage.removeItem(STORAGE_KEY);
+    }
+  } catch { /* blocked storage */ }
+  return key;
+}
+
 // Temporary: the workspace lives in this browser only, until the backend keeps it.
 export const useWorkspace = create<WorkspaceState>()(persist(() => fresh(), {
-  name: 'pass-workspace-v1',
+  name: STORAGE_KEY,
   storage: createJSONStorage(() => ({
     getItem: (k) => localStorage.getItem(k),
     // A full or blocked storage must not break the running request.
@@ -95,7 +114,7 @@ export const ui = {
   tick: () => set({ now: Date.now() }),
   rollbackPrev: () => { const p = get().deployments[1]; if (p) engine.rollback(p.v); },
   /** Load the saved workspace and carry on with its last request. localStorage is read synchronously. */
-  restore: () => { void useWorkspace.persist.rehydrate(); engine.resume(); },
+  restore: () => { useWorkspace.persist.setOptions({ name: storageKey() }); void useWorkspace.persist.rehydrate(); engine.resume(); },
   /** Stop timers and polling; the saved workspace stays. */
   leave: () => { engine.dispose(); set({ toast: null }); },
 };
