@@ -38,7 +38,7 @@ export type ResultVM = {
 /** chip text → what to submit (null: nothing) */
 export type ChipsVM = { label: string; items: { text: string; send?: string | null; act?: Action }[] };
 const ACTION: Record<Action, string> = {
-  versions: 'Open versions', edit: 'Edit request', update: 'Update the draft', restore: 'Try again', recheck: 'Check the site again',
+  versions: 'Open versions', edit: 'Edit request', update: 'Update the draft', restore: 'Try again', recheck: 'Check the site again', again: 'Run again',
 };
 
 type Base = { id: number; mt: string; time: string };
@@ -187,7 +187,8 @@ export function threadView(s: WorkspaceState, d: Derived) {
       ...pass,
       text: m.text,
       href: m.href,
-      chips: live && m.actions ? { label: '', items: m.actions.map((act) => ({ text: ACTION[act], act })) } : live && m.chips ? { label: '', items: m.chips.map((t) => ({ text: t, send: s.request ? s.request.text : null })) } : undefined,
+      chips: live && m.actions ? { label: '', items: m.actions.map((act) => ({ text: act === 'edit' && s.fixing.length && !s.ready ? 'Choose findings' : ACTION[act], act })) }
+        : live && m.chips ? { label: '', items: m.chips.map((t) => (s.fixing.length ? { text: t, act: 'again' as const } : { text: t, send: s.request ? s.request.text : null })) } : undefined,
     };
   });
 

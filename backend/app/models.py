@@ -1,6 +1,7 @@
 import enum
 import uuid
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import (
     BigInteger,
@@ -16,7 +17,7 @@ from sqlalchemy import (
     false,
     func,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -131,6 +132,7 @@ class Request(Base):
     runs: Mapped[list["AgentRun"]] = relationship(
         cascade="all, delete-orphan", order_by="AgentRun.created_at"
     )
+    fixes: Mapped[list["GeoFix"]] = relationship(viewonly=True, order_by="GeoFix.finding_id")
 
     @property
     def restore(self) -> bool:
@@ -139,6 +141,11 @@ class Request(Base):
     @property
     def merged(self) -> bool:
         return self.merged_at is not None
+
+    @property
+    def finding_ids(self) -> list[uuid.UUID]:
+        """What it is to fix of the GEO findings."""
+        return [fix.finding_id for fix in self.fixes]
 
     @property
     def run_url(self) -> str | None:
@@ -210,6 +217,83 @@ class Event(Base):
     text: Mapped[str] = mapped_column(Text, nullable=False)
 
     request: Mapped[Request] = relationship(back_populates="events")
+
+
+class GeoReport(Base):
+    """One look at a site: how AI search reads it (app/geo).
+
+    Kinds and statuses are plain strings, so that a new one needs no migration.
+    """
+
+    __tablename__ = "geo_reports"
+    __table_args__ = (Index("ix_geo_reports_site_id_created_at", "site_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    site_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sites.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)  # scan; later review and import
+    status: Mapped[str] = mapped_column(String(16), nullable=False)  # running, done or failed
+    # Only for reports that an agent writes: what it has read, and its run on GitHub.
+    commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    provider: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    model: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    run_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # What there is besides the findings, and room for more. For a scan: the address, every check with its result, and which
+    # crawlers are let in. See app/geo/reports.py.
+    data: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default="{}"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class GeoFinding(Base):
+    """A problem of the site. It stays the same row for as long as the reports keep finding it."""
+
+    __tablename__ = "geo_findings"
+    __table_args__ = (Index("ix_geo_findings_report_id", "report_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # The latest report that has something to say about it.
+    report_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("geo_reports.id", ondelete="CASCADE"), nullable=False
+    )
+    # By this a later report of the same kind knows it again. See Finding.key in app/geo/checks.py.
+    key: Mapped[str] = mapped_column(String(64), nullable=False)
+    check: Mapped[str] = mapped_column(String(32), nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)  # in the report
+    # title, places, why, fix, fixable_by and ask, as in app/geo/report.schema.json. A place that a scan
+    # has found has a `url` instead of a `file`.
+    data: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    # open, fixed or dismissed. That it is in a draft is not kept here: it follows from the requests that
+    # fix it, so it can't get stuck.
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="open", server_default="open"
+    )
+    answers: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)  # the owner's, to `ask`
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class GeoFix(Base):
+    """A request that is to fix a finding. There can be several: a draft may be left and done again."""
+
+    __tablename__ = "geo_fixes"
+
+    request_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("requests.id", ondelete="CASCADE"), primary_key=True
+    )
+    finding_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("geo_findings.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,
+    )
 
 
 class User(Base):

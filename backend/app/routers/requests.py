@@ -13,6 +13,7 @@ from app.agent_setup import can_run
 from app.auth import AuthError, check_origin, current_user
 from app.build_files import is_build_file
 from app.db import get_session
+from app.geo.reports import claim, refuse_foreign
 from app.github import GitHubError, client_for
 from app.models import (
     STOPPABLE,
@@ -147,8 +148,14 @@ async def create_request(
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> Request:
-    """Ask an agent for a change. 409 if its provider is not set up for the site."""
+    """Ask an agent for a change. 409 if its provider is not set up for the site.
+
+    With `finding_ids`: 404 unless all are of this site, 409 if one is gone or being fixed already.
+    """
     site = await own_site(session, body.site_id, user)
+    finding_ids = list(dict.fromkeys(body.finding_ids))
+    if finding_ids:
+        await refuse_foreign(session, site, finding_ids)
     await _require_agent(session, site, body.provider)
     await lock_site(session, site.id)
     await refuse_while_restoring(session, site.id)
@@ -166,6 +173,8 @@ async def create_request(
         )
     )
     session.add(_event(req.id, f"New request · “{text}”"))
+    if finding_ids:
+        await claim(session, site, req.id, finding_ids)
     await session.commit()
     jobs.start(req.id)
     return await load_request(session, req.id, user)

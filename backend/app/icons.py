@@ -1,15 +1,12 @@
 """The icon of a site: the one that browsers and search engines show for it.
 
-The address comes from a user, and it is this server that opens it. So it connects to public
-internet addresses only, also after a redirect, and tells a picture by its bytes, not by what the
-site calls it.
+The address comes from a user, and it is this server that opens it: see app/web.py. A picture is told
+by its bytes, not by what the site calls it.
 """
 import asyncio
 import base64
-import ipaddress
 import logging
 import re
-import socket
 import time
 from html.parser import HTMLParser
 from typing import NamedTuple
@@ -17,11 +14,12 @@ from urllib.parse import unquote_to_bytes
 
 import httpx
 
+from app import web
+
 logger = logging.getLogger("pass.icons")
 
 PAGE_LIMIT = 512 * 1024  # icons are named in the page's head
 ICON_LIMIT = 256 * 1024
-MAX_REDIRECTS = 5
 MAX_TRIES = 4  # icons of one page to try before /favicon.ico
 TIME_LIMIT = 10.0  # for everything together
 KEEP_FOUND = 24 * 3600
@@ -43,7 +41,7 @@ class NoIcon(Exception):
     """This address gives no icon, or must not be opened."""
 
 
-FAILURES = (NoIcon, httpx.HTTPError, httpx.InvalidURL, OSError, ValueError)
+FAILURES = (NoIcon, *web.FAILURES)
 
 # In memory only: address → (when to look again, what was found).
 _kept: dict[str, tuple[float, Icon | None]] = {}
@@ -74,6 +72,8 @@ async def _find(url: str) -> Icon | None:
             page, html = await _read(client, page, PAGE_LIMIT, cut=True)
             # In a thread: a huge or broken page must not hold up everyone else.
             links = await asyncio.to_thread(icon_links, html.decode("utf-8", "replace"))
+        except web.Unreadable as exc:
+            page = exc.url or page
         except FAILURES:
             pass  # a site that refuses the page may still give its /favicon.ico
         for link in [*links[:MAX_TRIES], "/favicon.ico"]:
@@ -99,65 +99,20 @@ def _http() -> httpx.AsyncClient:
         # Some sites have one icon for dark screens and one for light ones.
         "Sec-CH-Prefers-Color-Scheme": "dark",
     }
-    # Without the proxy settings of the environment: _public_ip decides where a connection goes.
+    # Without the proxy settings of the environment: app/web.py decides where a connection goes.
     return httpx.AsyncClient(timeout=6.0, headers=headers, trust_env=False)
-
-
-async def _addresses(host: str) -> list[str]:
-    found = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    return [info[4][0] for info in found]
-
-
-def _is_public(address: str) -> bool:
-    ip = ipaddress.ip_address(address.split("%")[0])
-    if ip.version == 6:
-        if ip.ipv4_mapped:
-            ip = ip.ipv4_mapped
-        elif ip.sixtofour or ip.teredo or ip not in ipaddress.ip_network("2000::/3"):
-            return False  # these may lead to an IPv4 address inside
-    return ip.is_global and not ip.is_multicast
-
-
-async def _public_ip(host: str) -> str:
-    """Where to connect. The caller uses exactly this address, so DNS can't change its mind."""
-    addresses = await _addresses(host)
-    if not addresses or not all(map(_is_public, addresses)):
-        raise NoIcon(host)
-    return next((a for a in addresses if ":" not in a), addresses[0])
 
 
 async def _read(
     client: httpx.AsyncClient, url: httpx.URL, limit: int, *, cut: bool = False
 ) -> tuple[httpx.URL, bytes]:
     """The final address and what it answers. More than `limit` is an error, or left out (`cut`)."""
-    for _ in range(MAX_REDIRECTS + 1):
-        if url.scheme not in ("http", "https") or not url.host:
-            raise NoIcon(url.scheme)
-        host = url.raw_host.decode("ascii")
-        request = client.build_request(
-            "GET",
-            url.copy_with(host=await _public_ip(host), userinfo=b""),
-            headers={"Host": url.netloc.decode("ascii")},
-            extensions={"sni_hostname": host},  # the certificate is checked against the name
-        )
-        response = await client.send(request, stream=True)
-        try:
-            if response.has_redirect_location:
-                url = url.join(response.headers["location"])
-                continue
-            if response.status_code != 200:
-                raise NoIcon(f"HTTP {response.status_code}")
-            body = bytearray()
-            async for chunk in response.aiter_bytes():
-                body += chunk
-                if len(body) > limit:
-                    if not cut:
-                        raise NoIcon("too big")
-                    break
-            return url, bytes(body[:limit])
-        finally:
-            await response.aclose()
-    raise NoIcon("too many redirects")
+    answer = await web.fetch(client, url, limit)
+    if answer.status != 200:
+        raise NoIcon(f"HTTP {answer.status}")
+    if answer.cut and not cut:
+        raise NoIcon("too big")
+    return answer.url, answer.body
 
 
 def _inline(link: str) -> bytes:
@@ -204,7 +159,10 @@ def _rank(link: dict[str, str]) -> tuple:
 def icon_links(html: str) -> list[str]:
     """Addresses of the page's icons, the best one first."""
     head = _Head()
-    head.feed(html)
+    try:
+        head.feed(html)
+    except AssertionError:
+        pass  # Python's parser gives up at “<![x]>”. What came before it counts
     links = [link["href"] for link in sorted(head.icons, key=_rank)]
     if not head.base:
         return links

@@ -27,6 +27,8 @@ export type ApiRequest = {
   restore: boolean;
   /** In the default branch. It is live only once the site was built with it. */
   merged: boolean;
+  /** The GEO findings that it is to fix. */
+  finding_ids: string[];
   created_at: string;
   events: ApiEvent[];
 };
@@ -108,6 +110,31 @@ export type ApiAgent = {
 /** An empty production_url means that the site has no address. */
 export type SiteInput = { installation_id: number; repo_id: number; production_url: string };
 
+/** A problem of the live site. Titles, addresses and quotes come from the site: plain text only. */
+export type ApiGeoFinding = {
+  id: string; check: string; severity: 'blocker' | 'important' | 'nice'; title: string;
+  places: { url: string; quote: string }[]; why: string; fix: string;
+  /** `owner`: no change to the site's files would help. */
+  fixable_by: 'agent' | 'needs_facts' | 'owner';
+  /** What became of it. `merged`: but the site was not built with it. `published`: but not checked since. */
+  state: 'open' | 'working' | 'shipping' | 'draft' | 'merged' | 'published';
+  /** The request that has it. */
+  request_id: string | null;
+  can_fix: boolean;
+};
+export type ApiGeoCheck = { check: string; status: 'passed' | 'failed' | 'unknown'; /** Why it is unknown, or what else there is to say. */ note: string };
+/** How AI search reads the live site, as the last check found it. */
+export type ApiGeo = {
+  address: string | null; running: boolean;
+  /** Why the last check gave nothing. */
+  error: string | null;
+  scan: {
+    checked_at: string; address: string; pages: number; checks: ApiGeoCheck[]; findings: ApiGeoFinding[];
+    /** Crawlers that are not about search: whether to let them in is up to the owner. */
+    bots: { name: string; use: 'training' | 'gemini'; allowed: boolean }[];
+  } | null;
+};
+
 export type ApiFileChange = { filename: string; additions: number; deletions: number; patch: string | null; /** It decides how the site is built. */ build: boolean };
 
 export const client = {
@@ -126,7 +153,8 @@ export const client = {
   /** Says that the secret is there. The secret itself never goes to Pass. */
   confirmKey: (siteId: string, key: { provider: string; auth: string }) => call<ApiAgent>('/sites/' + encodeURIComponent(siteId) + '/agent/confirm', { method: 'POST', body: JSON.stringify(key) }),
   listRequests: (siteId: string) => call<ApiSummary[]>('/requests?site_id=' + encodeURIComponent(siteId)),
-  createRequest: (siteId: string, text: string, choice: Choice) => call<ApiRequest>('/requests', { method: 'POST', body: JSON.stringify({ site_id: siteId, text, ...choice }) }),
+  /** `findings`: ids of what the last GEO check found and this is to fix. */
+  createRequest: (siteId: string, text: string, choice: Choice, findings: string[] = []) => call<ApiRequest>('/requests', { method: 'POST', body: JSON.stringify({ site_id: siteId, text, ...choice, ...(findings.length ? { finding_ids: findings } : {}) }) }),
   getRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id)),
   getDraft: (id: string) => call<ApiDraft>('/requests/' + encodeURIComponent(id) + '/draft'),
   /** `seen`: the site that the person knows of, when it has changed since the preview. */
@@ -137,5 +165,8 @@ export const client = {
   planRestore: (siteId: string, to: string | null) => call<ApiRestorePlan>('/sites/' + encodeURIComponent(siteId) + '/restore' + (to ? '?to=' + encodeURIComponent(to) : '')),
   restore: (siteId: string, to: string | null, head: string) => call<ApiRequest>('/sites/' + encodeURIComponent(siteId) + '/restore', { method: 'POST', body: JSON.stringify({ to, head }) }),
   stopRequest: (id: string) => call<ApiRequest>('/requests/' + encodeURIComponent(id) + '/stop', { method: 'POST' }),
+  getGeo: (siteId: string) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo'),
+  /** Read the live site now. It goes on in the backend: ask getGeo while `running`. */
+  checkGeo: (siteId: string) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/check', { method: 'POST' }),
   getChanges: (id: string) => call<ApiFileChange[]>('/requests/' + encodeURIComponent(id) + '/changes'),
 };

@@ -17,7 +17,7 @@ from app.auth import AuthError, GitHubLoginRequired
 from app.config import get_settings
 from app.db import engine
 from app.github import GitHubError
-from app.routers import auth, health, requests, sites
+from app.routers import auth, geo, health, requests, sites
 
 logger = logging.getLogger("pass.api")
 
@@ -79,6 +79,7 @@ app.add_middleware(
 app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(sites.router)
+app.include_router(geo.router)
 app.include_router(requests.router)
 
 

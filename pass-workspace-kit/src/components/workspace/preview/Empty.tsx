@@ -1,5 +1,5 @@
 import type { ComponentProps, CSSProperties, ReactNode } from 'react';
-import { Container, FileDiff } from '../icons';
+import { Check, Container, FileDiff, Globe } from '../icons';
 
 // The stack is 208 wide and 88 high: two cards look out from behind the front one, by 12 each.
 const BACK = 'absolute rounded-t-[10px] border border-b-0 ';
@@ -34,6 +34,14 @@ const INSIDE = {
   logs: (
     <div className="h-full px-[16px] flex flex-col justify-center gap-[7px]">
       {[118, 84, 102].map((w) => <span key={w} className="flex gap-[12px]"><Bar w={24} h={6} className="bg-[#161616]" /><Bar w={w} h={6} /></span>)}
+    </div>
+  ),
+  geo: (
+    <div className="h-full px-[16px] flex items-center gap-[12px]">
+      <Tile><Globe size={16} /></Tile>
+      <span className="flex flex-col gap-[6px]">
+        {[88, 64].map((w) => <span key={w} className="flex items-center gap-[8px]"><Check size={10} sw={3} className="text-ok/40" /><Bar w={w} /></span>)}
+      </span>
     </div>
   ),
 };

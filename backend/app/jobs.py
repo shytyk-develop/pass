@@ -17,6 +17,7 @@ from typing import Any
 from sqlalchemy import func, or_, select, update
 
 from app.db import SessionLocal
+from app.geo import reports
 from app.models import UNFINISHED, Request, RequestStatus
 from app.worker import run_request_job, run_ship_job
 
@@ -45,6 +46,11 @@ def start(request_id: uuid.UUID) -> None:
     _spawn(run(request_id))
 
 
+def check_site(report_id: uuid.UUID, again: bool = False) -> None:
+    """Read the live site for a GEO report that was just started (app/geo/reports.py)."""
+    _spawn(reports.run(report_id, again))
+
+
 async def run(request_id: uuid.UUID) -> None:
     me = uuid.uuid4()
     if not await _claim(request_id, me):
@@ -52,20 +58,38 @@ async def run(request_id: uuid.UUID) -> None:
     work = asyncio.create_task(_work(request_id))
     renewal = asyncio.create_task(_keep_claim(request_id, me, work))
     try:
-        await work
+        shipped = await work
     finally:
         renewal.cancel()
         # Also when this server shuts down: the next one then need not wait for the deadline.
         await _update_claim(request_id, me, watched_by=None, watched_until=None)
+    if shipped:  # and not before the claim is given up: Approve can be pressed again at once
+        await _check_again(request_id)
 
 
-async def _work(request_id: uuid.UUID) -> None:
+async def _work(request_id: uuid.UUID) -> bool:
+    """Whether it was about publishing."""
     async with SessionLocal() as session:
         status = await session.scalar(select(Request.status).where(Request.id == request_id))
     if status == RequestStatus.deploying:
         await run_ship_job(request_id)
-    else:
-        await run_request_job(request_id)
+        return True
+    await run_request_job(request_id)
+    return False
+
+
+async def _check_again(request_id: uuid.UUID) -> None:
+    """A change went live, so what the last GEO check said may be over. The request itself is done:
+    whatever happens here, it stays live."""
+    try:
+        async with SessionLocal() as session:
+            site_id = await session.scalar(select(Request.site_id).where(Request.id == request_id))
+            report_id = site_id and await reports.start_again(session, site_id)
+        if report_id:
+            check_site(report_id, again=True)
+    except Exception:
+        # Opening the GEO window tries once more.
+        logger.exception("No new check after request %s", request_id)
 
 
 async def _claim(request_id: uuid.UUID, me: uuid.UUID) -> bool:

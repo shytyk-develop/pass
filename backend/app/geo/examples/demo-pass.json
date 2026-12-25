@@ -1,0 +1,122 @@
+{
+  "version": 1,
+  "summary": "The site says that something can be bought, but not what it is: the text is still the template’s. Real product facts and a real company name are missing most.",
+  "understood": {
+    "who": null,
+    "what": null,
+    "for_whom": null,
+    "where": null,
+    "price": null
+  },
+  "findings": [
+    {
+      "check": "placeholder",
+      "severity": "blocker",
+      "title": "Template text is still on the page",
+      "places": [
+        {
+          "file": "content/site.ts",
+          "quote": "Use this paragraph to say what the product is and who it is for. Two sentences are enough."
+        },
+        {
+          "file": "content/site.ts",
+          "quote": "00.0 × 00.0 × 0.0 mm"
+        },
+        {
+          "file": "content/site.ts",
+          "quote": "Company name, street address, city, country."
+        }
+      ],
+      "why": "An assistant would describe the instructions of the template instead of the product.",
+      "fix": "Replace the placeholders with facts about the product, its specs and the company. Remove what does not apply.",
+      "fixable_by": "needs_facts",
+      "ask": [
+        "What is the product and who is it for?",
+        "What are its size, weight and warranty?",
+        "What are the company’s name and address?"
+      ]
+    },
+    {
+      "check": "titles",
+      "severity": "important",
+      "title": "The search title is only “Product”",
+      "places": [
+        {
+          "file": "content/site.ts",
+          "quote": "seoTitle: \"Product\""
+        },
+        {
+          "file": "content/site.ts",
+          "quote": "A short description of the product for search results."
+        }
+      ],
+      "why": "The title is the first thing a search engine or an assistant reads about the page.",
+      "fix": "The title names the product, and the description says what it is and for whom.",
+      "fixable_by": "needs_facts",
+      "ask": [
+        "What is the product called?"
+      ]
+    },
+    {
+      "check": "questions",
+      "severity": "important",
+      "title": "The questions have no real answers",
+      "places": [
+        {
+          "file": "content/site.ts",
+          "quote": "Write the usual number of days and what can change it."
+        },
+        {
+          "file": "content/site.ts",
+          "quote": "Write the return period and who pays for shipping."
+        }
+      ],
+      "why": "Delivery and returns are what people ask before they buy.",
+      "fix": "Each answer starts with the direct answer and then names the condition.",
+      "fixable_by": "needs_facts",
+      "ask": [
+        "How long does delivery take?",
+        "How long can it be returned, and who pays for shipping?"
+      ]
+    },
+    {
+      "check": "vague_claims",
+      "severity": "important",
+      "title": "“Faster than before” has nothing to back it",
+      "places": [
+        {
+          "file": "content/site.ts",
+          "quote": "Faster than before"
+        }
+      ],
+      "why": "An assistant can’t repeat a comparison without knowing what is compared.",
+      "fix": "Say what was measured, against what, and link the source. Otherwise remove the number.",
+      "fixable_by": "needs_facts",
+      "ask": [
+        "Faster than what, and how was it measured?"
+      ]
+    },
+    {
+      "check": "headings",
+      "severity": "nice",
+      "title": "Headings don’t name the product or the topic",
+      "places": [
+        {
+          "file": "content/site.ts",
+          "quote": "Show how it works."
+        },
+        {
+          "file": "content/site.ts",
+          "quote": "Tell the longer story."
+        }
+      ],
+      "why": "A section that is read on its own does not say what it is about.",
+      "fix": "Each heading says what the section tells about the product.",
+      "fixable_by": "needs_facts",
+      "ask": [
+        "What is the main feature, and what is the story in one sentence?"
+      ]
+    }
+  ],
+  "questions_to_test": []
+}

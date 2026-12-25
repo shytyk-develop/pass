@@ -1,18 +1,20 @@
 'use client';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { AnimatePresence, animate, motion, useMotionValue, useReducedMotion, useTransform } from 'motion/react';
+import { ENGINE } from '@/lib/config';
 import type { Panel } from '@/lib/engine/types';
 import { useNow } from '@/lib/now';
 import { ui, useWorkspace } from '@/lib/store';
 import { useView } from '@/lib/view';
 import { elapsed } from '@/lib/view/activity';
 import { dockView, type Cell, type CellState } from '@/lib/view/dock';
-import { Chevron, Close, Dock as Screen, Lines, Pencil, Spinner, Tag, Terminal } from '../icons';
+import { Chevron, Close, Dock as Screen, Globe, Lines, Pencil, Spinner, Tag, Terminal } from '../icons';
 import { Swap } from '../Swap';
 import { AgentWindow } from './AgentWindow';
 import { BlockLight } from './Blocks';
 import { ChangesWindow } from './ChangesWindow';
 import { DeploysWindow } from './DeploysWindow';
+import { GeoWindow } from './GeoWindow';
 import { LogsWindow } from './LogsWindow';
 import { PreviewWindow } from './PreviewWindow';
 
@@ -26,9 +28,21 @@ const GROWS = REST - OPEN;
 export const DOCK_ROOM = REST + BAR + 12;
 
 const WINDOW: Record<Panel, ReactNode> = {
-  agent: <AgentWindow />, changes: <ChangesWindow />, preview: <PreviewWindow />, deploys: <DeploysWindow />, logs: <LogsWindow />,
+  agent: <AgentWindow />, changes: <ChangesWindow />, preview: <PreviewWindow />, deploys: <DeploysWindow />, logs: <LogsWindow />, geo: <GeoWindow />,
 };
-const ICON: Record<Panel, typeof Lines> = { agent: Terminal, changes: Pencil, preview: Screen, deploys: Tag, logs: Lines };
+const ICON: Record<Panel, typeof Lines> = { agent: Terminal, changes: Pencil, preview: Screen, deploys: Tag, logs: Lines, geo: Globe };
+
+/**
+ * From which width of the panel a cell shows its name, its state and the long names, and how wide each one is: in the
+ * share of what it needs, measured in the real font. The demo has a cell less.
+ */
+const FIT = ENGINE === 'api' ? {
+  state: '@min-[584px]/dock:flex', long: 'hidden @min-[640px]/dock:inline', short: '@min-[640px]/dock:hidden', caption: 'hidden @min-[335px]/dock:block',
+  row: 'gap-[4px] @min-[584px]/dock:gap-[6px] grid-cols-6 @min-[540px]/dock:grid-cols-[71fr_89fr_84fr_85fr_64fr_61fr] @min-[584px]/dock:grid-cols-[71fr_89fr_84fr_98fr_68fr_90fr] @min-[640px]/dock:grid-cols-[71fr_89fr_84fr_117fr_68fr_90fr] @min-[700px]/dock:grid-cols-[89fr_107fr_102fr_135fr_82fr_90fr]',
+} : {
+  state: '@min-[575px]/dock:flex', long: '', short: 'hidden', caption: '',
+  row: 'gap-[4px] @min-[575px]/dock:gap-[6px] grid-cols-5 @min-[540px]/dock:grid-cols-[1.2fr_0.95fr_0.95fr_1.25fr_0.8fr]',
+};
 
 const DOT: Record<CellState, string> = {
   idle: '#4a4a4a', run: 'var(--accent)', stream: 'var(--accent)', you: 'var(--accent)', ok: 'var(--ok)', warn: 'var(--warn)', bad: 'var(--danger)',
@@ -68,15 +82,15 @@ function CellButton({ cell, open, bind }: { cell: Cell; open: boolean; bind: (el
     >
       {/* The state line goes first when it gets tight, then the names move under icons. */}
       <span className="hidden @min-[540px]/dock:block">
-        <span className="flex items-center gap-[6px] text-[13px] leading-[18px] font-medium"><Sign state={state} /><span className="min-w-0 truncate">{cell.label}</span><span className="dock-chevron hidden @min-[700px]/dock:block ml-auto"><Chevron size={12} sw={2.2} /></span></span>
-        <span className="ease hidden @min-[575px]/dock:flex min-w-0 mt-[2px] pl-[2px] text-[12px] leading-[16px] whitespace-nowrap" style={{ color: TEXT[state] ?? 'var(--muted)' }}>
+        <span className="flex items-center gap-[6px] text-[13px] leading-[18px] font-medium"><Sign state={state} /><span className="min-w-0 truncate"><span className={FIT.long}>{cell.label}</span><span className={FIT.short}>{cell.short}</span></span><span className="dock-chevron hidden @min-[700px]/dock:block ml-auto"><Chevron size={12} sw={2.2} /></span></span>
+        <span className={'ease hidden min-w-0 mt-[2px] pl-[2px] text-[12px] leading-[16px] whitespace-nowrap ' + FIT.state} style={{ color: TEXT[state] ?? 'var(--muted)' }}>
           <Swap text={value} className="swap-line" />
           {time && <span className="flex-none whitespace-pre tabular-nums">{time}</span>}
         </span>
       </span>
       <span className="@min-[540px]/dock:hidden flex flex-col items-center gap-[4px] text-[10px] @min-[380px]/dock:text-[11px] leading-[14px]">
         <span className="relative"><Icon size={17} sw={1.8} /><span className="absolute -top-[3px] -right-[8px]"><Dot state={state} /></span></span>
-        <span className="max-w-full truncate">{cell.short}</span>
+        <span className={'max-w-full truncate ' + FIT.caption}>{cell.short}</span>
       </span>
     </button>
   );
@@ -153,7 +167,7 @@ export function DockBar() {
       </motion.div>
       <div
         role="group" aria-label="Status" style={{ left: REST, right: REST, bottom: REST, height: BAR }}
-        className="dock-row absolute p-[8px] grid gap-[4px] @min-[575px]/dock:gap-[6px] grid-cols-5 @min-[540px]/dock:grid-cols-[1.2fr_0.95fr_0.95fr_1.25fr_0.8fr]"
+        className={'dock-row absolute p-[8px] grid ' + FIT.row}
       >
         {cells.map((c) => <CellButton key={c.key} cell={c} open={panel === c.key} bind={(el) => { buttons.current[c.key] = el; }} />)}
       </div>

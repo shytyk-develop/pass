@@ -85,6 +85,8 @@ export const FileIcon = (p: P) => <Stroke d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 
 export const SearchStep = (p: P) => <Stroke d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-4.3-4.3" {...p} />;
 export const Warn = (p: P) => <Stroke d="M12 3 2 21h20zM12 10v5M12 18h.01" {...p} />;
 export const Terminal = (p: P) => <Stroke d="m4 17 6-6-6-6M12 19h8" {...p} />;
+/** The whole internet, and with it those who read a site for their answers. */
+export const Globe = (p: P) => <Stroke d={['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M3 12h18', 'M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9s1.3-6.4 3.8-9z']} {...p} />;
 export const Lines = (p: P) => <Stroke d="M4 6h16M4 12h10M4 18h13" {...p} />;
 export const Revert = (p: P) => <Stroke d={['M3 12a9 9 0 1 0 3-6.7L3 8', 'M3 3v5h5']} {...p} />;
 export const ArrowUp = (p: P) => <Stroke d="M12 19V5M5 12l7-7 7 7" {...p} />;

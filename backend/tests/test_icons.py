@@ -5,7 +5,9 @@ import httpx
 import pytest
 
 from app import icons
+from app import web as app_web
 from tests.conftest import log_in, repo
+from tests.fake_web import PUBLIC, Body, FakeWeb
 from tests.test_sites import connect, switch_user, two_people  # noqa: F401
 
 pytestmark = pytest.mark.anyio
@@ -13,39 +15,12 @@ pytestmark = pytest.mark.anyio
 PNG = b"\x89PNG\r\n\x1a\n" + b"pixels"
 ICO = b"\x00\x00\x01\x00" + b"pixels"
 SVG = b'<?xml version="1.0"?>\n<!-- a mark -->\n<svg xmlns="http://www.w3.org/2000/svg"/>'
-PUBLIC = "93.184.216.34"
-
-
-class FakeWeb:
-    """Sites on the internet: `https://host/path` → what it answers."""
-
-    def __init__(self) -> None:
-        self.pages: dict[str, httpx.Response | bytes | str] = {}
-        self.dns: dict[str, list[str]] = {}
-        self.opened: list[str] = []
-
-    async def addresses(self, host: str) -> list[str]:
-        return self.dns.get(host, [PUBLIC])
-
-    async def __call__(self, request: httpx.Request) -> httpx.Response:
-        # The connection goes to the address that was checked, under the site's own name.
-        host = request.headers["host"]
-        name = request.extensions["sni_hostname"]
-        assert request.url.host in self.dns.get(name, [PUBLIC])
-        address = f"{request.url.scheme}://{host}{request.url.raw_path.decode()}"
-        self.opened.append(address)
-        answer = self.pages.get(address, httpx.Response(404))
-        if isinstance(answer, Exception):
-            raise answer
-        if isinstance(answer, httpx.Response):
-            return answer
-        return httpx.Response(200, content=answer)
 
 
 @pytest.fixture
 def web(monkeypatch) -> FakeWeb:
     fake = FakeWeb()
-    monkeypatch.setattr(icons, "_addresses", fake.addresses)
+    monkeypatch.setattr(app_web, "_addresses", fake.addresses)
     monkeypatch.setattr(
         icons, "_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(fake))
     )
@@ -149,6 +124,28 @@ async def test_where_an_icon_can_be(web):
     assert await icons.site_icon("http://port.example:8080/a") == (PNG, "image/png")
 
 
+@pytest.mark.parametrize("encoding", ["none", "UTF-8", "binary", "identity"])
+async def test_a_header_that_names_no_compression(web, encoding):
+    headers = {"content-encoding": encoding}
+    web.pages["https://odd.example/"] = httpx.Response(200, headers=headers, stream=Body(b"<link rel=icon href=/i.png>"))
+    web.pages["https://odd.example/i.png"] = httpx.Response(200, headers=headers, stream=Body(PNG))
+    assert await icons.site_icon("https://odd.example") == (PNG, "image/png")
+
+
+async def test_a_page_that_cannot_be_unpacked(web):
+    """Its final address is known all the same, and /favicon.ico is looked for there."""
+    web.pages["https://br.example/"] = httpx.Response(302, headers={"location": "https://www.br.example/"})
+    web.pages["https://www.br.example/"] = httpx.Response(200, headers={"content-encoding": "br"}, stream=Body(b"\x0b"))
+    web.pages["https://www.br.example/favicon.ico"] = ICO
+    assert await icons.site_icon("https://br.example") == (ICO, "image/x-icon")
+
+
+async def test_a_page_that_python_does_not_understand(web):
+    web.pages["https://bad.example/"] = '<link rel="icon" href="/i.png"><![x]>'
+    web.pages["https://bad.example/i.png"] = PNG
+    assert await icons.site_icon("https://bad.example") == (PNG, "image/png")
+
+
 async def test_limits(web, monkeypatch):
     web.pages["https://big.example/favicon.ico"] = ICO + b"0" * icons.ICON_LIMIT
     web.pages["https://loop.example/"] = web.pages["https://loop.example/favicon.ico"] = (
@@ -163,7 +160,7 @@ async def test_limits(web, monkeypatch):
     async def slow(host):
         await asyncio.sleep(5)
 
-    monkeypatch.setattr(icons, "_addresses", slow)
+    monkeypatch.setattr(app_web, "_addresses", slow)
     monkeypatch.setattr(icons, "TIME_LIMIT", 0.05)
     assert await icons.site_icon("https://slow.example") is None
 
@@ -195,4 +192,4 @@ async def test_nothing_inside_our_network_is_opened(web, address):
     for name in "abc":
         assert await icons.site_icon(f"https://{name}.example") is None
     assert not any("inside" in address for address in web.opened)
-    assert icons._is_public(PUBLIC) and icons._is_public("2606:4700::1111")
+    assert app_web.is_public(PUBLIC) and app_web.is_public("2606:4700::1111")

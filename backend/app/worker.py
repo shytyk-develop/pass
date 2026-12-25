@@ -34,6 +34,7 @@ from app.claude_run import (
     why_failed,
 )
 from app.db import SessionLocal
+from app.geo.fix import with_findings
 from app.github import GitHubClient, GitHubError, client_for
 from app.models import AgentRun, Event, Request, RequestStatus, Site
 from app.providers import CLAUDE, agent_name
@@ -234,12 +235,12 @@ async def _check_stop(session: AsyncSession, run: AgentRun) -> None:
 
 
 async def _task(
-    session: AsyncSession, gh: GitHubClient, req: Request, runs: list[AgentRun], base: str
+    session: AsyncSession, gh: GitHubClient, req: Request, runs: list[AgentRun], site: Site
 ) -> str:
-    """What the agent is told, with what it needs to know about earlier changes."""
-    task = task_for(req, runs)
+    """What the agent is told, with what it needs to know about findings and earlier changes."""
+    task = await with_findings(session, task_for(req, runs), req.id, site, later=len(runs) > 1)
     if runs[-1].updates_draft:
-        return task + await draft_reference(gh, task, base, req.draft_sha)
+        return task + await draft_reference(gh, task, site.default_branch, req.draft_sha)
     if len(runs) > 1:
         return task
     try:
@@ -328,7 +329,7 @@ async def _start_run(session: AsyncSession, gh: GitHubClient, req: Request, site
             if found:
                 details = {"workflow_run_id": found["id"], "html_url": found["html_url"]}
                 break
-        task = task or await _task(session, gh, req, runs, base)
+        task = task or await _task(session, gh, req, runs, site)
         await _check_stop(session, run)
         run.dispatched_at = _now()
         if run.model is None:  # queued before Pass was updated

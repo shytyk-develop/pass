@@ -17,7 +17,7 @@ import { me, useSession } from '../session';
 import { siteLabel, targetNamed, versionsOf } from '../site';
 import { derive } from '../view/derive';
 import {
-  client, ApiError, type ApiAgent, type ApiEvent, type ApiFileChange, type ApiRequest, type ApiRestorePlan, type ApiRun, type ApiSite, type ApiSummary, type SiteInput,
+  client, ApiError, type ApiAgent, type ApiEvent, type ApiFileChange, type ApiGeo, type ApiRequest, type ApiRestorePlan, type ApiRun, type ApiSite, type ApiSummary, type SiteInput,
 } from './client';
 import { idleChecks } from './data';
 import { createLiveEngine, type StoreApi } from './live';
@@ -26,6 +26,8 @@ import type { Action, Deployment, DiffHunk, DiffSign, Engine, LogLevel, Stage, S
 const POLL_MS = 1000;
 /** For a request picked up on the way, polls that bring nothing new are spaced out up to this. */
 const MAX_POLL_MS = 10_000;
+/** How often to ask while the live site is being read. */
+const GEO_POLL_MS = 2_000;
 /** Consecutive failed polls before the request is reported as lost. */
 const MAX_POLL_ERRORS = 5;
 const FINISHED = new Set(['review', 'live', 'failed', 'stopped', 'unchanged']);
@@ -59,6 +61,8 @@ type Job = {
   revision: boolean;
   /** Who it was given to; null for a request from before Claude. */
   run: ApiRun | null;
+  /** GEO findings that it is to fix. */
+  findings: string[];
   id: string | null;
   seen: Set<string>;
   thoughts: string[];
@@ -85,7 +89,7 @@ type Job = {
 };
 
 const newJob = (text: string, more: Partial<Job> = {}): Job => ({
-  text, revision: false, run: null, id: null, seen: new Set(), thoughts: [], cardId: null, started: false, file: '', edited: false,
+  text, revision: false, run: null, findings: [], id: null, seen: new Set(), thoughts: [], cardId: null, started: false, file: '', edited: false,
   workFrom: null, worked: false, noChanges: false, sent: null, errors: 0, shipping: false, resumed: false, delay: POLL_MS, ...more,
 });
 
@@ -119,7 +123,7 @@ const TURN_MS = 600;
 const blank = (): Partial<WorkspaceState> => ({
   messages: [], cards: [], logs: [], history: [], request: null, openId: null, draft: '', splitting: false,
   shipping: false, ship: 'idle', ready: false, awaiting: null, stopped: false, mode: 'live', previewUrl: null, toast: null, open: {}, fit: null, sure: false, restore: null,
-  logOpen: null, checks: idleChecks(), phase: null, offerAgent: false,
+  logOpen: null, checks: idleChecks(), phase: null, offerAgent: false, fixing: [],
 });
 
 /** What the site's history says about its live versions. */
@@ -149,7 +153,7 @@ const screenOf = (s: WorkspaceState): Partial<WorkspaceState> => ({
   messages: s.messages, cards: s.cards, logs: s.logs, history: s.history, request: s.request, openId: s.openId, draft: s.draft,
   splitting: s.splitting, shipping: s.shipping, ship: s.shipping ? 'busy' : 'idle', ready: s.ready, awaiting: s.awaiting, stopped: s.stopped,
   mode: s.mode, previewUrl: s.previewUrl, open: s.open, checks: s.checks, phase: s.phase, offerAgent: s.offerAgent, worker: s.worker,
-  fit: s.fit, sure: s.sure, restore: s.restore,
+  fit: s.fit, sure: s.sure, restore: s.restore, fixing: s.fixing,
 });
 
 /** The same news about a request. */
@@ -183,6 +187,14 @@ export type ApiEngine = Engine & {
   pickEffort(effort: string): void;
   /** Look at the agents' setup on the open site, or take its next step. The answer is in the store too; null: it failed. */
   askAgent(what?: AgentStep | KeySaid): Promise<ApiAgent | null>;
+  /** Read what is known about how AI search reads the open site. */
+  askGeo(): Promise<void>;
+  /** Have the live site checked now. Throws with a reason to show. */
+  checkGeo(): Promise<void>;
+  /** Have findings fixed, always in a new request. `text` is what the chat shows. */
+  fixFindings(ids: string[], text: string): void;
+  /** The request on screen once more, with the findings that it was to fix. */
+  runAgain(): void;
   /** What going back to a version undoes. Throws with a reason to show. */
   planRestore(to: string | null): Promise<ApiRestorePlan>;
   /** Go back to it, as confirmed. Returns what shows it on screen. */
@@ -265,6 +277,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
   const left = new Map<string, Left>();
   const lists = new Map<string, ApiSummary[]>();
   const agents = new Map<string, ApiAgent>();
+  const geos = new Map<string, ApiGeo>();
   const versions = new Map<string, number>();
   const seen = new Map<string, ApiRequest>();
   const diffs = new Map<string, ApiFileChange[]>();
@@ -274,7 +287,9 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     const known = versions.get(siteId);
     if (known != null && v <= known) return;
     versions.set(siteId, v);
-    if (known != null) set((s) => ({ reloads: { ...s.reloads, [siteId]: (s.reloads[siteId] ?? 0) + 1 } }));
+    if (known == null) return;
+    set((s) => ({ reloads: { ...s.reloads, [siteId]: (s.reloads[siteId] ?? 0) + 1 } }));
+    if (siteId === get().siteId) void askGeo(); // whatever went live, the site is checked after it
   };
   /** The history of a site, as the backend has just told it. */
   const learn = (siteId: string, requests: ApiSummary[]) => {
@@ -298,6 +313,9 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
   /** Answers about the setup: a slow one must not replace a newer one. */
   let agentTurn = 0;
   let agentBusy = false;
+  /** The same for the GEO check, and when to ask about it again. */
+  let geoTurn = 0;
+  let geoTimer: ReturnType<typeof setTimeout> | undefined;
   /** The finished job whose draft is under review: what Approve ships. */
   let draft: Job | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -308,7 +326,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     if (timer) { clearTimeout(timer); timer = null; }
   };
 
-  const fail = (j: Job, text: string) => {
+  const fail = (j: Job, text: string, actions?: Action[]) => {
     if (job !== j) return;
     drop();
     if (j.shipping) {
@@ -317,7 +335,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
       return;
     }
     set({ phase: 'failed' });
-    live.ingest({ type: 'failed', text, keepDraft: j.revision });
+    live.ingest({ type: 'failed', text, keepDraft: j.revision, actions });
     if (j.revision) draft = j;
   };
 
@@ -438,6 +456,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
       if (last && gaveUp(last)) draftKept(j, r, last); else draftReady(j, r);
     }
     void refresh();
+    void askGeo(); // findings go along with their request, and a change that went live is checked
     void checkFit();
     if (!j.shipping && get().stopped) void askAgent().then(() => { if (get().stopped && get().phase === 'failed') offer(); });
     else if (j.revision) void askAgent();
@@ -597,6 +616,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
       if (!r || r.stopping) await new Promise((next) => setTimeout(next, POLL_MS));
     }
     void refresh();
+    void askGeo();
     const last = r && inOrder(r).reverse().find((e) => gaveUp(e) || DRAFT_DONE.test(e.text));
     const asShown = !!last && last.text === 'Stopped';
     // It had ended by itself just before, or Stop did not get through: show what is really there.
@@ -622,7 +642,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     let phase: 'work' | 'ready' | 'shipping' | 'live' = 'work';
     let merged = false;
     let kept = false; // a draft is there, and the work is a change to it
-    set({ phase: r.status });
+    set({ phase: r.status, fixing: r.finding_ids });
     try {
       clock = Date.parse(r.created_at);
       set({ reqId: Math.max(0, requests.length - 1 - requests.findIndex((x) => x.id === r.id)) });
@@ -807,6 +827,49 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     }
   }
 
+  /** Put the answer on screen, and ask again for as long as the site is being read. */
+  function showGeo(siteId: string, geo: ApiGeo) {
+    geos.set(siteId, geo);
+    if (siteId !== get().siteId) return;
+    set({ geo, geoError: '' });
+    clearTimeout(geoTimer);
+    if (geo.running) geoTimer = setTimeout(() => void askGeo(), GEO_POLL_MS);
+  }
+
+  async function askGeo() {
+    const { siteId } = get();
+    if (!siteId) return;
+    const n = ++geoTurn;
+    try {
+      const geo = await client.getGeo(siteId);
+      if (n === geoTurn) showGeo(siteId, geo);
+    } catch (err) {
+      if (n !== geoTurn) return;
+      set({ geoError: message(err) });
+      clearTimeout(geoTimer);
+      if (get().geo?.running) geoTimer = setTimeout(() => void askGeo(), MAX_POLL_MS);
+    }
+  }
+
+  async function checkGeo() {
+    const { siteId } = get();
+    if (!siteId) return;
+    const n = ++geoTurn; // an answer from before the press must not take “Checking” away again
+    const geo = await client.checkGeo(siteId);
+    if (n === geoTurn) showGeo(siteId, geo); else void askGeo();
+  }
+
+  /** The draft on screen stays in the history, and what is typed stays in the field. */
+  function fixFindings(ids: string[], text: string) {
+    const was = get();
+    if (!ids.length || !was.siteId || was.load !== 'ready' || derive(was).busy) return;
+    if (notReady()) { set({ offerAgent: true }); return; }
+    clearScreen();
+    if (get().request) return;
+    set({ draft: was.draft, geoPicked: [] });
+    submit(text, ids);
+  }
+
   const labels = (site: ApiSite) => {
     const { name, host } = siteLabel(site);
     return { siteName: name, siteHost: host, prodUrl: site.production_url };
@@ -832,12 +895,13 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     left.delete(site.id);
     const current = turnTo({
       ...facts(known ?? []), ...labels(site), siteId: site.id, choice: lastChoice(site.id, get().catalogue), navQ: '', load: known ? 'ready' : 'loading',
-      agent: agents.get(site.id) ?? null, agentError: '', now: Date.now(), still: get().mc, ...was?.screen,
+      agent: agents.get(site.id) ?? null, agentError: '', geo: geos.get(site.id) ?? null, geoError: '', geoPicked: [], now: Date.now(), still: get().mc, ...was?.screen,
     });
     job = was?.job ?? null;
     draft = was?.draft ?? null;
     agentBusy = false;
     void askAgent();
+    void askGeo();
     void checkFit();
     if (was?.unread) { void refresh(); await show(was.screen.openId as string); return; }
 
@@ -863,7 +927,8 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     const id = get().openId ?? mine?.id ?? sent;
     if (!untouched()) return;
     if (!id) {
-      if (mine) { drop(); set({ ...blank(), draft: mine.text }); } // it never got there: the text goes back into the field
+      // It never got there: the text goes back into the field, or the ticks to their findings.
+      if (mine) { drop(); set((s) => ({ ...blank(), ...(mine.findings.length ? { draft: s.draft, geoPicked: mine.findings } : { draft: mine.text }) })); }
       return;
     }
     const before = known?.find((x) => x.id === id), now = requests.find((x) => x.id === id);
@@ -900,7 +965,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     if (site && id !== get().siteId) await showSite(site);
   }
 
-  const NO_SITE: Partial<WorkspaceState> = { ...facts([]), siteId: null, siteName: '', siteHost: '', prodUrl: null, agent: null, agentError: '', load: 'ready' };
+  const NO_SITE: Partial<WorkspaceState> = { ...facts([]), siteId: null, siteName: '', siteHost: '', prodUrl: null, agent: null, agentError: '', geo: null, geoError: '', geoPicked: [], load: 'ready' };
 
   /** Another site in the place of the open one, or none. Its shape is seen first, for a moment or until it has loaded. */
   function turnToSite(site: ApiSite | undefined) {
@@ -940,7 +1005,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     return () => atOnce(() => {
       const known = get().sites.some((x) => x.id === site.id);
       set((s) => ({ sites: known ? s.sites.map((x) => (x.id === site.id ? site : x)) : s.sites.concat(site) }));
-      if (site.id === get().siteId) set(labels(site));
+      if (site.id === get().siteId) { set(labels(site)); void askGeo(); } // another address is another site to check
       else if (known) void showSite(site);
       else turnToSite(site);
     });
@@ -952,6 +1017,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
       forgetChoice(id);
       left.delete(id);
       lists.delete(id);
+      geos.delete(id);
       const at = get().sites.findIndex((x) => x.id === id);
       const sites = get().sites.filter((x) => x.id !== id);
       set({ sites });
@@ -1003,6 +1069,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
       remember(seen, r.id, r);
       renew(r);
       void refresh();
+      void askGeo();
     } catch (err) {
       if (get().openId === openId) live.ingest({ type: 'note', text: 'Couldn’t check again: ' + sentence(message(err)) });
     }
@@ -1030,6 +1097,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     if (!asShown) { await show(j.id as string); return; } // the draft is not the one on screen
     try {
       await client.approveRequest(j.id as string, sure ? s.fit?.head : undefined);
+      void askGeo(); // its findings are on their way too
       if (job === j) poll(j);
     } catch (err) {
       if (job !== j) return;
@@ -1045,20 +1113,20 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     }
   }
 
-  /** Send a request, or a change to the draft under review. `before` is the screen without it. */
-  async function start(text: string, before: WorkspaceState, update = false) {
+  /** Send a request, or a change to the draft under review. `before` is the screen without it. `findings`: what it is to fix. */
+  async function start(text: string, before: WorkspaceState, update = false, findings: string[] = []) {
     drop();
-    const kept = before.ready ? draft : null;
+    const kept = before.ready && !findings.length ? draft : null;
     draft = null;
     const siteId = get().siteId as string;
     const { choice } = before;
     rememberChoice(siteId, choice);
-    const j = newJob(text, kept ? { revision: true, id: kept.id, run: choice } : { run: choice });
+    const j = newJob(text, kept ? { revision: true, id: kept.id, run: choice } : { run: choice, findings });
     job = j;
-    set({ phase: 'queued', offerAgent: false, worker: choice.provider, ...(kept ? {} : { openId: null }) });
+    set({ phase: 'queued', offerAgent: false, worker: choice.provider, ...(kept ? {} : { openId: null, fixing: findings }) });
     const shown = get().request;
     const send = async () => {
-      if (!kept) return client.createRequest(siteId, text, choice);
+      if (!kept) return client.createRequest(siteId, text, choice, findings);
       // A run that was just stopped may still hold the draft's branch.
       const asShown = await woundUp(kept.id);
       if (job !== j) return null; // stopped before it was sent
@@ -1072,6 +1140,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
       if (!r) return;
       if (!kept && get().request === shown) set({ openId: r.id });
       if (get().siteId === siteId && !kept) set((s) => ({ requests: [summaryOf(r), ...s.requests.filter((x) => x.id !== r.id)] }));
+      void askGeo();
       if (job !== j) return;
       if (kept) {
         const events = inOrder(r);
@@ -1086,45 +1155,58 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
       if (err instanceof ApiError && err.code === 'agent_not_ready') {
         // Nothing was started. Take the message back into the field and offer to set the agent up.
         drop();
-        const { messages, cards, history, request, ready, stopped, mode, previewUrl, checks, phase, openId, reqId, worker } = before;
-        set({ messages, cards, history, request, ready, stopped, mode, previewUrl, checks, phase, openId, reqId, worker, splitting: false, draft: text });
+        const { messages, cards, history, request, ready, stopped, mode, previewUrl, checks, phase, openId, reqId, worker, fixing } = before;
+        // What the GEO window sends was not typed, so it does not go into the field.
+        const back = findings.length ? { draft: get().draft, geoPicked: findings } : { draft: text };
+        set({ messages, cards, history, request, ready, stopped, mode, previewUrl, checks, phase, openId, reqId, worker, fixing, splitting: false, ...back });
         await askAgent();
         offer();
         return;
       }
-      fail(j, message(err));
+      // The list has changed since. The same once more would be refused again.
+      const gone = err instanceof ApiError && !!err.code?.startsWith('findings_');
+      fail(j, message(err), gone ? ['edit'] : undefined);
+      if (findings.length) void askGeo();
       if (kept) draft = kept;
     }
   }
 
-  function submit(raw: string) {
+  /** `findings`: what it is to fix. Such a text was not typed, so the field stays as it is. */
+  function submit(raw: string, findings: string[] = []) {
     const before = get();
+    const typed = findings.length ? { draft: before.draft } : {};
     const text = raw.trim();
     if (!text || !before.siteId || before.load !== 'ready') return;
     if (derive(before).busy) return;
-    if (notReady()) { set({ draft: text, offerAgent: true }); return; }
+    if (notReady()) { set({ draft: text, ...typed, offerAgent: true }); return; }
     live.submit(text);
-    if (get().messages !== before.messages) void start(text, before);
+    set(typed);
+    if (get().messages !== before.messages) void start(text, before, false, findings);
+  }
+
+  /** The chat, ready for a new request. Nothing happens while the one on screen is worked on. */
+  function clearScreen() {
+    if (get().load !== 'ready') return;
+    live.newSession();
+    if (!get().request) { drop(); draft = null; set({ openId: null, phase: null, offerAgent: false, fixing: [] }); }
   }
 
   return {
     ...live,
-    submit,
+    submit: (text) => submit(text),
     revise: (text) => submit(text),
     answer: (opt) => (typeof opt === 'string' ? submit(opt) : live.answer(opt)),
     // Once approved there is nothing to stop: the draft may already be merged.
     stop: () => { if (job && !get().shipping) halted(job); },
     approve: (sure) => { void approve(sure); },
-    newSession: () => {
-      if (get().load !== 'ready') return;
-      live.newSession();
-      if (!get().request) { drop(); draft = null; set({ openId: null, phase: null, offerAgent: false }); }
-    },
+    newSession: clearScreen,
     dispose: () => {
       turn++;
       drop();
       draft = null;
-      for (const kept of [left, lists, agents, versions, seen, diffs]) kept.clear();
+      geoTurn++;
+      clearTimeout(geoTimer);
+      for (const kept of [left, lists, agents, geos, versions, seen, diffs]) kept.clear();
       live.dispose();
     },
     load,
@@ -1147,9 +1229,15 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     },
     pickEffort: (effort) => choose({ ...get().choice, effort }),
     askAgent,
+    askGeo,
+    checkGeo,
+    fixFindings,
+    runAgain: () => { const { request, fixing } = get(); if (request) submit(request.text, fixing); },
     tick: () => {
       const { requests, openId } = get();
-      if (requests.some((r) => r.id !== openId && !FINISHED.has(r.status))) void refresh();
+      if (!requests.some((r) => r.id !== openId && !FINISHED.has(r.status))) return;
+      void refresh();
+      if (get().geo?.scan?.findings.some((f) => f.state !== 'open')) void askGeo();
     },
   };
 }

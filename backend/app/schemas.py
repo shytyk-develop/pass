@@ -33,6 +33,8 @@ class Choice(BaseModel):
 class RequestCreate(Choice):
     site_id: uuid.UUID
     text: str = Field(min_length=1, max_length=4000)
+    # Findings of the site's last GEO check that this is to fix. The agent is told all about them.
+    finding_ids: list[uuid.UUID] = Field(default_factory=list, max_length=5)
 
 
 class Approval(BaseModel):
@@ -81,6 +83,7 @@ class RequestOut(BaseModel):
     stopping: bool  # stopped by the user, but GitHub has not confirmed it yet
     restore: bool  # goes back to a version; no agent has a part in it
     merged: bool  # in the default branch, so approving again only checks on the deployment
+    finding_ids: list[uuid.UUID]  # the GEO findings that it is to fix; doing it again takes them again
     created_at: datetime
     events: list[EventOut]
 
@@ -250,6 +253,55 @@ class FileChangeOut(BaseModel):
     deletions: int
     patch: str | None = None  # GitHub omits it for binary and very large files
     build: bool = False  # it decides how the site is built: see app/build_files.py
+
+
+class GeoCheckOut(BaseModel):
+    check: str  # see app/geo/checks.py
+    status: Literal["passed", "failed", "unknown"]
+    note: str  # why it is unknown, or what else there is to say
+
+
+class GeoBotOut(BaseModel):
+    """A crawler that is not about search. Whether to let it in is up to the owner."""
+
+    name: str
+    use: Literal["training", "gemini"]
+    allowed: bool
+
+
+class GeoPlaceOut(BaseModel):
+    url: str
+    quote: str  # from the site: plain text, never markup
+
+
+class GeoFindingOut(BaseModel):
+    id: uuid.UUID
+    check: str
+    severity: Literal["blocker", "important", "nice"]
+    title: str
+    places: list[GeoPlaceOut]
+    why: str
+    fix: str
+    fixable_by: Literal["agent", "needs_facts", "owner"]
+    state: Literal["open", "working", "shipping", "draft", "merged", "published"]
+    request_id: uuid.UUID | None  # the request that has it, unless it is open
+    can_fix: bool
+
+
+class GeoScanOut(BaseModel):
+    checked_at: datetime
+    address: str  # of the home page, after its redirects
+    pages: int  # how many could be read
+    checks: list[GeoCheckOut]
+    bots: list[GeoBotOut]
+    findings: list[GeoFindingOut]  # what is still to fix, the worst first
+
+
+class GeoOut(BaseModel):
+    address: str | None  # the site's, as Pass knows it
+    running: bool
+    error: str | None  # why the last check gave nothing
+    scan: GeoScanOut | None  # the last one that did, unless the address has changed since
 
 
 class UserOut(BaseModel):

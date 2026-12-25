@@ -33,9 +33,10 @@ export function Scroll({ children }: { children: ReactNode }) {
 /** The one line that says how things stand. */
 export const Title = ({ children }: { children: ReactNode }) => <h2 className="text-[20px] leading-[28px] font-medium [overflow-wrap:anywhere]">{children}</h2>;
 
-export const Out = ({ href, children }: { href: string; children: ReactNode }) => (
+/** A link that leads out of Pass. `whole`: a long one goes on in the next line instead of being cut. */
+export const Out = ({ href, whole = false, children }: { href: string; whole?: boolean; children: ReactNode }) => (
   <a href={href} target="_blank" rel="noopener noreferrer" className="max-w-full text-text underline decoration-[#5a5a5a] underline-offset-[4px] hover:decoration-text inline-flex items-center gap-[4px] align-bottom">
-    <span className="min-w-0 truncate">{children}</span><ArrowUpRight size={12} className="flex-none" />
+    <span className={'min-w-0 ' + (whole ? '[overflow-wrap:anywhere]' : 'truncate')}>{children}</span><ArrowUpRight size={12} className="flex-none" />
   </a>
 );
 
