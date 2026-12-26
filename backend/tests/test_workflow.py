@@ -481,6 +481,8 @@ def test_the_agent_cannot_write_to_the_repository():
         "agent": {"contents": "read"},
         "save": {"contents": "write"},
         "ask_openai": {},
+        "research": {},
+        "review": {"contents": "read"},
     }
     assert step("agent", "actions/checkout")["with"]["persist-credentials"] is False
 

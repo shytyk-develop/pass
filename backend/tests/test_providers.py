@@ -12,7 +12,7 @@ from app.models import AgentRun, Request
 from app.providers import API_KEY, PROVIDERS, SUBSCRIPTION
 from tests.conftest import alembic, connect_with_claude, create_database, database_url, log_in, repo
 from tests.test_claude_runs import STAMP, agent, branch_of, look, post, revise, send
-from tests.test_agent_setup import OLD, with_api_key
+from tests.test_agent_setup import ONE_KEY, with_api_key
 from tests.test_sites import ORIGIN, ask, events
 
 pytestmark = pytest.mark.anyio
@@ -171,7 +171,7 @@ async def test_two_people_and_one_repository(client, github, db, jobs, site):
     """The file is replaced for both. The one who did not do it still pays the way they did."""
     from app.models import Site, SiteKey, User
 
-    github.workflows["trunk"] = with_api_key(OLD[-1])
+    github.workflows["trunk"] = with_api_key(ONE_KEY)
     other = User(id=uuid.uuid4(), github_id=99, login="anna")
     db.add(other)
     await db.flush()

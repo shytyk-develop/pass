@@ -1,5 +1,6 @@
 """Reading a live site: robots.txt, what may be opened at all, and each of the ten checks."""
 import asyncio
+import gc
 import gzip
 import json
 import socket
@@ -334,6 +335,9 @@ async def test_one_person_holds_up_nobody_else(web, monkeypatch):
     me = uuid.uuid4()
     await asyncio.gather(*(scan("mine", me) for _ in range(4)), *(scan("other", uuid.uuid4()) for _ in range(4)))
     assert most == {"mine": 1, "all": 3}
+    # A finished task can hold its lock a moment longer, until the loop and the collector let go of it.
+    await asyncio.sleep(0)
+    gc.collect()
     assert not geo_scan._by_owner
 
 

@@ -89,6 +89,7 @@
               "placeholder",
               "who_what",
               "hidden_text",
+              "missing_topic",
               "contradiction",
               "questions",
               "vague_claims",
@@ -161,6 +162,30 @@
               "minLength": 1,
               "maxLength": 200
             }
+          },
+          "evidence": {
+            "type": "array",
+            "maxItems": 3,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "url",
+                "note"
+              ],
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "pattern": "^https?://",
+                  "maxLength": 1000
+                },
+                "note": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
           }
         },
         "if": {
@@ -183,7 +208,28 @@
               "maxItems": 0
             }
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "check": {
+                  "const": "missing_topic"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "evidence"
+              ],
+              "properties": {
+                "evidence": {
+                  "minItems": 1
+                }
+              }
+            }
+          }
+        ]
       }
     },
     "questions_to_test": {
