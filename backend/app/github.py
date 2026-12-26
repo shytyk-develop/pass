@@ -20,6 +20,7 @@ from app.models import Site
 logger = logging.getLogger("pass.github")
 
 API = "https://api.github.com"
+LOG_BYTES = 1_000_000
 
 TokenSource = Callable[[], Awaitable[str]]
 
@@ -185,13 +186,52 @@ class GitHubClient:
         return (await self._request("GET", f"/actions/runs/{run_id}/jobs"))["jobs"]
 
     async def job_log(self, job_id: int) -> str:
-        """The job's log as text. GitHub redirects to a storage that must not get our token:
-        httpx drops the Authorization header when the host changes."""
-        headers = _headers(await self._token())
+        """The end of the job's log as text: a log has no limit, and why a job failed stands at its end.
+        GitHub redirects to a storage that must not get our token: httpx drops the Authorization header when
+        the host changes."""
+        headers = _headers(await self._token()) | {"Accept-Encoding": "identity"}
+        tail = bytearray()
         async with _http() as client:
-            r = await client.get(f"{self.base}/actions/jobs/{job_id}/logs", headers=headers)
-            _raise_for_error(r, "GET job logs")
-            return r.text
+            async with client.stream("GET", f"{self.base}/actions/jobs/{job_id}/logs", headers=headers) as r:
+                if r.status_code >= 400:
+                    await r.aread()
+                    _raise_for_error(r, "GET job logs")
+                async for piece in r.aiter_bytes():
+                    tail += piece
+                    if len(tail) > 2 * LOG_BYTES:
+                        del tail[:-LOG_BYTES]
+        return tail[-LOG_BYTES:].decode("utf-8", errors="replace")
+
+    async def rerun(self, run_id: int, failed_only: bool) -> None:
+        """Once more with the same inputs. `failed_only`: the jobs that failed, and those that need them."""
+        await self._request("POST", f"/actions/runs/{run_id}/{'rerun-failed-jobs' if failed_only else 'rerun'}")
+
+    async def rerun_job(self, job_id: int) -> None:
+        """This job once more, and those that need it."""
+        await self._request("POST", f"/actions/jobs/{job_id}/rerun")
+
+    async def list_artifacts(self, run_id: int) -> list[dict[str, Any]]:
+        """The files that a run has left, newest first."""
+        found = (await self._request("GET", f"/actions/runs/{run_id}/artifacts", params={"per_page": "100"}))["artifacts"]
+        return sorted(found, key=lambda a: a["created_at"], reverse=True)
+
+    async def download_artifact(self, artifact_id: int, limit: int) -> bytes | None:
+        """The archive, or None if it is larger than that. It is elsewhere, like a log: see job_log."""
+        headers = _headers(await self._token()) | {"Accept-Encoding": "identity"}
+        async with _http() as client:
+            async with client.stream("GET", f"{self.base}/actions/artifacts/{artifact_id}/zip", headers=headers) as r:
+                if r.status_code >= 400:
+                    await r.aread()
+                    _raise_for_error(r, "GET artifact")
+                body = bytearray()
+                async for piece in r.aiter_raw():
+                    body += piece
+                    if len(body) > limit:
+                        return None
+        return bytes(body)
+
+    async def delete_artifact(self, artifact_id: int) -> None:
+        await self._request("DELETE", f"/actions/artifacts/{artifact_id}")
 
     async def read_file(self, path: str, ref: str) -> tuple[str, str | None]:
         """Return (content, sha). sha is None for missing file (404)."""

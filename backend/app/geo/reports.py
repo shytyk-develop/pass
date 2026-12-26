@@ -2,6 +2,7 @@
 
 A finding is one row for as long as the checks keep finding it, so its id stays the same in the window
 and in the requests that fix it. Whether it is in a draft is worked out from those requests each time.
+What a full audit finds is kept in the same way (app/geo/audits.py), and is sent to an agent from here too.
 """
 from __future__ import annotations
 
@@ -9,7 +10,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Iterable
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any, NamedTuple
 
 from fastapi import HTTPException
@@ -29,14 +30,14 @@ from app.models import (
     RequestStatus,
     Site,
 )
-from app.versions import lock_site
+from app.versions import lock_site, merged_requests, still_in
 
 logger = logging.getLogger("pass.geo")
 
 SCAN = "scan"
 ONCE_IN = timedelta(minutes=1)
 # No check takes this long: the server that made it is gone.
-LOST = timedelta(minutes=5)
+LOST = timedelta(minutes=10)
 # The hosting may show the old page for a moment after a change went live.
 AGAIN_AFTER = 30.0  # seconds
 SEVERITIES = ("blocker", "important", "nice")
@@ -47,7 +48,7 @@ OPEN, FIXED = "open", "fixed"
 # --- Starting a check ---------------------------------------------------------------------
 
 
-async def _newest(session: AsyncSession, site_id: uuid.UUID) -> Row[Any] | None:
+async def newest_check(session: AsyncSession, site_id: uuid.UUID) -> Row[Any] | None:
     """The latest check, whatever became of it, with its age and whether nobody works on it any more."""
     age = func.clock_timestamp() - GeoReport.created_at
     lost = (GeoReport.status == "running") & (age > LOST)
@@ -76,7 +77,7 @@ async def start(session: AsyncSession, site: Site) -> uuid.UUID | None:
     if not site.production_url:
         message = "Add the site’s address first"
         raise HTTPException(status_code=409, detail={"code": "no_address", "message": message})
-    newest = await _newest(session, site.id)
+    newest = await newest_check(session, site.id)
     if newest and newest.GeoReport.status == "running" and not newest.lost:
         await session.commit()
         return None
@@ -103,7 +104,7 @@ async def _outdated(session: AsyncSession, site_id: uuid.UUID) -> bool:
         .join(Request)
         .where(Request.site_id == site_id, Request.status == RequestStatus.live)
     )
-    newest = await _newest(session, site_id)
+    newest = await newest_check(session, site_id)
     return went_live is not None and (newest.lost or newest.GeoReport.created_at < went_live)
 
 
@@ -125,22 +126,34 @@ async def start_again(session: AsyncSession, site_id: uuid.UUID) -> uuid.UUID | 
 # --- Making it ----------------------------------------------------------------------------
 
 
-async def run(report_id: uuid.UUID, again: bool = False) -> None:
-    """Read the site and keep what was found. `again`: something has just gone live."""
+async def add(session: AsyncSession, site: Site) -> uuid.UUID:
+    """The check that an audit begins with: whatever others there are, this one has the texts that it needs."""
+    report = _new(site)
+    session.add(report)
+    await session.commit()
+    return report.id
+
+
+async def run(report_id: uuid.UUID, again: bool = False, language: str | None = None) -> Scan | None:
+    """Read the site and keep what was found. `again`: something has just gone live. `language`: for an audit.
+
+    None: it could not be done, for a reason of our own.
+    """
     try:
         async with SessionLocal() as session:
             report = await session.get(GeoReport, report_id)
             if report is None:
-                return
+                return None
             site_id, url = report.site_id, report.data["url"]
             owner = await session.scalar(select(Site.user_id).where(Site.id == site_id))
             better, worse = await _expected(session, site_id) if again else (set(), set())
-        found = await scan(url, owner)
+        found = await scan(url, owner, language)
         if any(r.check in (worse if r.status == "passed" else better) for r in found.results):
             await asyncio.sleep(AGAIN_AFTER)
-            found = await scan(url, owner)
+            found = await scan(url, owner, language)
         async with SessionLocal() as session:
             await _keep(session, report_id, site_id, found)
+        return found
     except asyncio.CancelledError:
         # The server shuts down. Without this row the next one knows that the check has yet to be made.
         await _forget(report_id)
@@ -154,6 +167,7 @@ async def run(report_id: uuid.UUID, again: bool = False) -> None:
                 .values(status="failed", error="Something went wrong in Pass. Try again", finished_at=func.now())
             )
             await session.commit()
+        return None
 
 
 async def _forget(report_id: uuid.UUID) -> None:
@@ -204,6 +218,7 @@ async def _keep(session: AsyncSession, report_id: uuid.UUID, site_id: uuid.UUID,
         "pages": found.pages,
         "checks": [{"check": r.check, "status": r.status, "note": line(r.note)} for r in found.results],
         "bots": found.bots,
+        "language": found.language,
     }
     later = select(GeoReport.id).where(
         GeoReport.site_id == site_id,
@@ -281,7 +296,10 @@ async def find_states(
         & or_(last_live.is_(None), Request.merged_at > last_live)
     )
     rows = await session.execute(
-        select(GeoFix.finding_id, Request.id, Request.status, last_words.label("said"), not_built.label("not_built"))
+        select(
+            GeoFix.finding_id, Request.id, Request.status, Request.merged_at, last_words.label("said"),
+            not_built.label("not_built"),
+        )  # fmt: skip
         .join(Request, Request.id == GeoFix.request_id)
         .where(GeoFix.finding_id.in_([f.id for f in findings]))
         .order_by(Request.created_at.desc())
@@ -289,16 +307,24 @@ async def find_states(
     fixes: dict[uuid.UUID, list[Row[Any]]] = {}
     for row in rows:
         fixes.setdefault(row.finding_id, []).append(row)
-    return {f.id: _state(f, fixes.get(f.id, [])) for f in findings}
+    kept = still_in(await merged_requests(session, site_id)) if fixes else set()
+    return {f.id: _state(f, fixes.get(f.id, []), kept) for f in findings}
 
 
-def _state(finding: GeoFinding, fixes: list[Row[Any]]) -> State:
+def _state(finding: GeoFinding, fixes: list[Row[Any]], kept: set[uuid.UUID]) -> State:
     """The newest request of the kind that says most. One that ended without a draft says nothing."""
+    in_code = any("file" in place for place in finding.data["places"])
+
+    def later(r: Row[Any]) -> bool:
+        """The problem was not looked for since. The code has the fix once it is merged, the live site once it is built."""
+        at = r.merged_at if in_code else r.said
+        return bool(at and at > finding.seen_at)
+
     ways = (
         ("working", lambda r: r.status in STOPPABLE),
         ("shipping", lambda r: r.status == RequestStatus.deploying),
-        ("merged", lambda r: r.not_built),
-        ("published", lambda r: r.status == RequestStatus.live and r.said and r.said > finding.seen_at),
+        ("merged", lambda r: r.not_built and (not in_code or later(r))),
+        ("published", lambda r: r.status == RequestStatus.live and later(r) and r.id in kept),
         ("draft", lambda r: r.status == RequestStatus.review),
     )
     for name, holds in ways:
@@ -307,7 +333,7 @@ def _state(finding: GeoFinding, fixes: list[Row[Any]]) -> State:
     return State("open")
 
 
-async def _latest(session: AsyncSession, site: Site) -> tuple[GeoReport | None, list[GeoFinding]]:
+async def latest_check(session: AsyncSession, site: Site) -> tuple[GeoReport | None, list[GeoFinding]]:
     """The latest finished check of the site's address, and what is still to fix."""
     report = await session.scalar(
         select(GeoReport)
@@ -324,58 +350,3 @@ async def _latest(session: AsyncSession, site: Site) -> tuple[GeoReport | None, 
         .execution_options(populate_existing=True)
     )
     return report, sorted(findings, key=lambda f: (SEVERITIES.index(f.severity), f.position))
-
-
-async def look(session: AsyncSession, site: Site) -> dict[str, Any]:
-    """All that the GEO window shows."""
-    newest = await _newest(session, site.id)
-    report, findings = await _latest(session, site)
-    states = await find_states(session, site.id, findings)
-    error = None
-    if newest and newest.GeoReport.data.get("url") == site.production_url:
-        error = "The check was cut off. Try again" if newest.lost else newest.GeoReport.error
-    return {
-        "address": site.production_url,
-        "running": bool(newest and newest.GeoReport.status == "running" and not newest.lost),
-        "error": error,
-        "scan": report and {
-            "checked_at": report.created_at,
-            "address": report.data["address"],
-            "pages": report.data["pages"],
-            "checks": report.data["checks"],
-            "bots": report.data["bots"],
-            "findings": [
-                {
-                    **f.data, "id": f.id, "check": f.check, "severity": f.severity, "state": states[f.id].name,
-                    "request_id": states[f.id].request_id,
-                    "can_fix": states[f.id].free and f.data["fixable_by"] == "agent",
-                }
-                for f in findings
-            ],
-        },
-    }  # fmt: skip
-
-
-# --- Sending findings to an agent ---------------------------------------------------------
-
-
-async def refuse_foreign(session: AsyncSession, site: Site, ids: list[uuid.UUID]) -> None:
-    """404 unless every finding is this site's. The site itself is known to be the user's."""
-    ours = select(func.count()).select_from(GeoFinding).join(GeoReport)
-    known = await session.scalar(ours.where(GeoReport.site_id == site.id, GeoFinding.id.in_(ids)))
-    if known != len(set(ids)):
-        raise HTTPException(status_code=404, detail="Finding not found")
-
-
-async def claim(session: AsyncSession, site: Site, request_id: uuid.UUID, ids: list[uuid.UUID]) -> None:
-    """Note that the request is to fix these. Call it with the site locked, before the commit."""
-    _, findings = await _latest(session, site)
-    chosen = [f for f in findings if f.id in set(ids)]
-    if len(chosen) != len(set(ids)) or any(f.data["fixable_by"] != "agent" for f in chosen):
-        message = "The site was checked again since then. Choose from the new list"
-        raise HTTPException(status_code=409, detail={"code": "findings_changed", "message": message})
-    states = await find_states(session, site.id, chosen)
-    if taken := [f for f in chosen if not states[f.id].free]:
-        message = f"“{taken[0].data['title']}” is being fixed already"
-        raise HTTPException(status_code=409, detail={"code": "findings_taken", "message": message})
-    session.add_all(GeoFix(request_id=request_id, finding_id=f.id) for f in chosen)

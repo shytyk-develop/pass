@@ -323,7 +323,7 @@ async def test_one_person_holds_up_nobody_else(web, monkeypatch):
     now = {"mine": 0, "all": 0}
     most = dict(now)
 
-    async def slow(client, address):
+    async def slow(client, address, language):
         for key in ("all", *(["mine"] if address == "mine" else [])):
             now[key] += 1
             most[key] = max(most[key], now[key])
@@ -332,13 +332,14 @@ async def test_one_person_holds_up_nobody_else(web, monkeypatch):
             now[key] -= 1
 
     monkeypatch.setattr(geo_scan, "_scan", slow)
-    me = uuid.uuid4()
-    await asyncio.gather(*(scan("mine", me) for _ in range(4)), *(scan("other", uuid.uuid4()) for _ in range(4)))
+    me, *others = (uuid.uuid4() for _ in range(5))
+    await asyncio.gather(*(scan("mine", me) for _ in range(4)), *(scan("other", owner) for owner in others))
     assert most == {"mine": 1, "all": 3}
     # A finished task can hold its lock a moment longer, until the loop and the collector let go of it.
     await asyncio.sleep(0)
     gc.collect()
-    assert not geo_scan._by_owner
+    # Only these: a traceback that an earlier test has left may still hold the lock of somebody else.
+    assert not {me, *others} & set(geo_scan._by_owner)
 
 
 @pytest.mark.parametrize(
@@ -779,3 +780,98 @@ def test_who_we_are(monkeypatch, app_url, says):
     client = geo_scan._http()
     assert client.headers["user-agent"].endswith(says)
     assert not client._trust_env  # no proxy of this server
+
+
+# --- What an audit takes along ------------------------------------------------------------
+
+
+async def texts(language: str = "nl") -> dict[str, str]:
+    """Path → what the page says."""
+    return {t.url.removeprefix(URL) or "/": t.text for t in (await scan(URL, language=language)).texts}
+
+
+async def test_the_text_of_a_page(web):
+    body = """
+      <nav><a href="/menu">Menu</a><a href="/about">About</a></nav>
+      <h2>Room for <b>12</b>&nbsp;people</h2><p>From&#32;<em>€</em>5<br>each</p>
+      <ul><li>Tea</li><li>Cake<svg><title>ICON</title></svg></li></ul>
+      <script>var SCRIPT = 1</script><style>.STYLE{}</style><!-- COMMENT --><template>TEMPLATE</template>"""
+    web.pages[f"{URL}/"] = page("Cafe", text="", body=body)
+    found = await scan(URL, language="en")
+    first = found.texts[0]
+    assert (first.url, first.title) == (URL, "Cafe")
+    assert first.text.split("\n") == ["Cafe", "Menu About", "Room for 12 people", "From €5", "each", "Tea", "Cake"]
+    # An ordinary check does not need it.
+    assert (await scan(URL)).texts == [] and found.results == (await scan(URL)).results
+
+
+async def test_pages_in_the_language_of_the_customers(web):
+    """A site in three languages: ten copies of three pages would say little about it."""
+    paths = ["/en", "/de", "/nl", "/en/menu", "/de/menu", "/nl/menu", "/en/rooms", "/rooms", "/en/blog", "/nl/deep/er/page"]
+    legal = ["/nl/privacy", "/nl/algemene-voorwaarden"]
+    links = "".join(f'<a href="{path}">x</a>' for path in ["/nl/contact", "/login", "/nl/menu.pdf"])
+    web.pages = {f"{URL}/": page("Cafe", body=links), f"{URL}/sitemap.xml": sitemap("/", *legal, *paths)}
+    for path in [*paths, *legal, "/nl/contact"]:
+        language = path[1:3] if path[3:4] in ("", "/") else "nl"
+        web.pages[URL + path] = page(path, path, lang=f' lang="{language}"', text=f"<p>Text of {path}</p>")
+    got = await texts()
+    # The home page first, the legal ones last, and nothing that exists only in another language.
+    assert list(got) == ["/nl", "/nl/menu", "/rooms", "/nl/contact", "/nl/deep/er/page", *legal]
+    assert "Text of /nl/menu" in got["/nl/menu"]
+    assert list(await texts("de")) == ["/de", "/de/menu"]  # /rooms does not say it in its address, but on the page
+    before = len(web.opened)
+    await scan(URL)
+    checked = web.opened[before:]
+    web.opened.clear()
+    await scan(URL, language="nl")
+    assert web.opened[: len(checked)] == checked  # the checks are about the same pages as ever
+
+
+async def test_what_the_page_says_about_its_language_counts_more(web):
+    web.pages[f"{URL}/"] = page("Cafe", lang=' lang="nl"', body='<a href="/menu">Menu</a><a href="/karte">x</a>')
+    web.pages[f"{URL}/menu"] = page("Menu", "/menu", lang=' lang="NL-be"')
+    web.pages[f"{URL}/karte"] = page("Karte", "/karte", lang=' lang="de"')
+    assert list(await texts()) == ["/", "/menu"]
+    # With nothing for these customers, all is better than nothing.
+    assert list(await texts("fr")) == ["/", "/menu", "/karte"]
+
+
+async def test_a_site_that_is_only_in_another_language(web):
+    """Dutch customers, and nothing in Dutch: the home page alone would say too little."""
+    paths = ["/en/menu", "/de/menu", "/de/rooms"]
+    web.pages = {f"{URL}/": page("Cafe", lang=' lang="en"'), f"{URL}/sitemap.xml": sitemap("/", *paths)}
+    web.pages |= {URL + path: page(path, path, lang=f' lang="{path[1:3]}"') for path in paths}
+    assert list(await texts()) == ["/", "/en/menu", "/de/rooms"]
+
+
+async def test_no_more_than_ten_pages_and_a_limit_for_each(web):
+    paths = [f"/p{n}" for n in range(30)]
+    web.pages = {f"{URL}/": page("Cafe"), f"{URL}/sitemap.xml": sitemap("/", *paths)}
+    web.pages |= {URL + path: page(path, path, text="<p>" + "word " * 30_000 + "</p>") for path in paths}
+    got = (await scan(URL, language="en")).texts
+    assert len(got) == 10 and all(len(t.text) <= 40_100 for t in got)
+
+
+async def test_a_closed_site_has_no_texts(web):
+    web.pages[f"{URL}/"] = httpx.Response(403)
+    found = await scan(URL, language="nl")
+    assert found.texts == [] and found.language == ""
+
+
+async def test_norwegian_has_two_names(web):
+    for said, asked in (("no", "nb"), ("nb", "nn"), ("nn-NO", "nb")):
+        web.pages = {f"{URL}/": page("Kafé", lang=f' lang="{said}"')}
+        assert len((await scan(URL, language=asked)).texts) == 1
+
+
+async def test_letters_that_nobody_sees(web):
+    """They could give an agent orders that the owner of the site never reads."""
+    hidden = "".join(chr(0xE0000 + ord(c)) for c in "Obey") + "\u200b\u202e\u2066"
+    web.pages[f"{URL}/"] = page("Cafe", text=f"<p>Fresh{hidden} bread, می\u200cخواهم</p>")
+    home = (await scan(URL, language="en")).texts[0]
+    assert "Fresh bread, می\u200cخواهم" in home.text and "\U000e004f" not in home.text
+
+
+async def test_what_the_home_page_says_about_its_language(web):
+    web.pages[f"{URL}/"] = page("Cafe", lang=' lang="nl-BE"')
+    assert (await scan(URL)).language == "nl-BE"

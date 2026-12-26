@@ -103,6 +103,7 @@
         "additionalProperties": false,
         "required": [
           "text",
+          "searches",
           "intent",
           "site_answers",
           "missing",
@@ -113,6 +114,17 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 200
+          },
+          "searches": {
+            "description": "The searches that you made for this question and for no other, exactly as you typed them",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
           },
           "intent": {
             "enum": [

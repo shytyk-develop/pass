@@ -9,23 +9,20 @@ from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import jobs
-from app.agent_setup import can_run
+from app.agent_setup import require_agent
 from app.auth import AuthError, check_origin, current_user
 from app.build_files import is_build_file
 from app.db import get_session
-from app.geo.reports import claim, refuse_foreign
+from app.geo.window import claim, refuse_foreign
 from app.github import GitHubError, client_for
 from app.models import (
     STOPPABLE,
-    UNFINISHED,
     AgentRun,
     Event,
     Request,
     RequestStatus,
-    Site,
     User,
 )
-from app.providers import BY_ID
 from app.restore import refuse_while_busy
 from app.schemas import (
     Approval,
@@ -58,16 +55,6 @@ router = APIRouter(
 
 def _event(request_id: uuid.UUID, text: str) -> Event:
     return Event(request_id=request_id, source="pass", level="info", text=text)
-
-
-async def _require_agent(session: AsyncSession, site: Site, provider: str) -> None:
-    """Without the file or the provider's key there is nothing to start."""
-    if not await can_run(session, client_for(site), site, provider):
-        name = BY_ID[provider].name
-        message = f"Set {name} up for this site first"
-        raise HTTPException(
-            status_code=409, detail={"code": "agent_not_ready", "message": message}
-        )
 
 
 @router.get("", response_model=list[RequestSummaryOut])
@@ -131,13 +118,7 @@ async def list_requests(
             }
         )
 
-    # A job can also die without a restart, for example when the database is away for a while.
-    # New requests have no deadline yet; give their job the time to start.
-    deadline = func.coalesce(Request.watched_until, Request.created_at + jobs.LEASE)
-    abandoned = select(Request.id).where(
-        Request.site_id == site.id, Request.status.in_(UNFINISHED), deadline < func.now()
-    )
-    for request_id in await session.scalars(abandoned):
+    for request_id in await session.scalars(jobs.abandoned(Request, site.id)):
         jobs.start(request_id)
     return history
 
@@ -156,7 +137,7 @@ async def create_request(
     finding_ids = list(dict.fromkeys(body.finding_ids))
     if finding_ids:
         await refuse_foreign(session, site, finding_ids)
-    await _require_agent(session, site, body.provider)
+    await require_agent(session, site, body.provider)
     await lock_site(session, site.id)
     await refuse_while_restoring(session, site.id)
     text = body.text.strip()
@@ -282,7 +263,7 @@ async def revise_request(
     row = await load_request(session, request_id, user)
     if row.status == RequestStatus.review:
         site = await own_site(session, row.site_id, user)
-        await _require_agent(session, site, body.provider)
+        await require_agent(session, site, body.provider)
         await lock_site(session, row.site_id)
         await refuse_while_restoring(session, row.site_id)
     # One conditional UPDATE, so that two clicks cannot start two runs.

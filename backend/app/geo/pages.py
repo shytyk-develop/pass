@@ -10,6 +10,7 @@ import html
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 import httpx
 
@@ -30,6 +31,8 @@ CHARSET = re.compile(
 META_CHARSET = re.compile(rb"<meta[^>]{0,200}charset\s{0,5}=\s{0,5}[\"']?([\w-]{1,40})", re.I)
 
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+# Nobody sees these, but a model reads them, and some turn the text around. Without the two that join letters.
+HIDDEN = re.compile("[\u00ad\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\U000e0000-\U000e0fff]")
 
 TAG = re.compile(r"[a-zA-Z][^\s/>]*")
 GAP = re.compile(r"[\s/]*")
@@ -46,7 +49,20 @@ CLOSED = {
     )
 }  # fmt: skip
 
+# Tags that don't end a line. The first ones don't even part two words.
+IN_A_WORD = frozenset({"b", "strong", "em", "i", "u", "s", "mark", "small", "sub", "sup", "code", "abbr", "font", "wbr"})
+IN_A_LINE = frozenset({"a", "span", "label", "time", "data", "cite", "q", "img", "svg", "script", "style", "noscript", "template"})
+LINES_LIMIT = 40_000  # characters of one page
+
 SEEN = {"description", "robots", *(bot.lower() for bot in SEARCH_BOTS)}
+
+
+class PageText(NamedTuple):
+    """What a visitor reads on a page of the live site, line by line."""
+
+    url: str
+    title: str
+    text: str
 
 
 @dataclass
@@ -67,6 +83,7 @@ class Page:
     canonical: str | None = None
     h1: list[str] = field(default_factory=list)
     text: int = 0  # characters that a visitor can read
+    lines: list[str] | None = None  # that text itself; None: nobody asks for it
     script: bool = False  # there is one, so it may write the text itself
     json_ld: list[str] = field(default_factory=list)
     links: list[str] = field(default_factory=list)  # whole addresses; only of the home page
@@ -97,8 +114,8 @@ def unescape(text: str) -> str:
 
 
 def line(text: str) -> str:
-    """In one line and without control characters: Postgres refuses some of those in JSON."""
-    return CONTROL.sub("", " ".join(text.split()))
+    """In one line and only with what can be seen. Postgres refuses some control characters in JSON."""
+    return CONTROL.sub("", " ".join(HIDDEN.sub("", text).split()))
 
 
 def _attributes(text: str, at: int) -> tuple[dict[str, str], int] | None:
@@ -192,13 +209,29 @@ def read_page(page: Page, text: str) -> None:
             return None
         return whole if len(whole) <= MAX_ADDRESS else None
 
+    parts: list[str] = []  # of the line that is being read
+    room = LINES_LIMIT if page.lines is not None else 0
+
+    def end_line() -> None:
+        nonlocal room
+        if room > 0 and (whole := line("".join(parts))[:room]):
+            page.lines.append(whole)
+            room -= len(whole)
+        parts.clear()
+
     canonical = None
     data = False
     for kind, what, a in tokens(text):
+        if kind != "text" and what in IN_A_LINE:
+            parts.append(" ")
+        elif kind != "text" and what not in IN_A_WORD:
+            end_line()
         if kind == "text":
             if raw is None:
                 words = unescape(what)
                 page.text += len(line(words))
+                if room > 0:
+                    parts.append(words)
                 if heading is not None:
                     heading.append(words)
             elif raw == "title" and page.title is None:
@@ -234,6 +267,7 @@ def read_page(page: Page, text: str) -> None:
             heading = [unescape(a.get("aria-label", ""))]
         elif what == "img" and heading is not None:
             heading.append(unescape(a.get("alt", "")))
+    end_line()
     if heading is not None:  # not closed, but the browser shows it
         page.h1.append(line(" ".join(heading))[:TITLE_LIMIT])
     page.h1 = [h for h in page.h1 if h]

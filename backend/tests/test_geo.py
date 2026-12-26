@@ -107,7 +107,10 @@ async def a_minute_later(db) -> None:
 
 async def test_first_check(client, db, jobs, site, web):  # noqa: F811
     await connect(client, production_url=URL)
-    assert await geo(client, site) == {"address": URL, "running": False, "error": None, "scan": None}
+    assert await geo(client, site) == {
+        "address": URL, "running": False, "error": None, "scan": None, "run": None, "research": None, "review": None,
+        "customers": {"country": "", "language": "", "market": "", "known": False},
+    }  # fmt: skip
     assert not jobs  # looking checks nothing
     started = await check(client, site)
     assert started.status_code == 202 and started.json()["running"]
@@ -194,7 +197,7 @@ async def test_the_server_is_killed_or_stopped_during_a_check(client, db, jobs, 
     assert (await geo(client, checked))["running"]
     newest = select(GeoReport.id).order_by(GeoReport.created_at.desc()).limit(1).scalar_subquery()
     lost = update(GeoReport).where(GeoReport.id == newest)
-    await db.execute(lost.values(created_at=GeoReport.created_at - timedelta(minutes=6)))
+    await db.execute(lost.values(created_at=GeoReport.created_at - timedelta(minutes=11)))
     # The first one is older still.
     await db.execute(
         update(GeoReport).where(GeoReport.status == "done").values(created_at=GeoReport.created_at - timedelta(hours=1))

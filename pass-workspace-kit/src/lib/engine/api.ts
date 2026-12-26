@@ -11,13 +11,14 @@
 // filled in afterwards. All of that lives in this page only: after a reload every site opens with a new request.
 // Going back to a version is a request too, without an agent: it is only published (POST /sites/{id}/restore).
 // Static for now in this mode: questions from Pass, a second agent, the other checks.
+import { auditing, auditor } from '../audit';
 import { agentName, choiceOf, CLAUDE, forgetChoice, fullName, hasChosen, lastChoice, missing, providerOf, rememberChoice, siteKey as keyOf, type Choice } from '../models';
 import { learnPace, paceOf } from '../pace';
 import { me, useSession } from '../session';
 import { siteLabel, targetNamed, versionsOf } from '../site';
 import { derive } from '../view/derive';
 import {
-  client, ApiError, type ApiAgent, type ApiEvent, type ApiFileChange, type ApiGeo, type ApiRequest, type ApiRestorePlan, type ApiRun, type ApiSite, type ApiSummary, type SiteInput,
+  client, ApiError, type ApiAgent, type ApiEvent, type ApiFileChange, type ApiGeo, type ApiRequest, type ApiRestorePlan, type ApiRun, type ApiSite, type ApiSummary, type Customers, type SiteInput,
 } from './client';
 import { idleChecks } from './data';
 import { createLiveEngine, type StoreApi } from './live';
@@ -28,6 +29,8 @@ const POLL_MS = 1000;
 const MAX_POLL_MS = 10_000;
 /** How often to ask while the live site is being read. */
 const GEO_POLL_MS = 2_000;
+/** An audit takes many minutes, and the backend itself asks GitHub no more often than this. */
+const AUDIT_POLL_MS = 5_000;
 /** Consecutive failed polls before the request is reported as lost. */
 const MAX_POLL_ERRORS = 5;
 const FINISHED = new Set(['review', 'live', 'failed', 'stopped', 'unchanged']);
@@ -191,6 +194,12 @@ export type ApiEngine = Engine & {
   askGeo(): Promise<void>;
   /** Have the live site checked now. Throws with a reason to show. */
   checkGeo(): Promise<void>;
+  /** Start a full audit, stop it, or repeat what has failed. All throw with a reason to show. */
+  startAudit(customers: Customers): Promise<void>;
+  stopAudit(): Promise<void>;
+  retryAudit(): Promise<void>;
+  /** What only the owner knows, so that an agent can fix it. Throws with a reason to show. */
+  answerFinding(id: string, answers: string[]): Promise<void>;
   /** Have findings fixed, always in a new request. `text` is what the chat shows. */
   fixFindings(ids: string[], text: string): void;
   /** The request on screen once more, with the findings that it was to fix. */
@@ -829,11 +838,13 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
 
   /** Put the answer on screen, and ask again for as long as the site is being read. */
   function showGeo(siteId: string, geo: ApiGeo) {
+    const failed = auditing(geos.get(siteId) ?? null) && geo.run?.status === 'failed';
     geos.set(siteId, geo);
     if (siteId !== get().siteId) return;
+    if (failed) void askAgent(); // the key may be what was wrong
     set({ geo, geoError: '' });
     clearTimeout(geoTimer);
-    if (geo.running) geoTimer = setTimeout(() => void askGeo(), GEO_POLL_MS);
+    if (geo.running || auditing(geo)) geoTimer = setTimeout(() => void askGeo(), geo.running ? GEO_POLL_MS : AUDIT_POLL_MS);
   }
 
   async function askGeo() {
@@ -847,16 +858,23 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
       if (n !== geoTurn) return;
       set({ geoError: message(err) });
       clearTimeout(geoTimer);
-      if (get().geo?.running) geoTimer = setTimeout(() => void askGeo(), MAX_POLL_MS);
+      const { geo } = get();
+      if (geo?.running || auditing(geo)) geoTimer = setTimeout(() => void askGeo(), MAX_POLL_MS);
     }
   }
 
-  async function checkGeo() {
+  async function changeGeo(change: (siteId: string) => Promise<ApiGeo>) {
     const { siteId } = get();
     if (!siteId) return;
     const n = ++geoTurn; // an answer from before the press must not take “Checking” away again
-    const geo = await client.checkGeo(siteId);
-    if (n === geoTurn) showGeo(siteId, geo); else void askGeo();
+    try {
+      const geo = await change(siteId);
+      if (n === geoTurn) showGeo(siteId, geo); else void askGeo();
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'agent_not_ready') void askAgent();
+      void askGeo(); // the answer that was on its way has been thrown away, and with it the next look
+      throw err;
+    }
   }
 
   /** The draft on screen stays in the history, and what is typed stays in the field. */
@@ -1230,14 +1248,19 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     pickEffort: (effort) => choose({ ...get().choice, effort }),
     askAgent,
     askGeo,
-    checkGeo,
+    checkGeo: () => changeGeo(client.checkGeo),
+    startAudit: (customers) => changeGeo((siteId) => client.startAudit(siteId, customers, auditor(get()))),
+    stopAudit: () => changeGeo(client.stopAudit),
+    retryAudit: () => changeGeo(client.retryAudit),
+    answerFinding: (id, answers) => changeGeo((siteId) => client.answerFinding(siteId, id, answers)),
     fixFindings,
     runAgain: () => { const { request, fixing } = get(); if (request) submit(request.text, fixing); },
     tick: () => {
       const { requests, openId } = get();
       if (!requests.some((r) => r.id !== openId && !FINISHED.has(r.status))) return;
       void refresh();
-      if (get().geo?.scan?.findings.some((f) => f.state !== 'open')) void askGeo();
+      const { geo } = get();
+      if ([...(geo?.scan?.findings ?? []), ...(geo?.review?.findings ?? [])].some((f) => f.state !== 'open')) void askGeo();
     },
   };
 }

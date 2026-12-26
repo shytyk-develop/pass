@@ -64,18 +64,20 @@ function logsCell(s: WorkspaceState, d: Derived): Said {
 function geoCell(s: WorkspaceState): Said {
   if (!s.siteId) return { state: 'idle', value: 'No site' };
   if (!s.geo) return s.geoError ? { state: 'bad', value: 'No answer' } : { state: 'idle', value: 'Loading' };
-  const { address, running, scan } = s.geo;
+  const { address, running, scan, review, run } = s.geo;
+  if (run?.status === 'running') return { state: 'run', value: run.stopping ? 'Stopping' : 'Auditing' };
   if (running) return { state: 'run', value: 'Checking' };
   if (!address) return { state: 'idle', value: 'No address' };
-  if (!scan) return { state: 'idle', value: 'Not checked' };
-  const open = scan.findings.filter((f) => f.state === 'open').length;
+  const states = [...(review?.findings ?? []), ...(scan?.findings ?? [])].map((f) => f.state);
+  const open = states.filter((state) => state === 'open').length;
   if (open) return { state: 'warn', value: open + ' to fix' };
-  const states = scan.findings.map((f) => f.state);
   if (states.includes('working')) return { state: 'run', value: 'Fixing' };
   if (states.includes('shipping')) return { state: 'run', value: 'Going live' };
   if (states.includes('draft')) return { state: 'idle', value: 'In a draft' };
   if (states.includes('merged')) return { state: 'warn', value: 'Not live yet' };
   if (states.length) return { state: 'idle', value: 'Not rechecked' };
+  if (run?.can_retry) return run.status === 'stopped' ? { state: 'idle', value: 'Stopped' } : { state: 'warn', value: 'Not finished' };
+  if (!scan) return { state: 'idle', value: 'Not checked' };
   const unknown = scan.checks.filter((c) => c.status === 'unknown').length;
   if (unknown === scan.checks.length) return { state: 'warn', value: 'Not opened' };
   return unknown ? { state: 'warn', value: unknown + ' unclear' } : { state: 'ok', value: 'All clear' };

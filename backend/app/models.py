@@ -51,6 +51,11 @@ class Site(Base):
     installation_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     default_branch: Mapped[str] = mapped_column(String(255), nullable=False)
     production_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    # Who the customers are, as the owner has said before the first GEO audit: two-letter codes, and in
+    # their own words which market it is.
+    country: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    language: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    market: Mapped[str | None] = mapped_column(String(300), nullable=True)
     # The pull request that adds the agent's workflow file. The rest is read from GitHub.
     agent_pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Not used any more: Claude's key as it was before SiteKey.
@@ -232,17 +237,26 @@ class GeoReport(Base):
     site_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("sites.id", ondelete="CASCADE"), nullable=False
     )
-    kind: Mapped[str] = mapped_column(String(16), nullable=False)  # scan; later review and import
-    status: Mapped[str] = mapped_column(String(16), nullable=False)  # running, done or failed
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)  # scan or audit; later import
+    # running, done or failed; for an audit also stopped
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
     # Only for reports that an agent writes: what it has read, and its run on GitHub.
     commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     provider: Mapped[str | None] = mapped_column(String(16), nullable=True)
     model: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
     run_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    run_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    # Set before GitHub is asked to start: without run_id the run may exist all the same.
+    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    stop_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The same as for a request: app/jobs.py.
+    watched_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    watched_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     # What there is besides the findings, and room for more. For a scan: the address, every check with its result, and which
-    # crawlers are let in. See app/geo/reports.py.
+    # crawlers are let in (app/geo/reports.py). For an audit: its steps, and what each of them has given (app/geo/audits.py).
     data: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default="{}"
     )
@@ -268,15 +282,16 @@ class GeoFinding(Base):
     check: Mapped[str] = mapped_column(String(32), nullable=False)
     severity: Mapped[str] = mapped_column(String(16), nullable=False)
     position: Mapped[int] = mapped_column(Integer, nullable=False)  # in the report
-    # title, places, why, fix, fixable_by and ask, as in app/geo/report.schema.json. A place that a scan
-    # has found has a `url` instead of a `file`.
+    # title, places, why, fix, fixable_by, ask and evidence, as in app/geo/report.schema.json. A place that a
+    # scan has found has a `url` instead of a `file`.
     data: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     # open, fixed or dismissed. That it is in a draft is not kept here: it follows from the requests that
     # fix it, so it can't get stuck.
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="open", server_default="open"
     )
-    answers: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)  # the owner's, to `ask`
+    # The owner's, to `ask`: a list of {question, answer}.
+    answers: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)
     seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 

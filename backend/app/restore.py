@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent_setup import SETUP_BRANCH
 from app.github import GitHubClient, GitHubError, client_for
-from app.models import UNFINISHED, Event, Request, RequestStatus, Site
+from app.models import UNFINISHED, Event, GeoReport, Request, RequestStatus, Site
 from app.versions import find_commits, lock_site, merged_requests, not_built, number
 
 logger = logging.getLogger("pass.restore")
@@ -222,6 +222,12 @@ async def refuse_while_busy(
     )
     if await session.scalar(busy.limit(1)):
         raise _refuse("busy", "Pass is still working on this site. Go back when that is done")
+    # Before an audit starts its run it may merge a newer workflow file, and the site would not be as it was confirmed.
+    starting = select(GeoReport.id).where(
+        GeoReport.site_id == site_id, GeoReport.kind == "audit", GeoReport.status == "running", GeoReport.dispatched_at.is_(None)
+    )
+    if await session.scalar(starting.limit(1)):
+        raise _refuse("busy", "An audit of this site is just starting. Go back in a few minutes")
 
 
 async def _refuse_if_same(gh: GitHubClient, name: str, version: str, head: str) -> None:

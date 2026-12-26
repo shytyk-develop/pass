@@ -1,4 +1,7 @@
-"""Runs of Claude, Codex and Gemini in GitHub Actions: starting one, and why one failed."""
+"""Runs of Claude, Codex and Gemini in GitHub Actions: starting one, and why one failed.
+
+For changes to a site. An audit (app/geo/audit_job.py) is another kind of run of the same workflow.
+"""
 from __future__ import annotations
 
 import base64
@@ -7,7 +10,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 
@@ -78,6 +81,13 @@ class NotSeenYet(RunFailed):
     """
 
 
+class Worker(Protocol):
+    """Who does the work in a run, whatever it is for."""
+
+    provider: str | None
+    model: str | None
+
+
 # “Unexpected inputs provided” and “Workflow does not have 'workflow_dispatch' trigger”.
 STALE = re.compile(r"unexpected inputs|workflow_dispatch", re.I)
 
@@ -94,6 +104,10 @@ async def dispatch(
         "model": run.model,
         "effort": run.effort or "",
     }
+    return await start_workflow(gh, base, inputs)
+
+
+async def start_workflow(gh: GitHubClient, base: str, inputs: dict[str, str]) -> dict[str, Any] | None:
     try:
         return await gh.dispatch_workflow(WORKFLOW_FILE, base, inputs)
     except GitHubError as exc:
@@ -238,9 +252,9 @@ def _refused(kind: str, agent: str, file: str | None) -> str | None:
     }.get(kind)
 
 
-def explain(kind: str, run: AgentRun, auth: str, file: str | None = None) -> Reason:
+def explain(kind: str, run: Worker, auth: str, file: str | None = None) -> Reason:
     """A reason in words for the chat. Only a missing or a refused key is a problem with the key."""
-    provider = BY_ID[run.provider]
+    provider = BY_ID[run.provider or ""]
     name, agent = provider.name, provider.agent
     key = provider.key(auth) or provider.keys[0]
     it = "token" if key.auth == SUBSCRIPTION else "API key"
@@ -285,7 +299,7 @@ def reason_in(log: str, run: AgentRun, auth: str) -> Reason:
     return explain(MEANING.get(word, word), run, auth, _file(more) if more else None)
 
 
-def _duration(job: dict[str, Any]) -> timedelta:
+def duration(job: dict[str, Any]) -> timedelta:
     if not job.get("started_at") or not job.get("completed_at"):
         return timedelta(0)
     return datetime.fromisoformat(job["completed_at"]) - datetime.fromisoformat(job["started_at"])
@@ -308,7 +322,7 @@ async def why_failed(
         jobs = await gh.list_run_jobs(result["id"])
         if conclusion == "timed_out" or (
             conclusion == "cancelled"
-            and any(_duration(job) >= TIME_LIMIT - TIME_LIMIT_SLACK for job in jobs)
+            and any(duration(job) >= TIME_LIMIT - TIME_LIMIT_SLACK for job in jobs)
         ):
             return RunFailed(
                 f"{agent_name(run.provider)} worked for more than 20 minutes and GitHub stopped the "

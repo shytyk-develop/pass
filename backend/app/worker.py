@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -340,7 +340,7 @@ async def _start_run(session: AsyncSession, gh: GitHubClient, req: Request, site
         try:
             details = await _dispatch(session, gh, req, run, task, base, auth)
         except RETRYABLE as exc:
-            if _is_final(exc) or attempt == DISPATCH_TRIES - 1:
+            if is_final(exc) or attempt == DISPATCH_TRIES - 1:
                 raise
             logger.warning("Request %s: dispatch failed: %r", req.id, exc)
         if details:
@@ -356,7 +356,7 @@ async def _start_run(session: AsyncSession, gh: GitHubClient, req: Request, site
         raise
 
 
-def _is_final(exc: Exception) -> bool:
+def is_final(exc: Exception) -> bool:
     """Asking GitHub again will not help."""
     return (
         isinstance(exc, GitHubError)
@@ -428,7 +428,7 @@ async def _finished_run(
             silent_since = None
         except RETRYABLE as exc:
             silent_since = silent_since or _now()
-            if _is_final(exc) or _now() - silent_since > GITHUB_SILENCE:
+            if is_final(exc) or _now() - silent_since > GITHUB_SILENCE:
                 raise
             logger.warning("Run %s: poll failed: %r", run.workflow_run_id, exc)
         if data and data["status"] == "completed":
@@ -474,7 +474,7 @@ async def _end_without_draft(
     elif isinstance(exc, NothingChanged):
         await _add_event(session, req.id, "pass", str(exc))
     else:
-        await _add_event(session, req.id, "pass", _error_text(exc), level="error")
+        await _add_event(session, req.id, "pass", error_text(exc), level="error")
 
 
 async def run_request_job(request_id: uuid.UUID) -> None:
@@ -613,7 +613,7 @@ async def _merge_pull(gh: GitHubClient, number: int, req: Request, base: str) ->
         raise
 
 
-def _error_text(exc: Exception) -> str:
+def error_text(exc: Exception) -> str:
     """Why a job failed, in words for the chat."""
     if isinstance(exc, GitHubLoginRequired):
         return "Pass can't use your GitHub account any more. Sign out, sign in again and retry"
@@ -628,6 +628,8 @@ def _error_text(exc: Exception) -> str:
         return f"GitHub: {exc.reason or exc}"
     if isinstance(exc, httpx.HTTPError):
         return f"Can't reach GitHub ({type(exc).__name__})"
+    if isinstance(exc, SQLAlchemyError):
+        return "Pass couldn't save this. Try again in a few minutes"  # its own words are for our log
     return str(exc)
 
 
@@ -713,6 +715,6 @@ async def run_ship_job(request_id: uuid.UUID) -> None:
                     await _drop_restore(gh, req)
                 give_up = merged or req.restore
                 req.status = RequestStatus.failed if give_up else RequestStatus.review
-                await on_event(_error_text(exc), level="error")
+                await on_event(error_text(exc), level="error")
             except Exception:
                 logger.exception("Failed to record error for %s", request_id)

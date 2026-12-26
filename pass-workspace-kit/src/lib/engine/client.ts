@@ -110,12 +110,16 @@ export type ApiAgent = {
 /** An empty production_url means that the site has no address. */
 export type SiteInput = { installation_id: number; repo_id: number; production_url: string };
 
-/** A problem of the live site. Titles, addresses and quotes come from the site: plain text only. */
+/** A problem of the live site or of its code. Titles, addresses and quotes come from others: plain text only. */
 export type ApiGeoFinding = {
   id: string; check: string; severity: 'blocker' | 'important' | 'nice'; title: string;
-  places: { url: string; quote: string }[]; why: string; fix: string;
+  /** `file`: found in the code, and `url` leads to it on GitHub. No url: there is no such file yet. */
+  places: { url: string | null; file: string | null; quote: string }[]; why: string; fix: string;
   /** `owner`: no change to the site's files would help. */
   fixable_by: 'agent' | 'needs_facts' | 'owner';
+  /** What only the owner knows, and what they have said to it, in the same order. No answers: not asked yet. */
+  ask: string[]; answers: string[];
+  evidence: { url: string; note: string }[];
   /** What became of it. `merged`: but the site was not built with it. `published`: but not checked since. */
   state: 'open' | 'working' | 'shipping' | 'draft' | 'merged' | 'published';
   /** The request that has it. */
@@ -133,9 +137,54 @@ export type ApiGeo = {
     /** Crawlers that are not about search: whether to let them in is up to the owner. */
     bots: { name: string; use: 'training' | 'gemini'; allowed: boolean }[];
   } | null;
+  /** Who the customers are. Not `known`: a guess from the site itself, which may be empty. */
+  customers: Customers & { known: boolean };
+  run: ApiGeoRun | null;
+  /** The latest of each. They can be from two audits. */
+  research: ApiGeoResearch | null;
+  review: ApiGeoReview | null;
+};
+/** Two-letter codes, and the owner's own words about the market. */
+export type Customers = { country: string; language: string; market: string };
+export type ApiGeoStep = {
+  id: 'checks' | 'research' | 'review'; state: 'waiting' | 'running' | 'done' | 'failed' | 'skipped' | 'stopped';
+  /** GitHub's own times. */
+  started_at: string | null; finished_at: string | null; error: string | null;
+};
+/** The latest full audit, whatever became of it. */
+export type ApiGeoRun = {
+  id: string; status: 'running' | 'done' | 'failed' | 'stopped'; stopping: boolean; created_at: string; error: string | null;
+  steps: ApiGeoStep[]; run_url: string | null; provider: string; model: string; effort: string | null; can_retry: boolean;
+};
+export type ApiGeoResearch = {
+  made_at: string; run_url: string | null; country: string; language: string; market_said: string; summary: string;
+  market: { offer: string | null; customers: string | null; place: string | null; language: string };
+  /** Null: the log of the searches does not bear out what was said. */ found_by_name: { status: 'found' | 'not_found' | 'other'; note: string; url: string | null } | null;
+  questions: {
+    text: string; intent: string; searches: string[]; site_answers: 'yes' | 'partly' | 'no'; missing: string | null; /** The site itself came up. */ site_in_results: boolean;
+    /** From the log of the run, not from the agent: whether it came up for this question, and whether the page was opened. */
+    who_answers: { url: string; why: string; in_results: boolean; opened: boolean }[];
+  }[];
+  /** For how many of the questions the site came up. */
+  site_in_results: number;
+  competitors: { name: string; url: string; strengths: { text: string; url: string }[]; opened: boolean }[];
+  phrases: { text: string; seen_at: string[]; on_site: boolean }[];
+  places_to_be_listed: { name: string; url: string; why: string }[];
+  searches: number; queries: number; pages: number;
+  /** What the workflow itself has to say about how much was done. */
+  note: string | null;
+};
+export type ApiGeoReview = {
+  made_at: string; run_url: string | null; commit: string; summary: string;
+  /** null: the site does not say it. */
+  understood: Record<'who' | 'what' | 'for_whom' | 'where' | 'price', string | null>;
+  questions_to_test: string[]; /** Findings that did not hold: Pass has checked their quotes and sources. */ left_out: number; findings: ApiGeoFinding[];
 };
 
 export type ApiFileChange = { filename: string; additions: number; deletions: number; patch: string | null; /** It decides how the site is built. */ build: boolean };
+
+/** The report as a file: a link, so that the browser saves it itself. */
+export const reportUrl = (siteId: string, kind: 'json' | 'md') => API + '/sites/' + encodeURIComponent(siteId) + '/geo/report.' + kind;
 
 export const client = {
   me: () => call<ApiUser>('/auth/me'),
@@ -168,5 +217,10 @@ export const client = {
   getGeo: (siteId: string) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo'),
   /** Read the live site now. It goes on in the backend: ask getGeo while `running`. */
   checkGeo: (siteId: string) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/check', { method: 'POST' }),
+  /** A full audit with the owner's Claude. It goes on in the backend: ask getGeo while `run` is running. */
+  startAudit: (siteId: string, customers: Customers, choice: Choice) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/audit', { method: 'POST', body: JSON.stringify({ ...customers, ...choice }) }),
+  stopAudit: (siteId: string) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/audit/stop', { method: 'POST' }),
+  retryAudit: (siteId: string) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/audit/retry', { method: 'POST' }),
+  answerFinding: (siteId: string, id: string, answers: string[]) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/findings/' + encodeURIComponent(id) + '/answers', { method: 'PUT', body: JSON.stringify({ answers }) }),
   getChanges: (id: string) => call<ApiFileChange[]>('/requests/' + encodeURIComponent(id) + '/changes'),
 };

@@ -72,10 +72,11 @@ class Api:
         tools = body.get("tools") or []
         blocks: list[dict[str, Any]] = [{"type": "text", "text": "Goodbye"}]
         if any(t.get("type", "").startswith("web_search") for t in tools):
-            # Claude Code asks the API to search in a request of its own.
+            # Claude Code asks the API to search in a request of its own. Nobody has written about unicorns.
             results = [
                 {"type": "web_search_result", "title": t, "url": u, "encrypted_content": "x", "page_age": None}
                 for t, u in FOUND
+                if "unicorn" not in json.dumps(body["messages"])
             ]
             blocks = [
                 {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "x"}},
