@@ -1,4 +1,4 @@
-// The bar under the preview: five cells, each with one short line on how things stand.
+// The bar under the preview: six cells, five in the demo, each with one short line on how things stand.
 import { ENGINE } from '../config';
 import type { ApiAgent } from '../engine/client';
 import type { LogLine, Panel, WorkspaceState } from '../engine/types';
@@ -60,6 +60,29 @@ function logsCell(s: WorkspaceState, d: Derived): Said {
   return { state: d.busy ? 'stream' : 'idle', value: lines.length ? plural(lines.length, 'line') : 'No lines' };
 }
 
+/** What AI search makes of the live site. It has nothing to do with the request on screen. */
+function geoCell(s: WorkspaceState): Said {
+  if (!s.siteId) return { state: 'idle', value: 'No site' };
+  if (!s.geo) return s.geoError ? { state: 'bad', value: 'No answer' } : { state: 'idle', value: 'Loading' };
+  const { address, running, scan, review, run } = s.geo;
+  if (run?.status === 'running') return { state: 'run', value: run.stopping ? 'Stopping' : 'Auditing' };
+  if (running) return { state: 'run', value: 'Checking' };
+  if (!address) return { state: 'idle', value: 'No address' };
+  const states = [...(review?.findings ?? []), ...(scan?.findings ?? [])].map((f) => f.state);
+  const open = states.filter((state) => state === 'open').length;
+  if (open) return { state: 'warn', value: open + ' to fix' };
+  if (states.includes('working')) return { state: 'run', value: 'Fixing' };
+  if (states.includes('shipping')) return { state: 'run', value: 'Going live' };
+  if (states.includes('draft')) return { state: 'idle', value: 'In a draft' };
+  if (states.includes('merged')) return { state: 'warn', value: 'Not live yet' };
+  if (states.length) return { state: 'idle', value: 'Not rechecked' };
+  if (run?.can_retry) return run.status === 'stopped' ? { state: 'idle', value: 'Stopped' } : { state: 'warn', value: 'Not finished' };
+  if (!scan) return { state: 'idle', value: 'Not checked' };
+  const unknown = scan.checks.filter((c) => c.status === 'unknown').length;
+  if (unknown === scan.checks.length) return { state: 'warn', value: 'Not opened' };
+  return unknown ? { state: 'warn', value: unknown + ' unclear' } : { state: 'ok', value: 'All clear' };
+}
+
 export function dockView(s: WorkspaceState, d: Derived): Cell[] {
   const path = pathView(s, d);
   // Nothing is known about a request before it has come, and nothing is claimed.
@@ -75,5 +98,7 @@ export function dockView(s: WorkspaceState, d: Derived): Cell[] {
     cell('preview', 'Preview', 'Preview', unknown ?? { ...preview, value: preview.value || 'No draft' }),
     cell('deploys', 'Deployments', 'Deploys', unknown && (s.turning || !s.deployments.length) ? unknown : deploysCell(s, d, path)),
     cell('logs', 'Logs', 'Logs', unknown ?? logsCell(s, d)),
+    // The demo has no backend that could open a site.
+    ...(ENGINE === 'api' ? [cell('geo', 'GEO', 'GEO', s.turning ? { state: 'idle', value: 'Loading' } : geoCell(s))] : []),
   ];
 }

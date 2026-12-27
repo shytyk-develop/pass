@@ -27,7 +27,7 @@ CUT = "[the rest of this diff is left out]"
 WORKFLOWS = ".github/workflows/"
 
 
-def _size(text: str) -> int:
+def size(text: str) -> int:
     return len(json.dumps(text, ensure_ascii=False).encode()) - 2
 
 
@@ -88,10 +88,10 @@ def _reference(task: str, intro: str, changes: list[tuple[str, str | None]]) -> 
 
     limit = LIMIT
     text = build(limit)
-    while _size(task) + _size(text) > TASK_BYTES and limit > 1_000:
+    while size(task) + size(text) > TASK_BYTES and limit > 1_000:
         limit = limit * 4 // 5
         text = build(limit)
-    return text if _size(task) + _size(text) <= TASK_BYTES else ""
+    return text if size(task) + size(text) <= TASK_BYTES else ""
 
 
 async def published_reference(

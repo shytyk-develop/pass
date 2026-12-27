@@ -2,8 +2,10 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
+from app.geo.claims import REPORT_LANGUAGES
+from app.geo.pages import line
 from app.models import RequestStatus
 from app.providers import BY_ID, CLAUDE
 
@@ -33,6 +35,8 @@ class Choice(BaseModel):
 class RequestCreate(Choice):
     site_id: uuid.UUID
     text: str = Field(min_length=1, max_length=4000)
+    # Findings of the site's last GEO check that this is to fix. The agent is told all about them.
+    finding_ids: list[uuid.UUID] = Field(default_factory=list, max_length=5)
 
 
 class Approval(BaseModel):
@@ -81,6 +85,7 @@ class RequestOut(BaseModel):
     stopping: bool  # stopped by the user, but GitHub has not confirmed it yet
     restore: bool  # goes back to a version; no agent has a part in it
     merged: bool  # in the default branch, so approving again only checks on the deployment
+    finding_ids: list[uuid.UUID]  # the GEO findings that it is to fix; doing it again takes them again
     created_at: datetime
     events: list[EventOut]
 
@@ -250,6 +255,224 @@ class FileChangeOut(BaseModel):
     deletions: int
     patch: str | None = None  # GitHub omits it for binary and very large files
     build: bool = False  # it decides how the site is built: see app/build_files.py
+
+
+class GeoCheckOut(BaseModel):
+    check: str  # see app/geo/checks.py
+    status: Literal["passed", "failed", "unknown"]
+    note: str  # why it is unknown, or what else there is to say
+
+
+class GeoBotOut(BaseModel):
+    """A crawler that is not about search. Whether to let it in is up to the owner."""
+
+    name: str
+    use: Literal["training", "gemini"]
+    allowed: bool
+
+
+class GeoPlaceOut(BaseModel):
+    """On the live site, or in a file of the project."""
+
+    url: str | None  # of the page, or of the file on GitHub: None if there is no such file yet
+    file: str | None = None
+    quote: str  # from the site: plain text, never markup
+
+
+class GeoEvidenceOut(BaseModel):
+    url: str
+    note: str
+
+
+class GeoFindingOut(BaseModel):
+    id: uuid.UUID
+    check: str
+    severity: Literal["blocker", "important", "nice"]
+    title: str
+    places: list[GeoPlaceOut]
+    why: str
+    fix: str
+    fixable_by: Literal["agent", "needs_facts", "owner"]
+    ask: list[str] = []  # what only the owner knows
+    answers: list[str]  # to these, in their order, some may be empty; no list: not answered yet
+    evidence: list[GeoEvidenceOut] = []
+    state: Literal["open", "working", "shipping", "draft", "merged", "published"]
+    request_id: uuid.UUID | None  # the request that has it, unless it is open
+    can_fix: bool
+
+
+class GeoScanOut(BaseModel):
+    checked_at: datetime
+    address: str  # of the home page, after its redirects
+    pages: int  # how many could be read
+    checks: list[GeoCheckOut]
+    bots: list[GeoBotOut]
+    findings: list[GeoFindingOut]  # what is still to fix, the worst first
+
+
+class GeoCustomers(BaseModel):
+    """Who the customers of the site are. Two-letter codes, and the owner's own words."""
+
+    country: str = Field(pattern=r"^[A-Z]{2}$")
+    language: str = Field(pattern=r"^[a-z]{2}$")
+    market: Annotated[str, Field(max_length=300), AfterValidator(line)] = ""
+
+
+class GeoAuditStart(Choice, GeoCustomers):
+    report_language: Literal[*REPORT_LANGUAGES] = "en"
+
+    @model_validator(mode="after")
+    def _only_claude(self) -> "GeoAuditStart":
+        if self.provider != CLAUDE.id:
+            raise ValueError("Only Claude can make a full audit yet")
+        return self
+
+
+Answer = Annotated[str, Field(max_length=500), AfterValidator(line)]
+
+
+class GeoAnswers(BaseModel):
+    answers: list[Answer] = Field(min_length=1, max_length=5)
+
+
+class GeoCustomersOut(BaseModel):
+    country: str  # empty: Pass has no idea
+    language: str
+    market: str
+    known: bool  # the owner has said it; otherwise it is a guess
+    report_language: str  # that of the last audit
+
+
+class GeoStepOut(BaseModel):
+    id: Literal["checks", "research", "review"]
+    state: Literal["waiting", "running", "done", "failed", "skipped", "stopped"]
+    started_at: datetime | None  # GitHub's own times, but for the checks
+    finished_at: datetime | None
+    error: str | None
+
+
+class GeoRunOut(BaseModel):
+    """The latest audit, whatever became of it."""
+
+    id: uuid.UUID
+    status: Literal["running", "done", "failed", "stopped"]
+    stopping: bool
+    created_at: datetime
+    error: str | None
+    steps: list[GeoStepOut]
+    run_url: str | None
+    provider: str
+    model: str
+    effort: str | None
+    can_retry: bool
+
+
+class GeoMarketOut(BaseModel):
+    offer: str | None
+    customers: str | None
+    place: str | None
+    language: str
+
+
+class GeoNameOut(BaseModel):
+    status: Literal["found", "not_found", "other"]
+    note: str
+    url: str | None
+
+
+class GeoSourceOut(BaseModel):
+    url: str
+    why: str
+    # From the log of the run, not from the agent.
+    in_results: bool  # it came up when this question was searched for
+    opened: bool
+    local: bool | None = None  # it serves these customers where they are; None: an older report does not say
+
+
+class GeoQuestionOut(BaseModel):
+    text: str
+    intent: Literal["need", "place", "price", "comparison", "occasion"]
+    searches: list[str]
+    site_answers: Literal["yes", "partly", "no"]
+    missing: str | None
+    who_answers: list[GeoSourceOut]
+    site_in_results: bool  # the site itself came up
+
+
+class GeoStrengthOut(BaseModel):
+    text: str
+    url: str
+
+
+class GeoCompetitorOut(BaseModel):
+    name: str
+    url: str
+    strengths: list[GeoStrengthOut]
+    opened: bool  # a page of its site was
+
+
+class GeoPhraseOut(BaseModel):
+    text: str
+    seen_at: list[str]
+    on_site: bool  # Pass has looked in the whole text of the site
+
+
+class GeoListingOut(BaseModel):
+    name: str
+    url: str
+    why: str
+
+
+class GeoResearchOut(BaseModel):
+    made_at: datetime
+    country: str
+    language: str
+    market_said: str
+    summary: str
+    market: GeoMarketOut
+    found_by_name: GeoNameOut | None  # None: the log does not bear out what the agent said
+    questions: list[GeoQuestionOut]
+    site_in_results: int  # for how many of the questions
+    competitors: list[GeoCompetitorOut]
+    phrases: list[GeoPhraseOut]
+    places_to_be_listed: list[GeoListingOut]
+    searches: int
+    queries: int  # one search can be several
+    pages: int  # opened ones
+    note: str | None  # what the workflow has to say about how much was done
+    run_url: str | None
+
+
+class GeoUnderstoodOut(BaseModel):
+    who: str | None
+    what: str | None
+    for_whom: str | None
+    where: str | None
+    price: str | None
+
+
+class GeoReviewOut(BaseModel):
+    made_at: datetime
+    run_url: str | None
+    commit: str
+    summary: str
+    understood: GeoUnderstoodOut
+    questions_to_test: list[str]
+    left_out: int  # findings that did not hold: their quote is in no file, or their source was never read
+    findings: list[GeoFindingOut]
+
+
+class GeoOut(BaseModel):
+    address: str | None  # the site's, as Pass knows it
+    running: bool  # a check of the live site
+    error: str | None  # why the last check gave nothing
+    scan: GeoScanOut | None  # the last one that did, unless the address has changed since
+    customers: GeoCustomersOut
+    warning: str | None  # the repository is not the source of this site, so there are no findings about the code
+    run: GeoRunOut | None
+    # The latest that there are. They can be of two audits.
+    research: GeoResearchOut | None
+    review: GeoReviewOut | None
 
 
 class UserOut(BaseModel):

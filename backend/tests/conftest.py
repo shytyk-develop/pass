@@ -575,7 +575,8 @@ async def db(anyio_backend):
 
     async with engine.begin() as conn:
         tables = "users, sessions, github_tokens, sites, site_keys, requests, events, agent_runs"
-        await conn.execute(text(f"TRUNCATE {tables}"))
+        geo = "geo_reports, geo_findings, geo_fixes"
+        await conn.execute(text(f"TRUNCATE {tables}, {geo}"))
     async with SessionLocal() as session:
         yield session
     await engine.dispose()  # pooled connections belong to this test's event loop

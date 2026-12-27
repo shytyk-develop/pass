@@ -48,13 +48,16 @@ VERSIONS = (
     "908caa4d1c21aed455706dc53f51fed044226db33afac7a47b3469ce04f545f6",
     "4cd39f00cf4b1f05554fe562943fba0f8376f0d59f6ace334cd428163f1c7d0f",
     "83980c446439b9c39a31b2cb8189673c039cbf4f1f5f1d9a58deac295455bc2b",
+    "2e7a1295824b6fc7a925b02fd7df2aa97a85761719856f3bb0d50f55c8e5c69c",
+    "05da7308ae8c41627bb99f18fd9a0a7cd1cf90f24c566c5443ba5327f8f2e22f",
+    "a98705c443bf1a35320ae714c8f2fbc599aa611eea1a2009fb2f29136e815729",
 )
 
 PULL_TITLE = "Update the Pass agent workflow"
 PULL_BODY = f"""Adds or updates `{WORKFLOW_PATH}`, which lets Pass run Claude, OpenAI Codex or Gemini in this repository's GitHub Actions.
 Nothing else changes.
 
-It starts only when Pass asks for a change and saves its work to a `pass/req-…` draft branch.
+It starts only when Pass asks for a change, which it saves to a `pass/req-…` draft branch, or for a GEO audit, which only reads.
 
 The keys belong in this repository's Actions secrets, and one of them is enough:
 {", ".join(f"`{key.secret}`" for p in PROVIDERS for key in p.keys)}. Never paste them into Pass."""
@@ -232,6 +235,13 @@ async def can_run(session: AsyncSession, gh: GitHubClient, site: Site, provider:
         return False
     kind, _ = await _look(gh, site.default_branch)
     return kind in ("current", "old")
+
+
+async def require_agent(session: AsyncSession, site: Site, provider: str) -> None:
+    """Without the file or the provider's key there is nothing to start."""
+    if not await can_run(session, client_for(site), site, provider):
+        message = f"Set {BY_ID[provider].name} up for this site first"
+        raise HTTPException(status_code=409, detail={"code": "agent_not_ready", "message": message})
 
 
 def _pull_url(site: Site, number: int) -> str:

@@ -41,6 +41,17 @@ def not_built(merged: list[Request]) -> list[Request]:
     return [r for r in merged[last + 1 :] if r.status == RequestStatus.failed]
 
 
+def still_in(merged: list[Request]) -> set[uuid.UUID]:
+    """Of these, the ones whose changes the site has now: going back to a version has undone what came after it."""
+    now: frozenset[uuid.UUID] = frozenset()
+    at: dict[str, frozenset[uuid.UUID]] = {}
+    for request in merged:
+        now = at.get(request.restore_sha, frozenset()) if request.restore_sha else now | {request.id}
+        if request.merge_sha:
+            at[request.merge_sha] = now
+    return set(now)
+
+
 def _host(url: str | None) -> str:
     return (urlsplit(url or "").hostname or "").removeprefix("www.")
 

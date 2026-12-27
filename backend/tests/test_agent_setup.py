@@ -20,6 +20,8 @@ EDITED = TEMPLATE.replace("--max-turns 30", "--max-turns 300")
 
 # Every version of the template that Pass has ever put into a repository, without the current one.
 OLD = [f.read_text() for f in sorted((Path(__file__).parent / "old_workflows").glob("*.yml"))]
+# The last one that read a single key of Claude's. The later ones are told which of the two to use.
+ONE_KEY = next(c for c in reversed(OLD) if OAUTH_LINE in c)
 
 
 def with_api_key(content: str) -> str:
@@ -54,9 +56,10 @@ async def state(client, url: str) -> str:
         (TEMPLATE.replace("\n", "\r\n"), "current", None),
         (TEMPLATE.replace("\n", " \t\n") + "\n\n", "current", None),
         (TEMPLATE.rstrip("\n"), "current", None),
-        (OLD[-1], "old", SUBSCRIPTION),
-        (with_api_key(OLD[-1]), "old", API_KEY),
-        (with_api_key(OLD[-1]).replace("\n", "\r\n"), "old", API_KEY),
+        (OLD[-1], "old", None),
+        (ONE_KEY, "old", SUBSCRIPTION),
+        (with_api_key(ONE_KEY), "old", API_KEY),
+        (with_api_key(ONE_KEY).replace("\n", "\r\n"), "old", API_KEY),
         (OLD[0].replace("\n", "\r\n"), "old", SUBSCRIPTION),
         (None, "missing", None),
         ("", "changed", None),
@@ -65,9 +68,9 @@ async def state(client, url: str) -> str:
         (OLD[2].replace("--max-turns 30", "--max-turns 5"), "changed", SUBSCRIPTION),
         (TEMPLATE.replace("    steps:", "  steps:"), "changed", None),  # indentation
         (TEMPLATE.replace("\n\n", "\n"), "changed", None),
-        (OLD[-1].replace(OAUTH_LINE, "anthropic_api_key: sk-ant-open"), "changed", None),
+        (ONE_KEY.replace(OAUTH_LINE, "anthropic_api_key: sk-ant-open"), "changed", None),
         # Both keys: nobody has chosen the paid one.
-        (OLD[-1].replace(OAUTH_LINE, f"{OAUTH_LINE}\n          {API_KEY_LINE}"), "changed", None),
+        (ONE_KEY.replace(OAUTH_LINE, f"{OAUTH_LINE}\n          {API_KEY_LINE}"), "changed", None),
     ],
 )
 def test_comparison(content, kind, auth):

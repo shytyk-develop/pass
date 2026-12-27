@@ -9,7 +9,7 @@ from sqlalchemy import func, select, update
 from app import jobs as app_jobs
 from app.agent_setup import WORKFLOW as OUR_FILE
 from app.models import Request, RequestStatus
-from app.reference import LIMIT, TASK_BYTES, _reference, _size
+from app.reference import LIMIT, TASK_BYTES, _reference, size
 from tests.conftest import connect_with_claude, log_in, repo
 from tests.git_github import WORKFLOW, GitGitHub
 from tests.test_agent_setup import OLD
@@ -660,7 +660,7 @@ def test_reference_fits(letter, text):
     long = "\n".join([letter * 60] * 2000)
     changes = [("v5 · “short”", "one line"), *[(f"v{n} · “{'ж' * 500}”", long) for n in range(4, 0, -1)]]
     got = _reference(text, "It lists changes.", changes)
-    assert len(got) <= LIMIT and _size(text) + _size(got) <= TASK_BYTES
+    assert len(got) <= LIMIT and size(text) + size(got) <= TASK_BYTES
     assert "one line" in got and got.count("is left out]") == 4
     assert got.rstrip().endswith(">") and got.count("</reference-") == 1
     if letter == "a":

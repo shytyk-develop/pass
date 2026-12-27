@@ -1,6 +1,6 @@
 import type { ActionStatus } from '../action';
 import type { Catalogue, Choice } from '../models';
-import type { ApiAgent, ApiDraft, ApiSite, ApiStatus, ApiSummary } from './client';
+import type { ApiAgent, ApiDraft, ApiGeo, ApiSite, ApiStatus, ApiSummary } from './client';
 
 export type StepType = 'read' | 'search' | 'edit' | 'check' | 'warn' | 'run';
 /** What goes on between two real steps of a run: see view/activity.ts. */
@@ -51,7 +51,7 @@ export type ResultMessage = {
   by?: string;
 };
 /** What a message offers to do next: see ui.act. */
-export type Action = 'versions' | 'edit' | 'update' | 'restore' | 'recheck';
+export type Action = 'versions' | 'edit' | 'update' | 'restore' | 'recheck' | 'again';
 export type TextMessage = { kind: 'text'; text: string; chips?: string[]; actions?: Action[]; /** The run on GitHub that this is about. */ href?: string };
 export type DeployMessage = { kind: 'deploy'; text: string; status: 'Deployed'; ver: string; detail: string; who?: string };
 
@@ -74,7 +74,7 @@ export type Toast = { text: string; tag: number };
 
 export type Mode = 'live' | 'draft';
 /** The windows of the bar under the preview. */
-export type Panel = 'agent' | 'changes' | 'preview' | 'deploys' | 'logs';
+export type Panel = 'agent' | 'changes' | 'preview' | 'deploys' | 'logs' | 'geo';
 export type LogSrc = 'all' | 'pass' | 'agents' | 'build' | 'deploy' | (string & {}); // or one agent
 
 export type CheckStatus = 'idle' | 'run' | 'wait' | 'pass' | 'fail';
@@ -113,7 +113,7 @@ export type EngineEvent =
   | { type: 'deployed'; v: number; title?: string; who?: string }
   /** The agents could not finish; `text` is the reason shown in the chat. `keepDraft`: it was a change
    *  to a draft, and the draft from before it stays up for review. */
-  | { type: 'failed'; text: string; href?: string; keepDraft?: boolean }
+  | { type: 'failed'; text: string; href?: string; keepDraft?: boolean; actions?: Action[] }
   /** Stopped by the user. */
   | { type: 'stopped'; href?: string; keepDraft?: boolean }
   /** The agent is done and has changed nothing. */
@@ -181,6 +181,13 @@ export type WorkspaceState = {
   /** The agents in the site's GitHub Actions; null until the backend has looked. */
   agent: ApiAgent | null;
   agentError: string;
+  /** How AI search reads the live site; null until the backend has said. */
+  geo: ApiGeo | null;
+  geoError: string;
+  /** Findings that are ticked in the GEO window. */
+  geoPicked: string[];
+  /** The findings that the request on screen is to fix. Doing it again takes them again. */
+  fixing: string[];
   /** The provider whose key the Agent window asks for. Empty: none; null: the one that needs it. */
   keyFor: string | null;
   /** Messages up to this id were there when the conversation was opened. Only later ones come in with motion. */

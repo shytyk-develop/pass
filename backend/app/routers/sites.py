@@ -4,7 +4,7 @@ from typing import Annotated
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Path, Response
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,9 +13,10 @@ from app.agent_setup import agent_status, confirm_key, enable_agent
 from app.auth import AuthError, check_origin, current_user, get_github_token
 from app.config import get_settings
 from app.db import get_session
+from app.geo import audits
 from app.github import GitHubError, client_for, list_installation_repos, list_repos, read_blob
 from app.icons import ICON_LIMIT, KEEP_FOUND, KEEP_MISSING, Icon, picture_type, site_icon
-from app.models import STOPPABLE, AgentRun, Request, RequestStatus, Site, User
+from app.models import STOPPABLE, AgentRun, GeoReport, Request, RequestStatus, Site, User
 from app.providers import EFFORTS, PROVIDERS
 from app.restore import plan_restore, start_restore
 from app.schemas import (
@@ -153,6 +154,17 @@ async def connect_site(
         .on_conflict_do_update(index_elements=[Site.user_id, Site.github_repo_id], set_=changes)
         .returning(Site.id)
     )
+    if "production_url" in changes:
+        # Another address is another site: nobody would see what an audit of the old one finds, and it costs money.
+        await session.execute(
+            update(GeoReport)
+            .where(
+                GeoReport.site_id == site_id, GeoReport.kind == "audit", GeoReport.status == "running",
+                GeoReport.stop_requested_at.is_(None), GeoReport.data["url"].astext.is_distinct_from(production_url),
+            )
+            .values(stop_requested_at=func.now())
+            .execution_options(synchronize_session=False)
+        )  # fmt: skip
     await session.commit()
     return await own_site(session, site_id, user)
 
@@ -189,6 +201,9 @@ async def disconnect_site(
             .order_by(AgentRun.request_id, AgentRun.created_at.desc())
         )
     )
+    audit = await audits.newest(session, site.id, GeoReport.status == audits.RUNNING)
+    if audit and audit.run_id:
+        run_ids.append(audit.run_id)
     gh = client_for(site)
     # The database deletes the events and runs along with their requests.
     await session.execute(delete(Request).where(Request.site_id == site.id))

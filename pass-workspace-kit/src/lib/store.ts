@@ -29,7 +29,7 @@ export function fresh(now = Date.now()): WorkspaceState {
     siteName: ENGINE === 'mock' ? SITE.name : '',
     siteHost: ENGINE === 'mock' ? SITE.host : '',
     sites: [], siteId: null, requests: [], openId: null, load: ENGINE === 'mock' ? 'ready' : 'loading', adding: false, removing: null,
-    catalogue: null, choice: NO_CHOICE, worker: CLAUDE, keyFor: null, phase: null, agent: null, agentError: '', offerAgent: false, fit: null, sure: false, restore: null, target: null, turning: false, still: 0, warm: null, reloads: {},
+    catalogue: null, choice: NO_CHOICE, worker: CLAUDE, keyFor: null, phase: null, agent: null, agentError: '', geo: null, geoError: '', geoPicked: [], fixing: [], offerAgent: false, fit: null, sure: false, restore: null, target: null, turning: false, still: 0, warm: null, reloads: {},
     now,
     mc: 0,
     lid: 0,
@@ -79,7 +79,10 @@ export const engine: Engine = api ?? createMockEngine({ get, set });
 export const ui = {
   setDraft: (draft: string) => set({ draft }),
   setNavQ: (navQ: string) => set({ navQ }),
-  openPanel: (panel: Panel) => set({ panel, keyFor: null, ...(panel === 'logs' ? ALL_LINES : {}) }),
+  openPanel: (panel: Panel) => {
+    set({ panel, keyFor: null, ...(panel === 'logs' ? ALL_LINES : {}) });
+    if (panel === 'geo') void api?.askGeo(); // a check may be due that the server did not get to
+  },
   togglePanel: (panel: Panel) => { if (get().panel === panel) ui.closePanel(); else ui.openPanel(panel); },
   /** Show in the Agent window how a provider gets its key. */
   addKey: (keyFor: string) => set({ panel: 'agent', keyFor }),
@@ -120,7 +123,12 @@ export const ui = {
     else if (action === 'update') api?.updateDraft();
     else if (action === 'recheck') api?.recheck();
     else if (action === 'restore') set({ target: s.restore && targetNamed(s.requests, s.restore.name) });
-    else {
+    else if (action === 'again') api?.runAgain();
+    else if (s.fixing.length && !s.ready) {
+      // Its text only names the findings. What can be edited is which of them to fix. A change to the draft is typed.
+      set({ geoPicked: s.fixing });
+      ui.openPanel('geo');
+    } else {
       const said = s.messages.findLast((m) => m.kind === 'person');
       if (said?.kind === 'person') set({ draft: said.text });
       focus('composer');
@@ -130,6 +138,8 @@ export const ui = {
   setTarget: (target: Target | null) => set({ target }),
   setSure: (sure: boolean) => set({ sure }),
   setAdding: (adding: boolean) => set({ adding }),
+  /** Tick a finding in the GEO window, or take the tick away. */
+  pickFinding: (id: string, on: boolean) => set((s) => ({ geoPicked: s.geoPicked.filter((x) => x !== id).concat(on ? id : []) })),
   /** The site itself is kept: its window stays open for a moment after the site is gone. */
   setRemoving: (id: string | null) => set((s) => ({ removing: s.sites.find((x) => x.id === id) ?? null })),
   /** Load the workspace: from the backend, or in the demo from localStorage, which is read synchronously. */
