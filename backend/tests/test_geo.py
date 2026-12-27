@@ -109,7 +109,7 @@ async def test_first_check(client, db, jobs, site, web):  # noqa: F811
     await connect(client, production_url=URL)
     assert await geo(client, site) == {
         "address": URL, "running": False, "error": None, "scan": None, "run": None, "research": None, "review": None,
-        "customers": {"country": "", "language": "", "market": "", "known": False},
+        "customers": {"country": "", "language": "", "market": "", "known": False, "report_language": "en"}, "warning": None,
     }  # fmt: skip
     assert not jobs  # looking checks nothing
     started = await check(client, site)
@@ -121,7 +121,7 @@ async def test_first_check(client, db, jobs, site, web):  # noqa: F811
     got = await geo(client, site)
     assert not got["running"] and got["error"] is None
     scan = got["scan"]
-    assert len(scan["checks"]) == 10 and scan["pages"] == 2
+    assert len(scan["checks"]) == 11 and scan["pages"] == 2
     assert [c["check"] for c in scan["checks"] if c["status"] == "failed"] == ["description", "language"]
     assert [(f["check"], f["severity"], f["state"], f["can_fix"]) for f in scan["findings"]] == [
         ("description", "important", "open", True), ("language", "nice", "open", True),

@@ -22,8 +22,8 @@ import httpx
 
 from app import web
 from app.config import get_settings
+from app.geo.addresses import LEGAL, same_language
 from app.geo.addresses import read as read_address
-from app.geo.addresses import same_language
 from app.geo.checks import (
     SMALL_SITE,
     Result,
@@ -36,7 +36,7 @@ from app.geo.checks import (
     refused,
     run_checks,
 )
-from app.geo.pages import MAX_ADDRESS, MAX_METAS, META_LIMIT, Page, PageText, decode, read_page, unescape
+from app.geo.pages import LINES_LIMIT, MAX_ADDRESS, MAX_METAS, META_LIMIT, Page, PageText, decode, read_page, unescape
 from app.geo.robots import LIMIT as ROBOTS_LIMIT
 from app.geo.robots import Robots, comparable
 
@@ -46,6 +46,7 @@ PAGE_TIME = 10.0  # for one address with its redirects
 SITEMAP_TIME = 20.0  # for all sitemaps together
 PAGES_TIME = 60.0  # for all pages but the home page
 PAGES = 10
+MORE = 150  # at most: those that an audit reads besides, to know what the site says in all
 LINKS = 3  # of them, at least, for links of the home page that the sitemap doesn't have
 AT_ONCE = 3  # requests to one site
 CHILD_SITEMAPS = 3
@@ -65,12 +66,6 @@ NO_PAGE = re.compile(
     re.I,
 )
 LOGIN = re.compile(r"^/(?:[a-z]{2}/)?(?:log-?in|sign-?in|auth|sso)(?:/|$)", re.I)
-# Pages that say nothing about what the site offers. Read for an audit only if there is nothing better.
-LEGAL = re.compile(
-    r"privacy|cookie|terms|disclaimer|legal|gdpr|imprint|impressum|datenschutz|(?:^|[/-])agb(?:$|[/.-])|voorwaarden"
-    r"|confidentialit|mentions-legales|condiciones|aviso-legal|politica-de|informativa|regulamin|polityka|ochrana-osobnich",
-    re.I,
-)
 
 
 # Linux has a second error for a name that exists without an address.
@@ -96,6 +91,8 @@ class Scan:
     bots: list[dict[str, Any]] = field(default_factory=list)
     language: str = ""  # what the home page says about itself, such as “nl” or “nl-BE”
     texts: list[PageText] = field(default_factory=list)  # only for an audit
+    all_texts: list[PageText] = field(default_factory=list)  # of every page that was read, in all languages
+    whole: bool = False  # and those are all pages that Pass knows of
 
 
 def _http() -> httpx.AsyncClient:
@@ -392,7 +389,18 @@ def _choose_texts(reader: Reader, home: Page, listed: list[httpx.URL], language:
     return [chosen[page] for page in order[:PAGES]]
 
 
-async def _texts(reader: Reader, home: Page, read: list[Page], listed: list[httpx.URL], language: str) -> list[PageText]:
+def _others(reader: Reader, home: Page, listed: list[httpx.URL], known: set[str], language: str) -> list[httpx.URL]:
+    """The pages of the site that nobody has opened yet, first those in the language of the customers."""
+    linked = [url for address in home.links if (url := reader.own(address)) and not url.query]
+    left = {_key(url): url for url in [*listed, *linked] if not NO_PAGE.search(url.path) and not LOGIN.search(url.path)}
+    order = {key: url for key, url in left.items() if key not in known}
+    return sorted(order.values(), key=lambda url: same_language(read_address(str(url)).language) not in ("", language))
+
+
+async def _texts(
+    reader: Reader, home: Page, read: list[Page], listed: list[httpx.URL], language: str
+) -> tuple[list[PageText], list[PageText], bool]:
+    """The pages for the customers, all pages that could be read, and whether those are all that there are."""
     language = same_language(language)
     chosen = await asyncio.to_thread(_choose_texts, reader, home, listed, language)
     known = {_key(page.url): page for page in [*read, home]}
@@ -401,7 +409,19 @@ async def _texts(reader: Reader, home: Page, read: list[Page], listed: list[http
     # An address may not say its language, but the page itself does. And several may lead to one page.
     pages = {_key(page.url): page for url in chosen if (page := known.get(_key(url))) and page.read and page.lines}
     suits = [page for page in pages.values() if same_language(page.lang[:2].lower()) in ("", language)]
-    return [PageText(page.url, page.title or "", "\n".join(page.lines or ())) for page in suits or pages.values()]
+    mine = [PageText(page.url, page.title or "", "\n".join(page.lines or ())) for page in suits or pages.values()]
+
+    left = await asyncio.to_thread(_others, reader, home, listed, set(known), language)
+    rest = await _pages(reader, [(url, False) for url in left[:MORE]])
+    every = {id(page): page for page in [*pages.values(), home, *read, *more, *rest]}
+    said = {}
+    for page in every.values():
+        if page.read:
+            text = "\n".join(filter(None, [page.title, *page.metas.get("description", []), *(page.lines or ())]))
+            said.setdefault(_key(page.url), PageText(page.url, page.title or "", text))
+    cut = any(page.cut or sum(map(len, page.lines or ())) >= LINES_LIMIT for page in every.values())
+    whole = len(left) <= MORE and not cut and all(page.read or page.status in (200, 404, 410) for page in every.values())
+    return mine, list(said.values()), whole
 
 
 async def scan(address: str, owner: uuid.UUID | None = None, language: str | None = None) -> Scan:
@@ -457,5 +477,5 @@ async def _scan(client: httpx.AsyncClient, address: str, language: str | None) -
         small=links < SMALL_SITE,
     )  # fmt: skip
     results, bots = await asyncio.to_thread(_judge, site)
-    texts = await _texts(reader, home, pages, listed, language) if language is not None else []
-    return Scan(results, home.url, len(site.readable), bots, home.lang[:20], texts)
+    texts = await _texts(reader, home, pages, listed, language) if language is not None else ([], [], False)
+    return Scan(results, home.url, len(site.readable), bots, home.lang[:20], *texts)

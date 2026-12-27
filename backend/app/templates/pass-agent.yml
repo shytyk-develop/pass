@@ -11,7 +11,7 @@ on:
         options: [edit, audit]
         default: edit
       task:
-        description: "What to change, or how to review the code in an audit"
+        description: "What to change, or how to review the code in an audit. There, none: no review"
         required: true
         type: string
       research_task:
@@ -536,7 +536,9 @@ jobs:
                 | .tool_input
                 | ([.questions, (.questions | own($found))] | transpose | map(select(.[1] == []) | .[0].text | "“" + .[:100] + "”")) as $alone
                 | (direct | length) as $direct
+                | ([.questions[] | select(.main == false)] | length) as $aside
                 | (if $alone != [] then " Questions without a search of their own: \($alone | join(", ")). Search each of them in 2 to 5 words and write that search into `searches` as you have typed it, or take the question out." else "" end)
+                + (if $aside > 1 then " Questions about something that the site only mentions: \($aside), and one is enough. Ask about its main offer instead." else "" end)
                 + (if $direct < $least then " Direct competitors: \($direct), the aim is \($least) or more. Search for others that offer the same. Directories do not count. If there are no others, leave it at that." else "" end)
               ' 2>/dev/null) || more=""
               missing="$missing$more"
@@ -652,8 +654,13 @@ jobs:
             | .questions |= [to_entries[] | $own[.key] as $mine | select($mine != []) | .value
                 | INDEX($found[$mine[]].urls[] | page; .) as $results
                 | .searches = [$found[$mine[]].query]
+                | .intent as $intent
                 | .who_answers |= (map((.url | page) as $page | select($results[$page] or $read[$page])
-                    | {url: $pages[$page], why, in_results: ($results[$page] != null), opened: ($read[$page] != null)}) | distinct(.url))]
+                    | select(.kind == "provider" or .kind == "comparison" or (.kind == "facts" and $intent == "price"))
+                    | {url: $pages[$page], why, kind, local, in_results: ($results[$page] != null), opened: ($read[$page] != null)}) | distinct(.url))]
+            | .questions as $kept
+            # One question about what the site only mentions is enough.
+            | .questions |= ([.[] | select(.main | not)][1:] as $more | map(select(IN($more[]) | not)))
             | .competitors = (direct | homes)
             | .competitors[].strengths |= map((.url | page) as $page | select($read[$page]) | .url = $pages[$page])
             | .places_to_be_listed |= homes
@@ -662,7 +669,7 @@ jobs:
             # Where only the site is named, one of its pages shows that it was there.
             | ([.. | objects | .url, .seen_at[]? | strings] + [.competitors[], .places_to_be_listed[] | .url
                 | select($pages[page] == null) | site as $site | first($pages[] | select(site == $site))]) as $used
-            | (($answer.questions | length) - (.questions | length)) as $unasked
+            | (($answer.questions | length) - ($kept | length)) as $unasked
             | {
                 version: 1,
                 research: $research,
@@ -707,7 +714,7 @@ jobs:
   review:
     name: Code review
     needs: research
-    if: ${{ !cancelled() && inputs.mode == 'audit' }}
+    if: ${{ !cancelled() && inputs.mode == 'audit' && inputs.task != 'none' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -748,7 +755,7 @@ jobs:
           found=""
           if [ -f "$file" ] && [ ! -L "$file" ] && [ "$(wc -c < "$file")" -le "$MAX_ANSWER_BYTES" ]; then
             # All that the program can take at once is 128 KB, together with the task.
-            for part in '.phrases |= map({text, on_site})' 'del(.phrases) | .questions[]?.who_answers |= .[:2]'; do
+            for part in '.phrases |= map({text})' 'del(.phrases) | .questions[]?.who_answers |= .[:2]'; do
               found=$(jq -ce "(if .note then {note} else {} end) + (.research | $part)" "$file")
               if [ "$(printf '%s' "$found" | wc -c)" -le 60000 ]; then break; fi
               found=""
@@ -764,7 +771,7 @@ jobs:
               printf '%s\n' "$found" | sed 's/@/\\u0040/g'
               echo "</$tag>"
             else
-              echo "There is no research this time, so leave out \`missing_topic\`."
+              echo "There is nothing from the web this time, so leave out \`missing_topic\` and do not mention this."
             fi
             echo "$tag-end"
           } >> "$GITHUB_OUTPUT"

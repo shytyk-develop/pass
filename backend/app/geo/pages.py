@@ -63,6 +63,7 @@ class PageText(NamedTuple):
     url: str
     title: str
     text: str
+    cut: bool = False  # there is more of it on the page
 
 
 @dataclass

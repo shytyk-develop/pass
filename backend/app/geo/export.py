@@ -8,12 +8,16 @@ from typing import Any
 from urllib.parse import quote
 
 from fastapi.encoders import jsonable_encoder
+
 # Nothing that a stranger wrote may turn into a link, a picture, HTML or a heading of the file.
 MARKUP = re.compile(r"([\\`*_\[\]<>|~#!&])")
 # GitHub makes a link of a bare address too.
 BARE = re.compile(r"\b(https?|ftp|mailto|xmpp)(?=:)|\b(www)(?=\.)", re.I)
 HONEST = "Nobody can guarantee a place in AI answers. This shows what is missing."
 NOT_LOCAL = "The searches were made by Claude’s own web search, so these are not the local results of Google."
+
+NO_LOCAL = "No local answer was found."
+ENOUGH_COMPETITORS = 4
 
 FINDING = ("check", "severity", "title", "places", "why", "fix", "fixable_by", "ask", "answers", "evidence", "state")
 SEVERITY = {"blocker": "Blocker", "important": "Important", "nice": "Nice to have"}
@@ -24,6 +28,7 @@ NAMES = {
     "text_in_html": "Text without JavaScript",
     "title": "Titles",
     "description": "Descriptions",
+    "translated": "Titles in other languages",
     "sitemap": "Sitemap",
     "canonical": "Canonical addresses",
     "language": "Language of the pages",
@@ -43,6 +48,7 @@ def as_json(shown: dict[str, Any]) -> str:
         "made_with": "Pass",
         "about": f"{HONEST} {NOT_LOCAL}",
         "address": shown["address"],
+        "warning": shown["warning"],
         "checks": findings(shown["scan"]),
         "review": findings(shown["review"]),
         "research": shown["research"],
@@ -76,11 +82,15 @@ def _research(research: dict[str, Any]) -> Iterable[str]:
     yield "## Market\n"
     where = " · ".join(filter(None, (research["country"], research["language"], research["market_said"])))
     yield f"Customers: {_text(where)}\n"
-    yield f"{_text(research['summary'])}\n"
+    if research["summary"]:
+        yield f"{_text(research['summary'])}\n"
     if research["note"]:
         yield f"{_text(research['note'])}\n"
     yield f"{NOT_LOCAL}\n"
     yield "## Competitors\n"
+    if len(research["competitors"]) < ENOUGH_COMPETITORS:
+        n = len(research["competitors"])
+        yield f"The search found few direct competitors: {n}. So this comparison says little about the market.\n"
     for rival in research["competitors"]:
         yield f"### {_text(rival['name'])}\n"
         yield f"{_link(rival['url'])}\n"
@@ -100,6 +110,8 @@ def _research(research: dict[str, Any]) -> Iterable[str]:
         for source in question["who_answers"]:
             marks = [name for name, on in (("in the results", source["in_results"]), ("page opened", source["opened"])) if on]
             yield f"- {_link(source['url'])} {_text(source['why'])} ({', '.join(marks)})"
+        if not any(source.get("local", True) for source in question["who_answers"]):
+            yield NO_LOCAL + (" These pages are from elsewhere." if question["who_answers"] else "")
         yield ""
     if research["phrases"]:
         yield "## Words that customers use\n"
@@ -114,6 +126,8 @@ def _research(research: dict[str, Any]) -> Iterable[str]:
 def as_markdown(shown: dict[str, Any]) -> str:
     scan, review, research = shown["scan"], shown["review"], shown["research"]
     lines = [f"# GEO report · {_text(shown['address'])}\n", f"{HONEST}\n"]
+    if shown["warning"]:
+        lines.append(f"**{_text(shown['warning'])}.** So there are no findings about its code.\n")
     if review:
         lines.append(f"{_text(review['summary'])}\n")
         lines.append(f"Code read on {review['made_at'][:10]} at commit `{review['commit'][:7]}`.\n")

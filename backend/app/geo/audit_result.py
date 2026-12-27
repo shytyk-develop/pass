@@ -12,6 +12,7 @@ import json
 import re
 import zipfile
 import zlib
+from collections.abc import Sequence
 from functools import cache
 from typing import Any
 from urllib.parse import quote
@@ -21,6 +22,7 @@ from jsonschema import Draft202012Validator
 from app.geo.addresses import is_of
 from app.geo.addresses import read as read_address
 from app.geo.audit import schema
+from app.geo.claims import Live, names_in
 from app.geo.pages import line
 from app.github import GitHubClient, GitHubError
 
@@ -32,6 +34,8 @@ MAX_SEARCHES, MAX_ADDRESSES, MAX_PAGES = 30, 300, 50
 PACKED = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 AT_ONCE = 5  # files that are read from GitHub at the same time
 ADDRESS = re.compile(r"https?://\S{1,1000}")
+# Pages that answer a question. The rules for a permit are no answer to “who organises a party”. As in the workflow.
+ANSWERS = {"provider", "comparison"}
 
 
 class Unusable(Exception):
@@ -119,6 +123,8 @@ def _without_marks(research: dict[str, Any]) -> dict[str, Any]:
             for source in question["who_answers"]:
                 source.pop("in_results", None)
                 source.pop("opened", None)
+        for phrase in research["phrases"]:
+            phrase.pop("on_site", None)  # the workflow of an earlier version still had it from the agent
     except (KeyError, TypeError, AttributeError):
         pass  # it has another form than it should have, and the schema will say so
     return research
@@ -133,14 +139,25 @@ def _by_name(said: dict[str, Any], searches: list[dict[str, Any]]) -> dict[str, 
     return said if searches and holds else None
 
 
-def read_research(found: dict[str, Any], address: str) -> dict[str, Any]:
-    """The research with its searches, its pages and what Pass can tell from them. `address`: of the site."""
+def _place(said: str | None, live: Live, language: str) -> str | None:
+    """“Ghent; the site itself names no place” is two things."""
+    return "; ".join(filter(None, (live.honest(part, language) for part in re.split(r";\s*", said or "")))) or None
+
+
+def read_research(
+    found: dict[str, Any], address: str, texts: Sequence[dict[str, str]] = (), market: str = "", language: str = "en"
+) -> dict[str, Any]:
+    """The research with its searches, its pages and what Pass can tell from them. `address`: of the site.
+
+    `texts`: all that the live site says. `market`: in the owner's words. `language`: of the report.
+    """
     match found:
         case {"version": 1, "research": dict(research), "queries": int(queries), "note": None | str() as note}:
             pass
         case _:
             raise Unusable(WRONG)
     _checked("research", _without_marks(research))
+    live = Live(texts, [*research["market"]["place_names"], *names_in(market)])
     searches, pages = _log(found)
 
     opened, results = set(pages), {s["query"]: set(s["urls"]) for s in searches if s["found"]}
@@ -152,18 +169,25 @@ def read_research(found: dict[str, Any], address: str) -> dict[str, Any]:
     def known(places: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [place for place in places if read_address(place["url"]).site in sites]
 
-    questions, taken = [], set()
+    questions, taken, aside = [], set(), False
     for question in research["questions"]:
         own = [query for query in question["searches"] if query in results and query not in taken]
         if not own:
             continue  # nobody has searched for it
+        if not question["main"]:
+            if aside:
+                continue  # one question about what the site only mentions is enough
+            aside = True
         taken.update(own)
         came_up = set().union(*(results[query] for query in own))
+        fitting = ANSWERS | ({"facts"} if question["intent"] == "price" else set())
         sources = [
             {**source, "in_results": source["url"] in came_up, "opened": source["url"] in opened}
             for source in question["who_answers"]
-            if source["url"] in came_up | opened
+            if source["url"] in came_up | opened and source["kind"] in fitting
         ]
+        missing = live.honest(question["missing"], language) or None
+        question = {**question, "missing": missing}
         questions.append({**question, "searches": own, "who_answers": sources, "site_in_results": not with_site.isdisjoint(own)})
     competitors = [
         {**rival, "strengths": [s for s in rival["strengths"] if s["url"] in opened]}
@@ -176,10 +200,12 @@ def read_research(found: dict[str, Any], address: str) -> dict[str, Any]:
     return {
         "research": {
             **research,
+            "summary": live.honest(research["summary"], language),
+            "market": {**research["market"], "place": _place(research["market"]["place"], live, language)},
             "found_by_name": _by_name(name, [s for s in searches if s["query"] not in taken]),
             "questions": questions,
             "competitors": competitors,
-            "phrases": phrases,
+            "phrases": [{**p, "on_site": live.has(p["text"])} for p in phrases],  # Pass has looked, not the agent
             "places_to_be_listed": known(research["places_to_be_listed"]),
         },
         "searches": searches,

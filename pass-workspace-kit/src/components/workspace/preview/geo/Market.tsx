@@ -1,5 +1,6 @@
 'use client';
 import { useId, useState, type ReactNode } from 'react';
+import { ENOUGH_COMPETITORS } from '@/lib/audit';
 import type { GeoReport } from '@/lib/view/geo';
 import { Fold } from '../../Grow';
 import { Chevron } from '../../icons';
@@ -24,11 +25,15 @@ export function Competitors({ r, site }: { r: Research; site: string }) {
   return (
     <>
       <div className={SIDE + ' py-[16px] border-b border-line-soft flex flex-col gap-[8px]'}>
-        <p className={TEXT + ' !text-[14px] !text-text-2'}>{r.summary}</p>
+        {r.summary && <p className={TEXT + ' !text-[14px] !text-text-2'}>{r.summary}</p>}
         {r.found_by_name && <p className={TEXT}>{NAMED[r.found_by_name.status]}: {r.found_by_name.note}{r.found_by_name.url && <> · <Source url={r.found_by_name.url} /></>}</p>}
         <p className={TEXT + ' !text-subtle'}>Customers: {r.who}</p>
       </div>
-      {!r.competitors.length && <p className={SIDE + ' py-[16px] border-b border-line-soft ' + TEXT}>No direct competitor was found for certain</p>}
+      {r.competitors.length < ENOUGH_COMPETITORS && (
+        <div className={SIDE + ' py-[16px] border-b border-line-soft'}>
+          <p className={TEXT}>{r.competitors.length ? <>The search found few direct competitors: {r.competitors.length}. So this comparison says little about the market</> : 'The search found no direct competitor for certain'}</p>
+        </div>
+      )}
       <ul className="m-0 p-0 list-none">
         {r.competitors.map((c, i) => (
           <li key={c.url}>
@@ -109,18 +114,17 @@ function Row({ q }: { q: Question }) {
           <dl className={'m-0 pb-[16px] flex flex-col gap-[12px] text-[13px] leading-[20px] ' + SIDE}>
             {q.missing && <Said k="Missing on the site">{q.missing}</Said>}
             <Said k="Searched for">{q.searches.map((s) => '“' + s + '”').join(', ')}</Said>
-            {q.who_answers.length > 0 && (
-              <Said k="Who answers it">
-                <ul className="m-0 p-0 list-none flex flex-col gap-[8px]">
-                  {q.who_answers.map((w) => (
-                    <li key={w.url} className="[overflow-wrap:anywhere]">
-                      <span className="flex flex-wrap items-center gap-x-[8px] gap-y-[2px]"><span className="min-w-0"><Source url={w.url} /></span><Mark on={w.in_results}>In the results</Mark><Mark on={w.opened}>Page opened</Mark></span>
-                      <span className="block text-muted">{w.why}</span>
-                    </li>
-                  ))}
-                </ul>
-              </Said>
-            )}
+            <Said k="Who answers it">
+              {!q.who_answers.some((w) => w.local !== false) && <p className="mb-[8px]">No local answer was found{q.who_answers.length > 0 && '. These pages are from elsewhere'}</p>}
+              <ul className="m-0 p-0 list-none flex flex-col gap-[8px]">
+                {q.who_answers.map((w) => (
+                  <li key={w.url} className="[overflow-wrap:anywhere]">
+                    <span className="flex flex-wrap items-center gap-x-[8px] gap-y-[2px]"><span className="min-w-0"><Source url={w.url} /></span><Mark on={w.in_results}>In the results</Mark><Mark on={w.opened}>Page opened</Mark></span>
+                    <span className="block text-muted">{w.why}</span>
+                  </li>
+                ))}
+              </ul>
+            </Said>
           </dl>
         </Fold>
       </div>

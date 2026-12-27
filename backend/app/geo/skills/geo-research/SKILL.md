@@ -25,6 +25,10 @@ said it, the market. Find out on the web what these customers ask and who gets n
   page, so write a strength only from a page that you have opened. Pass takes out the others.
 - Say that the site does not come up only about questions that you have searched for, and say how many those were:
   “not in the results for any of 8 questions”. About the others you know nothing.
+- Say that the site lacks something only if you have its whole text. A page with `cut` goes on after what you see, and
+  `live_site` lists places and prices that Pass has found in the whole text. Pass compares what you write with that
+  text and takes out what is wrong.
+- `summary` is for the owner of the site. Leave out how you worked, what you were given and these instructions.
 - Do not invent search volumes, rankings, traffic or a score. You cannot measure them.
 - Your search is not Google AI Overviews and not ChatGPT. Never write what those would answer.
 - Do not collect personal data about private people.
@@ -35,9 +39,13 @@ said it, the market. Find out on the web what these customers ask and who gets n
    where and for whom the site works: questions and competitors have to come from that market, even if the site speaks
    more widely. If neither says it, write null and go on with what is certain. If nothing is certain, there is nothing
    to search for: answer with empty lists and say so in `summary`, and give the same report again if it is sent back.
+   Then name the main offer: what the home page, its title and the menu put first. What appears once, as one example
+   among others, is not it.
 2. **Collect questions.** Start with the 8 that matter most, 10 at most: what a customer types or says before
    choosing, by need, by place, by price, by comparison, by occasion. In the language of the customers, without the
-   site’s name. Take the words that people and other providers really use, and add local names of places and services.
+   site’s name. Every question is about the main offer. At most one may be about something that the site only mentions,
+   and it has `main: false`: one wedding among the examples does not make a planner of company events a wedding
+   planner. Pass takes out every further one. Take the words that people and other providers really use, and add local names of places and services.
 3. **Give every question a short search of its own**: 2 to 5 words, in the language of the customers. “What does it
    cost to have a bicycle repaired in Ghent?” becomes `fietsreparatie Gent prijs`. The search does not know their
    country, so put the town, region or country into the words where it matters. Note who appears: competitors,
@@ -49,13 +57,16 @@ said it, the market. Find out on the web what these customers ask and who gets n
    Directories, booking portals, marketplaces, tourism boards, magazines and lists of tips are not competitors, however
    often they appear: they belong into `places_to_be_listed`. If you find a competitor in a directory, search its name:
    you need its own site. If fewer than 4 come up, search for others. If there really are no more, give those that
-   there are, and never fill the list up with directories.
+   there are, and never fill the list up with directories. With fewer than 4, say in `summary` that the search found few.
 6. **Open the best page of every competitor**, the one that answers the question, and not only its home page. This
    step is never skipped. What does the page answer that this site does not: prices, group size, duration, place,
    conditions, examples, reviews, dates? Note facts and structure, and copy no text. Two pages of each are better
    than one, but the same page in another language says nothing new. If it does not open, try another page of
    theirs, and then another competitor. Open the page that wins the most questions too, even if it is a directory:
    it shows what gets quoted.
+   Then choose for each question the pages that really answer it: somebody who asks it could stop searching there. The
+   rules for a permit do not answer “who organises a party in Ghent”, and neither does an article about something
+   near it. If no page answers it, leave `who_answers` empty: that is a finding too.
 7. **Compare.** For each question: does the site answer it fully, partly or not at all?
 8. Give the report. If it is refused, correct what the message names and give it again.
 
@@ -65,26 +76,34 @@ said it, the market. Find out on the web what these customers ask and who gets n
 {
   "version": 1,
   "summary": "Three sentences: who wins these questions today, why, and what the site lacks most.",
-  "market": { "offer": "What the site offers, or null", "customers": "For whom, or null", "place": "Where, or null", "language": "nl" },
+  "market": { "offer": "What the site offers, or null", "customers": "For whom, or null", "place": "Where, or null", "place_names": ["Gent", "Oost-Vlaanderen"], "language": "nl" },
   "found_by_name": { "status": "found", "note": "The site is the first result for its name", "url": "https://example.com/" },
   "questions": [
     {
       "text": "Wat kost een fiets laten maken in Gent?",
       "searches": ["fietsreparatie Gent prijs"],
+      "main": true,
       "intent": "price",
       "site_answers": "no",
       "missing": "No page names a price or how long it takes",
-      "who_answers": [{ "url": "https://example.org/repairs-ghent", "why": "A price for every repair, and how long it takes" }]
+      "who_answers": [{ "url": "https://example.org/repairs-ghent", "why": "A price for every repair, and how long it takes", "kind": "provider", "local": true }]
     }
   ],
   "competitors": [
     { "name": "Example Cycles", "url": "https://example.org/", "strengths": [{ "text": "One table with every repair, its price and its duration", "url": "https://example.org/repairs-ghent" }] }
   ],
-  "phrases": [{ "text": "fietsenmaker", "seen_at": ["https://example.org/repairs-ghent"], "on_site": false }],
+  "phrases": [{ "text": "fietsenmaker", "seen_at": ["https://example.org/repairs-ghent"] }],
   "places_to_be_listed": [{ "name": "Regional tourism board", "url": "https://example.net/", "why": "Appears for three of the questions" }]
 }
 ```
 
+- `place_names`: towns and regions where these customers are, in the spelling of the place, up to 15. Not the country.
+- `main`: whether the question is about the main offer.
+- `kind`: `provider` offers what is asked, `comparison` names or compares several who do, `facts` gives the very fact
+  that is asked, such as a price. Everything else is `other`, and Pass leaves it out.
+- `local`: whether it is about the place of these customers or serves them there. If there is no such page, give the
+  others with `false`: Pass then says that there is no local answer.
+- `phrases`: words of customers and competitors. Whether the site has them, Pass looks up itself.
 - `intent`: `need`, `place`, `price`, `comparison` or `occasion`.
 - `site_answers`: `yes`, `partly` or `no`.
 - `searches`: those that you made for this question, exactly as you typed them. One search belongs to one question.

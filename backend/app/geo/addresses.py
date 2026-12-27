@@ -23,6 +23,15 @@ _FILE = re.compile(rf"\.{_ONE}(?:{_REGION})?(?=\.html?(?:\?|$))", re.I)
 _QUERY = re.compile(r"(?<=[?&])(?:lang|language|locale|hl)=([^&]*)(?:&|$)", re.I)
 
 
+# Pages that say nothing about what the site offers. They come last in an audit.
+LEGAL = re.compile(
+    r"privacy|(?:^|[/-])your-rights(?:$|[/.-])|(?:jouw|uw|je)-rechten|ihre-rechte|vos-droits"
+    r"|cookie|terms|disclaimer|legal|gdpr|imprint|impressum|datenschutz|(?:^|[/-])agb(?:$|[/.-])|voorwaarden"
+    r"|confidentialit|mentions-legales|condiciones|aviso-legal|politica-de|informativa|regulamin|polityka|ochrana-osobnich",
+    re.I,
+)
+
+
 class Address(NamedTuple):
     site: str
     page: str  # with the site; the same for all copies in other languages

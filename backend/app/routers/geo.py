@@ -74,7 +74,7 @@ async def start_audit(
     await lock_site(session, site.id)
     await refuse_while_restoring(session, site.id)
     customers = Customers(body.country, body.language, body.market)
-    if report_id := await audits.start(session, site, customers, body.provider, body.model, body.effort):
+    if report_id := await audits.start(session, site, customers, body.provider, body.model, body.effort, body.report_language):
         jobs.start_audit(report_id)
     return await window.look(session, site)
 

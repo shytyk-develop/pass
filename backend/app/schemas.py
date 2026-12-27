@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
+from app.geo.claims import REPORT_LANGUAGES
 from app.geo.pages import line
 from app.models import RequestStatus
 from app.providers import BY_ID, CLAUDE
@@ -318,6 +319,8 @@ class GeoCustomers(BaseModel):
 
 
 class GeoAuditStart(Choice, GeoCustomers):
+    report_language: Literal[*REPORT_LANGUAGES] = "en"
+
     @model_validator(mode="after")
     def _only_claude(self) -> "GeoAuditStart":
         if self.provider != CLAUDE.id:
@@ -337,6 +340,7 @@ class GeoCustomersOut(BaseModel):
     language: str
     market: str
     known: bool  # the owner has said it; otherwise it is a guess
+    report_language: str  # that of the last audit
 
 
 class GeoStepOut(BaseModel):
@@ -382,6 +386,7 @@ class GeoSourceOut(BaseModel):
     # From the log of the run, not from the agent.
     in_results: bool  # it came up when this question was searched for
     opened: bool
+    local: bool | None = None  # it serves these customers where they are; None: an older report does not say
 
 
 class GeoQuestionOut(BaseModel):
@@ -409,7 +414,7 @@ class GeoCompetitorOut(BaseModel):
 class GeoPhraseOut(BaseModel):
     text: str
     seen_at: list[str]
-    on_site: bool
+    on_site: bool  # Pass has looked in the whole text of the site
 
 
 class GeoListingOut(BaseModel):
@@ -463,6 +468,7 @@ class GeoOut(BaseModel):
     error: str | None  # why the last check gave nothing
     scan: GeoScanOut | None  # the last one that did, unless the address has changed since
     customers: GeoCustomersOut
+    warning: str | None  # the repository is not the source of this site, so there are no findings about the code
     run: GeoRunOut | None
     # The latest that there are. They can be of two audits.
     research: GeoResearchOut | None

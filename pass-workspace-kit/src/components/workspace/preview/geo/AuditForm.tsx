@@ -14,10 +14,10 @@ import { FIELD } from './parts';
 /** Before every audit: who the customers are, what it takes, and who can read along. */
 export function AuditForm({ site, customers, closed, done }: { site: string; customers: ApiGeo['customers']; closed: Hold; done: () => void }) {
   const { status, error, start } = useAction();
-  const { countries, languages } = places();
+  const { countries, languages, reports } = places();
   const [who, setWho] = useState<Customers>(() => typed.customers.get(site) ?? {
     // A site may say something about itself that is not in the lists.
-    country: countries.some((o) => o.code === customers.country) ? customers.country : '', language: languages.some((o) => o.code === customers.language) ? customers.language : '', market: customers.market,
+    country: countries.some((o) => o.code === customers.country) ? customers.country : '', language: languages.some((o) => o.code === customers.language) ? customers.language : '', market: customers.market, report_language: customers.report_language,
   });
   const [guessed, setGuessed] = useState(!customers.known && !typed.customers.has(site) && !!(who.country || who.language));
   const type = (next: Customers) => { typed.customers.set(site, next); setWho(next); setGuessed(false); };
@@ -47,6 +47,7 @@ export function AuditForm({ site, customers, closed, done }: { site: string; cus
           <input value={who.market} maxLength={MAX_MARKET} onChange={(e) => type({ ...who, market: e.target.value })} placeholder="Companies in the south that plan a team day" autoComplete="off" className={FIELD} />
           <span className="text-[13px] text-muted">Who buys and where, in your own words. It goes into the searches, so nothing confidential</span>
         </label>
+        <Choose label="Language of the report" value={who.report_language} options={reports} pick={(report_language) => type({ ...who, report_language })} />
         <ul className="m-0 p-0 list-none flex flex-col gap-[8px] text-[13px] leading-[20px] text-muted">
           <li>{name} works in your GitHub Actions. {other ? 'So far only Claude can do an audit' : 'Another model can be chosen in the chat'}</li>
           <li>At most {LIMITS.searches} searches and {LIMITS.pages} opened pages, and up to {LIMITS.minutes} minutes for each of the two steps</li>

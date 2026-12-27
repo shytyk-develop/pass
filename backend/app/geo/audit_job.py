@@ -35,7 +35,7 @@ from app.claude_run import (
 )
 from app.db import SessionLocal
 from app.geo import reports
-from app.geo.audit import fit, research_task, review_task, schemas
+from app.geo.audit import fit, research_task, review_task, schemas, without_repeats
 from app.geo.audit_result import ARCHIVE_BYTES, WRONG, Unusable, check_findings, read_report, read_research, unpack
 from app.geo.audits import (
     CHECKS,
@@ -52,10 +52,13 @@ from app.geo.audits import (
     keep_findings,
     step,
 )
+from app.geo.claims import REPORT_LANGUAGES, Live, names_in
 from app.geo.pages import PageText
 from app.geo.scan import Scan
+from app.geo.source import FOREIGN, is_source
 from app.github import GitHubClient, GitHubError, client_for
 from app.models import GeoReport, Site
+from app.reference import TASK_BYTES, size
 from app.versions import lock_site
 from app.worker import (
     DISPATCH_TRIES,
@@ -76,9 +79,11 @@ POLL_INTERVAL = 5.0  # seconds
 LOOK_FOR_STOP = 2.0
 # A file may take a moment to show up after its job is over.
 FILE_TRIES = 6
+TEXTS_LIMIT = 300_000  # characters of the whole site that are kept while the audit goes on
 
 # The jobs of the workflow, and the file that each leaves: the name on GitHub, and the one in the archive.
 JOBS = {RESEARCH: "Research", REVIEW: "Code review"}
+NO_REVIEW = "none"  # GitHub wants some text there, and the workflow knows this one
 FILES = {RESEARCH: ("pass-research", "research.json"), REVIEW: ("pass-report", "report.json")}
 
 
@@ -138,6 +143,17 @@ def _why_closed(found: Scan | None) -> str | None:
     return (result.finding.title if result.finding else result.note) or "The site didn’t open"
 
 
+def _all_of_it(found: Scan) -> list[dict[str, str]]:
+    """What the site says on all of its pages. The menu and the footer only once."""
+    left, texts = TEXTS_LIMIT, []
+    for page in without_repeats(found.all_texts):
+        if len(page.text) > left:
+            break
+        left -= len(page.text)
+        texts.append({"url": page.url, "text": page.text})
+    return texts
+
+
 async def _checks(session: AsyncSession, report: GeoReport, site: Site) -> None:
     """Read the live site. Without its text there is nothing to research, but the code can still be read."""
     await _save(session, report, CHECKS, state=RUNNING, started_at=_now().isoformat())
@@ -147,12 +163,20 @@ async def _checks(session: AsyncSession, report: GeoReport, site: Site) -> None:
     found: Scan | None = await _unless_stopped(session, report, work)
     error = _why_closed(found)
     failed = [r.finding for r in found.results if r.finding] if found else []
+    texts = _all_of_it(found) if found else []
     given = {
         "address": found.address if found else report.data["url"],
-        "pages": fit(found.texts) if found else [],
+        "pages": fit(found.texts, TASK_BYTES) if found else [],
+        "texts": texts,
         "checks": [{"check": f.check, "severity": f.severity, "title": f.title} for f in failed],
     }
-    await _save(session, report, given=given)
+    compared = {"pages": len(texts), "whole": bool(found and found.whole and len(texts) == len(found.all_texts))}
+    await _save(session, report, given=given, compared=compared)
+    ours = is_source(client_for(site), site.default_branch, texts, given["address"])
+    if (same := await _unless_stopped(session, report, ours)) is not None:
+        await _save(session, report, foreign=not same)
+        if not same:
+            await _end(session, report, REVIEW, SKIPPED, FOREIGN)
     if not given["pages"]:
         why = "the site could not be read" if error else "without JavaScript the pages have no text"
         await _end(session, report, RESEARCH, SKIPPED, f"There was nothing to go by: {why}")
@@ -168,18 +192,31 @@ def branch_of(report: GeoReport) -> str:
     return f"pass/audit-{report.id.hex[:12]}" + (f"-{again}" if again > 1 else "")
 
 
+def _live(report: GeoReport) -> Live:
+    """All that the live site says, and which places matter there: the owner's words, and what the research has found."""
+    data = report.data
+    known = data["research"]["market"].get("place_names", []) if step(report, RESEARCH)["state"] == DONE else []
+    return Live(data["given"].get("texts", []), [*known, *names_in(data["market"] or "")])
+
+
 def _inputs(report: GeoReport, auth: str) -> dict[str, str]:
     given = report.data["given"]
-    research = ""
+    write_in, facts = REPORT_LANGUAGES[report.data.get("write_in", "en")], _live(report).facts
+    review = NO_REVIEW
+    if step(report, REVIEW)["state"] != SKIPPED:
+        review = review_task(given["address"], given["checks"], write_in, facts)
+    research, forms = "", schemas()
     if step(report, RESEARCH)["state"] != SKIPPED:
         pages = [PageText(**page) for page in given["pages"]]
-        research = research_task(given["address"], pages, customers_of(report))
+        about = (given["address"], pages, customers_of(report), write_in, facts)
+        room = TASK_BYTES - size(review) - size(forms) - size(research_task(*about, limit=0))
+        research = research_task(*about, limit=room - 500)
     return {
         "mode": "audit",
         "research_task": research,
         "address": given["address"],
-        "task": review_task(given["address"], given["checks"]),
-        "schemas": schemas(),
+        "task": review,
+        "schemas": forms,
         "branch": branch_of(report),
         "provider": report.provider or "",
         "auth": auth,
@@ -367,7 +404,10 @@ async def _take(
     # Kept with what was found: when the step is repeated, the old answer is still shown.
     made = {"made_at": finished_at or _now().isoformat(), "run_url": report.run_url}
     if name == RESEARCH:
-        research = await asyncio.to_thread(read_research, found, report.data["given"]["address"])
+        given, language = report.data["given"], report.data.get("write_in", "en")
+        research = await asyncio.to_thread(
+            read_research, found, given["address"], given.get("texts", []), report.data["market"] or "", language
+        )
         await _save(session, report, **research, research_made=made)
         return
     commit, answer = await asyncio.to_thread(read_report, found)
@@ -376,11 +416,17 @@ async def _take(
     given = step(report, RESEARCH)["state"] == DONE
     sources = {url for s in data["searches"] for url in s["urls"]} | set(data["pages"]) if given else set()
     findings = await check_findings(gh, commit, answer["findings"], sources)
+    live, language = await asyncio.to_thread(_live, report), data.get("write_in", "en")
+    findings = [right for f in findings if (right := live.holds(f, language))]
     await lock_site(session, report.site_id)
     read_at = datetime.fromisoformat(started_at) if started_at else report.dispatched_at or _now()
     await keep_findings(session, report, findings, read_at)
     report.commit_sha = commit
-    kept = {key: answer[key] for key in ("summary", "understood", "questions_to_test")}
+    kept = {
+        "summary": live.honest(answer["summary"], language),
+        "understood": live.understood(answer["understood"]),
+        "questions_to_test": answer["questions_to_test"],
+    }
     left_out = len(answer["findings"]) - len(findings)
     await _save(session, report, report=kept | made, read_at=read_at.isoformat(), left_out=left_out)
 
@@ -471,7 +517,8 @@ async def _clean_up(gh: GitHubClient, report: GeoReport) -> None:
 
     Not while the review has given nothing: “Try again” needs what the research has found, or the report itself.
     """
-    if report.run_id is None or step(report, REVIEW)["state"] != DONE:
+    last = RESEARCH if step(report, REVIEW)["state"] == SKIPPED else REVIEW
+    if report.run_id is None or step(report, last)["state"] != DONE:
         return
     try:
         for artifact in await gh.list_artifacts(report.run_id):

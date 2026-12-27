@@ -29,7 +29,8 @@
         "offer",
         "customers",
         "place",
-        "language"
+        "language",
+        "place_names"
       ],
       "properties": {
         "offer": {
@@ -57,6 +58,16 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 20
+        },
+        "place_names": {
+          "description": "Names of the towns and regions where these customers are, as they are written there. Not the country",
+          "type": "array",
+          "maxItems": 15,
+          "items": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 60
+          }
         }
       }
     },
@@ -105,6 +116,7 @@
           "text",
           "searches",
           "intent",
+          "main",
           "site_answers",
           "missing",
           "who_answers"
@@ -157,7 +169,9 @@
               "additionalProperties": false,
               "required": [
                 "url",
-                "why"
+                "why",
+                "kind",
+                "local"
               ],
               "properties": {
                 "url": {
@@ -169,9 +183,26 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 200
+                },
+                "kind": {
+                  "description": "provider: offers what is asked. comparison: names or compares several who do. facts: gives the fact that is asked, such as a price. other: anything else",
+                  "enum": [
+                    "provider",
+                    "comparison",
+                    "facts",
+                    "other"
+                  ]
+                },
+                "local": {
+                  "description": "It is about the place of these customers, or serves them there",
+                  "type": "boolean"
                 }
               }
             }
+          },
+          "main": {
+            "description": "It is about the main offer of the site. false: about something that the site only mentions",
+            "type": "boolean"
           }
         }
       }
@@ -234,8 +265,7 @@
         "additionalProperties": false,
         "required": [
           "text",
-          "seen_at",
-          "on_site"
+          "seen_at"
         ],
         "properties": {
           "text": {
@@ -252,9 +282,6 @@
               "maxLength": 1000
             },
             "minItems": 1
-          },
-          "on_site": {
-            "type": "boolean"
           }
         }
       }

@@ -9,11 +9,11 @@ import type { Derived } from './derive';
 /** So many findings go into one request: see RequestCreate in backend/app/schemas.py. */
 export const MAX_PICKED = 5;
 
-/** The ten checks, for those that say nothing themselves: what is true when it has passed, and what it is about when it could not be made. */
+/** The checks, for those that say nothing themselves: what is true when it has passed, and what it is about when it could not be made. */
 const CHECK: Record<string, [string, string]> = {
   reachable: ['The site opens', 'Opening the site'], search_bots: ['Search crawlers are let in', 'Search crawlers'],
   indexable: ['Pages may be shown and quoted', 'noindex and nosnippet'], text_in_html: ['The text is there without JavaScript', 'Text without JavaScript'],
-  title: ['Every page has a title', 'Titles'], description: ['Every page has a description', 'Descriptions'], sitemap: ['The sitemap is in order', 'Sitemap'],
+  title: ['Every page has a title', 'Titles'], description: ['Every page has a description', 'Descriptions'], translated: ['Titles are translated', 'Titles in other languages'], sitemap: ['The sitemap is in order', 'Sitemap'],
   canonical: ['Canonical addresses are in order', 'Canonical addresses'], language: ['Pages say what language they are in', 'Language of the pages'], json_ld: ['No mistakes in structured data', 'Structured data'],
 };
 const SEVERITY: Record<ApiGeoFinding['severity'], string> = { blocker: 'Blocker', important: 'Important', nice: 'Nice to have' };
@@ -154,6 +154,7 @@ export function geoView(s: WorkspaceState, d: Derived) {
         older: run.steps.some((x) => x.state !== 'done' && ((x.id === 'research' && research) || (x.id === 'review' && review))),
       },
       /** Where to look the work up: this audit's own run, if there is one already. */ link: run ? run.run_url : research?.run_url ?? review?.run_url ?? null,
+      /** The code is not that of the site. */ warning: geo?.warning ?? null,
       review: review && {
         rows: review.findings.map(row), summary: review.summary, leftOut: review.left_out,
         told: TOLD.map(([key, name]) => ({ key, name, text: review.understood[key] })),

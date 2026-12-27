@@ -1,4 +1,4 @@
-"""The ten checks, on what app/geo/scan.py has read from the live site. No network here.
+"""The checks, on what app/geo/scan.py has read from the live site. No network here.
 
 A check has passed, has failed, or could not be made. The last one is never counted as a problem of the
 site. What has failed becomes a finding with the same parts as in an agent's report (report.schema.json).
@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
+from app.geo.addresses import read as read_address
 from app.geo.pages import MAX_ADDRESS, Page, line
 from app.geo.robots import SEARCH_BOTS, Robots, comparable
 
@@ -304,7 +305,8 @@ def _own(site: Site, check: str, of: Any, name: str, why: str, fix: str) -> Resu
     for p in pages:
         if of(p):
             same.setdefault(of(p).casefold(), []).append(p)
-    groups = [group for group in same.values() if len(group) > 1]
+    # One page in several languages is one page. check_translated looks at those.
+    groups = [group for group in same.values() if len({read_address(p.url).page for p in group}) > 1]
     repeated = [p for group in groups for p in group]
     if not missing and not repeated:
         return _passed(check)
@@ -328,6 +330,33 @@ def check_description(site: Site) -> Result:
         site, "description", lambda p: next(filter(None, p.metas.get("description", [])), ""), "description",
         "The description tells in a sentence what one finds on the page, before anybody opens it.",
         "Every page has a meta description of its own: one or two sentences on what is there.",
+    )  # fmt: skip
+
+
+def check_translated(site: Site) -> Result:
+    """The same page in two languages, under one title."""
+    copies: dict[str, list[Page]] = {}
+    for p in _public(site):
+        if p.title:
+            copies.setdefault(read_address(p.url).page, []).append(p)
+
+    def language(p: Page) -> str:
+        return read_address(p.url).language or p.lang[:2].lower()
+
+    left = []
+    for group in copies.values():
+        for title in dict.fromkeys((p.title or "").casefold() for p in group):
+            alike = [p for p in group if (p.title or "").casefold() == title]
+            if len({language(p) for p in alike}) > 1:
+                left.append(alike)
+    if not left:
+        return _passed("translated")
+    title = "1 page has" if len(left) == 1 else f"{len(left)} pages have"
+    return _failed(
+        "translated", "nice", f"{title} the same title in several languages",
+        [at(p.url, p.title or "") for alike in left for p in alike],
+        "The title tells people and assistants what the page is about, in the language that they search in.",
+        "The title of each page is in the language of its text. A name stays as it is.",
     )  # fmt: skip
 
 
@@ -474,6 +503,7 @@ JUDGE = {
     "text_in_html": check_text_in_html,
     "title": check_title,
     "description": check_description,
+    "translated": check_translated,
     "sitemap": check_sitemap,
     "canonical": check_canonical,
     "language": check_language,

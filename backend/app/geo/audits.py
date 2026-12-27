@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.geo.addresses import read as read_address
 from app.geo.audit import Customers
+from app.geo.source import FOREIGN
 from app.geo.reports import ONCE_IN, OPEN, SCAN
 from app.models import GeoFinding, GeoFix, GeoReport, Site
 from app.versions import lock_site, merged_requests, still_in
@@ -81,7 +82,7 @@ def _not_so_fast(began: datetime | None) -> None:
 
 
 async def start(
-    session: AsyncSession, site: Site, customers: Customers, provider: str, model: str, effort: str
+    session: AsyncSession, site: Site, customers: Customers, provider: str, model: str, effort: str, write_in: str = "en"
 ) -> uuid.UUID | None:
     """A new audit. None: one is going on already."""
     await lock_site(session, site.id)
@@ -97,7 +98,7 @@ async def start(
     site.country, site.language, site.market = customers.country, customers.language, customers.market or None
     report = GeoReport(
         id=uuid.uuid4(), site_id=site.id, kind=AUDIT, status=RUNNING, provider=provider, model=model, effort=effort or None,
-        data={"url": site.production_url, **customers._asdict(), "round": 1, "attempt": 1, "steps": _steps()},
+        data={"url": site.production_url, **customers._asdict(), "write_in": write_in, "round": 1, "attempt": 1, "steps": _steps()},
         created_at=func.clock_timestamp(),
     )  # fmt: skip
     session.add(report)
@@ -154,7 +155,9 @@ async def retry(session: AsyncSession, site: Site) -> uuid.UUID | None:
     else:
         # A research that was skipped because the pages have no text would be skipped again.
         lost = [s for s in data["steps"] if s["state"] not in (DONE, SKIPPED)]
-        again = {s["id"] for s in lost} | ({REVIEW} if any(s["id"] == RESEARCH for s in lost) else set())
+        again = {s["id"] for s in lost} | (
+            {REVIEW} if any(s["id"] == RESEARCH for s in lost) and step(report, REVIEW)["state"] != SKIPPED else set()
+        )
         # GitHub repeats what has failed there. A job whose answer only Pass could not use has to be named.
         redo = lost[0]["id"] if lost and lost[0]["conclusion"] == "success" else None
         report.data = {**data, "attempt": data["attempt"] + 1, "redo": redo, "steps": _fresh(data["steps"], again)}
@@ -274,8 +277,16 @@ async def commits_of(session: AsyncSession, findings: Sequence[GeoFinding]) -> d
     return {id: sha for id, sha in await session.execute(select(GeoReport.id, GeoReport.commit_sha).where(GeoReport.id.in_(ids)))}
 
 
+async def is_foreign(session: AsyncSession, site: Site) -> bool:
+    """The last audit that could compare them has found that the repository is not the source of the site."""
+    last = await newest(session, site.id, GeoReport.data.has_key("foreign"), GeoReport.data["url"].astext == site.production_url)
+    return last is not None and last.data["foreign"]
+
+
 async def latest_review(session: AsyncSession, site: Site) -> tuple[GeoReport | None, list[GeoFinding]]:
-    """The latest report on the code, and what is still to fix of it."""
+    """The latest report on the code, and what is still to fix of it. None about the code of another site."""
+    if await is_foreign(session, site):
+        return None, []
     report = await newest(
         session, site.id, GeoReport.data.has_key("report"), GeoReport.data["url"].astext == site.production_url
     )
@@ -298,8 +309,10 @@ def file_link(site: Site, commit: str | None, place: dict[str, Any]) -> str | No
 
 async def _customers(session: AsyncSession, site: Site) -> dict[str, Any]:
     """Who they are, or a guess from what the site says about itself."""
+    last = await newest(session, site.id)
+    write_in = {"report_language": last.data.get("write_in", "en") if last else "en"}
     if site.country and site.language:
-        return {"country": site.country, "language": site.language, "market": site.market or "", "known": True}
+        return {"country": site.country, "language": site.language, "market": site.market or "", "known": True, **write_in}
     said = await session.scalar(
         select(GeoReport.data["language"].astext)
         .where(GeoReport.site_id == site.id, GeoReport.kind == SCAN, GeoReport.status == DONE)
@@ -317,6 +330,7 @@ async def _customers(session: AsyncSession, site: Site) -> dict[str, Any]:
         "language": language.lower() if is_code else "",
         "market": "",
         "known": False,
+        **write_in,
     }
 
 
@@ -369,6 +383,7 @@ async def look(session: AsyncSession, site: Site) -> dict[str, Any]:
     research = await latest_research(session, site)
     return {
         "customers": await _customers(session, site),
+        "warning": FOREIGN if await is_foreign(session, site) else None,
         "run": _run(last, site) if last and shown else None,
         "research": research_out(research) if research else None,
     }

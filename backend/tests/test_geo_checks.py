@@ -436,8 +436,8 @@ async def test_a_site_without_problems(web):
     done = await scan(URL)
     assert [(r.check, r.status) for r in done.results] == [
         (name, "passed")
-        for name in ("reachable", "search_bots", "indexable", "text_in_html", "title", "description", "sitemap",
-                     "canonical", "language", "json_ld")
+        for name in ("reachable", "search_bots", "indexable", "text_in_html", "title", "description", "translated",
+                     "sitemap", "canonical", "language", "json_ld")
     ]  # fmt: skip
     assert (done.pages, done.address) == (2, URL)
     assert [(b["name"], b["use"], b["allowed"]) for b in done.bots] == [

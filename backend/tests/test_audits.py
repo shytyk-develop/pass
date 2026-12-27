@@ -33,10 +33,13 @@ BEAN, MILL, LIST = "https://bean.example/lunch", "https://mill.example/", "https
 RESULTS = [BEAN, MILL, LIST]
 
 
+LOCAL = {"kind": "provider", "local": True}
+
+
 def question(name: str, *queries: str, **changes) -> dict:
     return {
-        "text": name, "searches": list(queries), "intent": "need", "site_answers": "no", "missing": "Prices",
-        "who_answers": [{"url": BEAN, "why": "Has a menu", "in_results": True, "opened": True}],
+        "text": name, "searches": list(queries), "main": True, "intent": "need", "site_answers": "no", "missing": "Prices",
+        "who_answers": [{"url": BEAN, "why": "Has a menu", "in_results": True, "opened": True, **LOCAL}],
     } | changes  # fmt: skip
 
 
@@ -47,12 +50,12 @@ def research(**changes) -> dict:
         "research": {
             "version": 1,
             "summary": "Two cafés are named again and again",
-            "market": {"offer": "Lunch", "customers": "Small firms", "place": "The town", "language": "en"},
+            "market": {"offer": "Lunch", "customers": "Small firms", "place": "The town", "place_names": ["The town"], "language": "en"},
             "found_by_name": {"status": "found", "note": "First result", "url": URL + "/"},
             "questions": [
                 question("Where can a team have lunch?", "team lunch town"),
                 question("What does a lunch cost?", "lunch price town", who_answers=[
-                    {"url": MILL, "why": "Names a price", "in_results": True, "opened": False}]),
+                    {"url": MILL, "why": "Names a price", "in_results": True, "opened": False, **LOCAL}]),
             ],
             "competitors": [
                 {"name": "Bean", "url": "https://bean.example/", "strengths": [{"text": "Prices are on the page", "url": BEAN}]},
@@ -156,7 +159,7 @@ def of(got: dict) -> dict[str, dict]:
 async def test_everything_goes_well(client, github, db, jobs, ready):
     before = await geo(client, ready)
     assert before["run"] is before["research"] is before["review"] is None
-    assert before["customers"] == {"country": "", "language": "", "market": "", "known": False}
+    assert before["customers"] == {"country": "", "language": "", "market": "", "known": False, "report_language": "en"}
 
     started = await begin(client, ready)
     assert started.status_code == 202 and started.json()["run"]["status"] == "running"
@@ -175,7 +178,7 @@ async def test_everything_goes_well(client, github, db, jobs, ready):
 
     # The checks are an ordinary check: the window shows them as ever.
     assert got["scan"]["pages"] == 2 and [f["check"] for f in got["scan"]["findings"]] == ["description", "language"]
-    assert got["customers"] == CUSTOMERS | {"known": True}
+    assert got["customers"] == CUSTOMERS | {"known": True, "report_language": "en"}
 
     found = got["research"]
     assert (found["searches"], found["queries"], found["pages"], len(found["competitors"])) == (4, 5, 1, 2)
@@ -296,7 +299,7 @@ async def test_sources_that_are_not_in_the_log(client, github, jobs, ready):
     bad = "https://made-up.example/page"
     told = research()
     inside = told["research"]
-    inside["questions"][0]["who_answers"] += [{"url": bad, "why": "x", "in_results": True, "opened": True}]
+    inside["questions"][0]["who_answers"] += [{"url": bad, "why": "x", "in_results": True, "opened": True, **LOCAL}]
     inside["questions"].append(question("Nobody searched for this", "never searched"))
     inside["questions"].append(question("Nothing was found for this", "unicorn"))
     inside["questions"].append(question("The same search again", "team lunch town"))

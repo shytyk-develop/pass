@@ -139,13 +139,14 @@ export type ApiGeo = {
   } | null;
   /** Who the customers are. Not `known`: a guess from the site itself, which may be empty. */
   customers: Customers & { known: boolean };
+  /** The repository is not the source of this site, so nothing is said about the code. */ warning: string | null;
   run: ApiGeoRun | null;
   /** The latest of each. They can be from two audits. */
   research: ApiGeoResearch | null;
   review: ApiGeoReview | null;
 };
 /** Two-letter codes, and the owner's own words about the market. */
-export type Customers = { country: string; language: string; market: string };
+export type Customers = { country: string; language: string; market: string; /** What the report is written in. */ report_language: string };
 export type ApiGeoStep = {
   id: 'checks' | 'research' | 'review'; state: 'waiting' | 'running' | 'done' | 'failed' | 'skipped' | 'stopped';
   /** GitHub's own times. */
@@ -163,7 +164,7 @@ export type ApiGeoResearch = {
   questions: {
     text: string; intent: string; searches: string[]; site_answers: 'yes' | 'partly' | 'no'; missing: string | null; /** The site itself came up. */ site_in_results: boolean;
     /** From the log of the run, not from the agent: whether it came up for this question, and whether the page was opened. */
-    who_answers: { url: string; why: string; in_results: boolean; opened: boolean }[];
+    who_answers: { url: string; why: string; in_results: boolean; opened: boolean; /** It serves these customers where they are. null: an older report does not say. */ local: boolean | null }[];
   }[];
   /** For how many of the questions the site came up. */
   site_in_results: number;

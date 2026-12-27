@@ -6,7 +6,7 @@ import { api, ui } from '@/lib/store';
 import type { GeoReport, GeoRow } from '@/lib/view/geo';
 import { ActionButton } from '../../ActionButton';
 import { Fold } from '../../Grow';
-import { Check, Chevron, Spinner } from '../../icons';
+import { Check, Chevron, Spinner, Warn } from '../../icons';
 import { Out, QUIET, Reveal } from '../WindowParts';
 import { FIELD, Files, Head, HONEST, Said, SIDE, Source } from './parts';
 
@@ -17,11 +17,16 @@ export function Findings({ report, site }: { report: GeoReport; site: string }) 
   const { review } = report;
   return (
     <>
+      {report.warning && (
+        <p className={SIDE + ' py-[12px] border-b border-line-soft flex gap-[8px] text-[13px] leading-[20px] text-text-2'}>
+          <Warn size={14} className="flex-none mt-[3px] text-warn" /><span className="min-w-0">{report.warning}. So there are no findings about its code. Connect the right repository, or correct the address of the site</span>
+        </p>
+      )}
       {review && (
         <section>
           <div className={SIDE + ' pt-[16px] pb-[12px] border-b border-line-soft text-[13px] leading-[20px]'}>
             <p className="max-w-[720px] text-[14px] text-text-2 [overflow-wrap:anywhere]">{review.summary}</p>
-            <p className="mt-[4px] text-subtle">{review.when}{review.leftOut > 0 && <> · {review.leftOut} left out: {review.leftOut === 1 ? 'its quote or source' : 'their quotes or sources'} didn’t check out</>}</p>
+            <p className="mt-[4px] text-subtle">{review.when}{review.leftOut > 0 && <> · {review.leftOut} left out: {review.leftOut === 1 ? 'it' : 'they'} didn’t check out</>}</p>
           </div>
           {review.rows.length > 0 ? <Rows rows={review.rows} /> : <p className={SIDE + ' py-[12px] border-b border-line-soft text-[13px] leading-[20px] text-muted'}>Nothing to fix in the code</p>}
         </section>
