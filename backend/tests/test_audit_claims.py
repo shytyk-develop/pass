@@ -228,6 +228,18 @@ async def test_no_local_answer(client, github, jobs, ready):  # noqa: F811
     assert "No local answer was found. These pages are from elsewhere." in file and "\nNo local answer was found.\n" in file
 
 
+async def test_a_search_of_other_people_is_no_loss(client, github, jobs, ready):  # noqa: F811
+    told = research()
+    told["research"]["questions"][0]["missing"] = "People who search this want something else: they look for a job."
+    github.answers[RESEARCH] = told
+    got = await audit(client, jobs, ready)
+    first = got["research"]["questions"][0]
+    assert first["who_answers"] == [] and first["missing"].startswith("People who search this want something else")
+    file = (await client.get(f"/sites/{ready}/geo/report.md")).text
+    part = file.split(f"### {first['text']}\n")[1].split("###")[0]
+    assert "they look for a job." in part and "local answer" not in part and "The site" not in part
+
+
 # --- 4. One page in several languages -----------------------------------------------------
 
 

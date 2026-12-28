@@ -27,6 +27,7 @@ pytestmark = needs_jq
 
 GEO = Path(__file__).parent.parent / "app" / "geo"
 OLD = Path(__file__).parent / "old_workflows" / "6.yml"  # the last one without audits
+AUDIT_JOBS = ("questions", "google", "answers", "research", "review")
 
 RESEARCH_TOOLS = ["StructuredOutput", "WebFetch", "WebSearch"]
 REVIEW_TOOLS = ["Glob", "Grep", "Read", "StructuredOutput"]
@@ -136,12 +137,13 @@ def packed(machine: Machine, log: Log) -> dict:
 def test_nothing_is_different_for_an_edit():
     old = yaml.safe_load(OLD.read_text())
     agent = dict(JOBS["agent"])
-    assert agent.pop("if") == "inputs.mode != 'audit'"
-    assert {**JOBS, "agent": agent} == {**old["jobs"], "research": JOBS["research"], "review": JOBS["review"]}
+    assert agent.pop("if") == "inputs.mode == 'edit'"
+    assert {**JOBS, "agent": agent} == {**old["jobs"], **{name: JOBS[name] for name in AUDIT_JOBS}}
     assert all(DOC["env"][name] == old["env"][name] for name in ("MAX_BYTES", "MAX_FILES"))
     inputs = DOC[True]["workflow_dispatch"]["inputs"]
     assert inputs["mode"]["default"] == "edit"
-    assert not any(inputs[name]["required"] for name in ("mode", "research_task", "schemas"))
+    assert not any(inputs[name]["required"] for name in set(inputs) - {"task", "branch", "provider", "auth", "model"})
+    assert len(inputs) <= 25  # GitHub takes no more
     before = old[True]["workflow_dispatch"]["inputs"]
     assert {n: i | {"description": ""} for n, i in inputs.items() if n in before} == {
         n: i | {"description": ""} for n, i in before.items()
@@ -157,7 +159,9 @@ def uses(job: str) -> list[str]:
 
 def test_the_one_that_reads_the_web_has_no_code_and_no_rights():
     assert JOBS["research"]["permissions"] == {}
-    assert uses("research") == ["anthropics/claude-code-action", "actions/upload-artifact"]
+    assert uses("research") == [
+        "actions/download-artifact", "actions/download-artifact", "anthropics/claude-code-action", "actions/upload-artifact"
+    ]  # fmt: skip
 
 
 def test_the_one_that_reads_the_code_can_only_read_it():
@@ -167,7 +171,9 @@ def test_the_one_that_reads_the_code_can_only_read_it():
 
 def test_nothing_is_saved_and_one_failed_step_does_not_stop_the_other():
     assert JOBS["save"]["needs"] == "agent"  # which does not run in an audit
-    assert JOBS["research"]["if"] == "inputs.mode == 'audit' && inputs.research_task != ''"
+    # Without Olostep the two jobs before it are skipped, and with it they may fail.
+    assert JOBS["research"]["needs"] == ["questions", "google"]
+    assert JOBS["research"]["if"] == "${{ !cancelled() && inputs.mode == 'audit' && inputs.research_task != '' }}"
     assert JOBS["review"]["needs"] == "research"
     assert JOBS["review"]["if"] == "${{ !cancelled() && inputs.mode == 'audit' && inputs.task != 'none' }}"
 

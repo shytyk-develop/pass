@@ -9,6 +9,8 @@ from urllib.parse import quote
 
 from fastapi.encoders import jsonable_encoder
 
+from app.geo.audit_result import is_other_wish
+
 # Nothing that a stranger wrote may turn into a link, a picture, HTML or a heading of the file.
 MARKUP = re.compile(r"([\\`*_\[\]<>|~#!&])")
 # GitHub makes a link of a bare address too.
@@ -106,6 +108,9 @@ def _research(research: dict[str, Any]) -> Iterable[str]:
     for question in research["questions"]:
         yield f"### {_text(question['text'])}\n"
         yield f"Searched for: {_text(', '.join(question['searches']))}\n"
+        if is_other_wish(question):
+            yield f"{_text(question['missing'])}\n"
+            continue
         yield ANSWERS[question["site_answers"]] + (f". Missing: {_text(question['missing'])}" if question["missing"] else "") + "\n"
         for source in question["who_answers"]:
             marks = [name for name, on in (("in the results", source["in_results"]), ("page opened", source["opened"])) if on]

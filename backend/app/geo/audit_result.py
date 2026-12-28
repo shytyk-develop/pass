@@ -36,6 +36,8 @@ AT_ONCE = 5  # files that are read from GitHub at the same time
 ADDRESS = re.compile(r"https?://\S{1,1000}")
 # Pages that answer a question. The rules for a permit are no answer to “who organises a party”. As in the workflow.
 ANSWERS = {"provider", "comparison"}
+# So begins what is `missing`, if the results of a question are for other people, such as those who look for a job.
+OTHER_WISH = "people who search this want something else"
 
 
 class Unusable(Exception):
@@ -116,6 +118,11 @@ def _log(found: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
     return kept, addresses(found.get("pages"), MAX_PAGES)
 
 
+def is_other_wish(question: dict[str, Any]) -> bool:
+    """Nobody has to compete for this search: those who make it want something else than this site offers."""
+    return OTHER_WISH in (question["missing"] or "").lower()
+
+
 def _without_marks(research: dict[str, Any]) -> dict[str, Any]:
     """As the agent has given it. The workflow says next to each source where it is from; Pass works that out itself."""
     try:
@@ -184,7 +191,7 @@ def read_research(
         sources = [
             {**source, "in_results": source["url"] in came_up, "opened": source["url"] in opened}
             for source in question["who_answers"]
-            if source["url"] in came_up | opened and source["kind"] in fitting
+            if source["url"] in came_up | opened and source["kind"] in fitting and not is_other_wish(question)
         ]
         missing = live.honest(question["missing"], language) or None
         question = {**question, "missing": missing}
