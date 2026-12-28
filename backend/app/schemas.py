@@ -350,6 +350,12 @@ class GeoQuestionsIn(BaseModel):
     questions: list[GeoQuestionIn] = Field(max_length=50)
 
 
+class GeoNamesIn(BaseModel):
+    """app/geo/questions.py says what is wrong with one, in words for a person."""
+
+    names: list[Annotated[str, Field(max_length=1000)]] = Field(max_length=50)
+
+
 class GeoKeyIn(BaseModel):
     ready: bool  # the secret is saved on GitHub; false: do not use it any more
 
@@ -496,6 +502,13 @@ class GeoAskedOut(BaseModel):
     by_name: bool  # it asks for the site by its name
 
 
+class GeoNamesOut(BaseModel):
+    """What the site goes by, besides its address."""
+
+    names: list[str]
+    confirmed: bool  # the owner has said that they are theirs; otherwise an agent suggests them, and they count for nothing
+
+
 class GeoOlostepOut(BaseModel):
     ready: bool  # the owner said that the key is there
     problem: Literal["missing", "rejected"] | None
@@ -565,7 +578,11 @@ class GeoCellOut(BaseModel):
 
     question: str
     engine: str
-    status: Said
+    status: Said  # by the address of the site, and by the names that the owner has confirmed
+    names: list[str]  # that make it `named`; several: it has one of them, and Pass cannot tell which; none: it has the address
+    below: bool  # the name is further down than the part of the text that Pass has
+    repeats: Literal["name", "address"] | None  # only with `absent`: it has this, but so has the question
+    unsure: bool  # only with `absent`: Pass has a part of the text only, and a name may be in the rest
     why: str | None
     asked_at: datetime | None
     in_sources: bool | None  # it looked at the site, cited or not
@@ -647,6 +664,7 @@ class GeoAnswersOut(BaseModel):
     run_url: str | None
     questions: list[GeoAskedThenOut]
     engines: list[GeoEngineOut]
+    names: list[str]  # by which it is counted, besides the address: those that the owner has confirmed for these customers
     answers: list[GeoCellOut]
     total: GeoCountOut  # without the question about the name
     by_name: GeoCountOut | None  # and this is that one alone; None: it was not asked
@@ -693,6 +711,7 @@ class GeoOut(BaseModel):
     review: GeoReviewOut | None
     olostep: GeoOlostepOut
     questions: list[GeoAskedOut]  # of these customers; empty: nobody has written any yet
+    names: GeoNamesOut | None  # of these customers too; None: nobody has said yet who they are
     answers: GeoAnswersOut | None
 
 

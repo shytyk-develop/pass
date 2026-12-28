@@ -173,7 +173,7 @@ function summary(run: ApiGeoRun, failed: RowVM | undefined, research: ApiGeoRese
   if (google?.error && run.status === 'done') said.push('Google has given nothing. ' + google.error.replace(/\.?$/, '.'));
   // Once AI assistants are asked, only they say what they say. The search on the web is in the row with the questions.
   if (heard) said.push(...heard.said);
-  else if (research?.questions.length) said.push(research.site_in_results ? 'AI search names your site in ' + research.site_in_results + ' of ' + plural(research.questions.length, 'question') + '.' : 'AI search doesn’t name your site yet.');
+  else if (research?.questions.length) said.push(research.site_in_results ? 'AI search names you in ' + research.site_in_results + ' of ' + plural(research.questions.length, 'question') + '.' : 'AI search doesn’t name you yet.');
   const facts = rows.filter((r) => r.kind === 'need' && !r.yours).length, yours = n('need') - facts;
   const left = [
     facts && facts + (facts === 1 ? ' fix needs' : ' fixes need') + ' facts only you know', yours && yours + (yours === 1 ? ' is' : ' are') + ' yours to do',

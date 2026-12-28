@@ -3,6 +3,8 @@ import importlib.util
 import json
 import stat
 import subprocess
+import textwrap
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -11,7 +13,9 @@ import yaml
 from jsonschema import Draft202012Validator
 
 from app.agent_setup import WORKFLOW
-from app.geo.olostep_copy import with_script
+from app.geo import answers
+from app.geo.olostep import read_answers
+from app.geo.olostep_copy import PLACE, with_script
 from tests.fake_olostep import AIMODE, CHATGPT, KEY, NO_COUNTRY, NO_CREDITS, NOT_SHOWN, OVERVIEW, WRONG_KEY, WRONG_KEY_TOO, FakeOlostep, results
 
 APP = Path(__file__).parent.parent / "app"
@@ -474,6 +478,61 @@ def link(url: str, **more) -> dict:
 def test_whether_an_answer_has_the_site(engine, page, site, hints):
     got = olostep.read_answer(engine, page, SITE, ["Café Bean"])
     assert (got["site"], (got["in_sources"], got["similar"])) == (site, hints)
+
+
+OLD = Path(__file__).parent / "old_workflows"
+
+
+def script_of(workflow: str):
+    """The script in a workflow file, as it runs there."""
+    old = importlib.util.module_from_spec(importlib.util.spec_from_loader("old_olostep", None))
+    exec(compile(textwrap.dedent(PLACE.search(workflow)[0]), "olostep", "exec"), old.__dict__)
+    return old
+
+
+@pytest.mark.parametrize("text, found", [
+    ("Café Bean is good", ["Café Bean"]), ("Ask **JAN van-Voorbeeld**!", ["Jan van Voorbeeld"]), ("cafe bean, Jan van Voorbeeld", ["Café Bean", "Jan van Voorbeeld"]),
+    ("Søren’s Łódź", ["Soren's Lodz"]), ("Café Beans, Netcafé Bean", []), ("- Café\n- Bean", []), ("Café. Bean", []), ("https://a.example/cafe-bean", []),
+    ("[Café Bean](https://a.example/)", ["Café Bean"]), ("a.example/in-cafe-bean", []), ("cafe-bean.example", []), ("hi@cafe-bean", []), ("cafe-bean@mail.example", []), ("", []),
+])  # fmt: skip
+def test_one_rule_for_names_everywhere(text, found):
+    """Here, in the workflow and on the server, which takes it from here."""
+    names = ["Café Bean", "Jan van Voorbeeld", "Soren's Lodz"]
+    for script in (olostep, script_of(WORKFLOW), answers):
+        assert script.names_in(text, names) == found
+    page = {"answer_markdown": text or "x"}
+    assert olostep.read_answer("chatgpt", page, SITE, names)["names"] == found
+
+
+@pytest.mark.parametrize("text, has_it", [
+    ("Who is cafe.example?", True), ("Is https://www.cafe.example/menu good?", True), ("shop.Cafe.Example", True), ("Hi: hi@cafe.example, bye", True), ("(cafe.example)", True),
+    ("notcafe.example", False), ("cafe.example.org", False), ("https://other.example/?from=cafe.example", False), ("cafe example", False), ("", False),
+])  # fmt: skip
+def test_one_rule_for_the_address_everywhere(text, has_it):
+    """An answer has it, or the question has had it already: Pass must not see that with other eyes than the script."""
+    for script in (olostep, script_of(WORKFLOW), answers):
+        assert script.has_address(text, SITE) is has_it
+    assert olostep.read_answer("chatgpt", {"answer_markdown": text or "x"}, SITE, [])["site"] == ("named" if has_it else "absent")
+
+
+@pytest.mark.parametrize("text", ["a." * 25_000, "a-" * 25_000, "a.bc/" * 10_000, "/" * 50_000, "*" * 50_000, "cafe " * 10_000, "é" * 50_000, "[" * 50_000])
+def test_no_text_keeps_the_search_for_names_busy(text):
+    began = time.process_time()
+    for cut in (False, True):
+        olostep.names_in(text, ["Café Bean", "cafe cafe cafe x", "a.a.a.a.b"], cut)
+    assert time.process_time() - began < 2
+
+
+def test_an_answer_of_the_file_before_this_one():
+    """A repository can still have it. What it writes is read as before: it does not say which name it has seen."""
+    old, page = script_of((OLD / "12.yml").read_text()), {"answer_markdown": "Ask Café Bean, or not"}
+    before, now = (script.read_answer("chatgpt", page, SITE, ["Café Bean"]) for script in (old, olostep))
+    assert before == {key: value for key, value in now.items() if key != "names"} and now["names"] == ["Café Bean"]
+    engine = {"state": "ready", "why": None, "batch": "b-1", "asked_at": "2026-01-01T10:00:00Z", "credits": 3, "seconds": 20}
+    for answer in (before, now):
+        file = {"version": 1, **FOR, "site": SITE, "questions": [{"id": "q1", "text": FIRST}], "engines": {"chatgpt": {**engine, "answers": [{"id": "q1", "text_asked": FIRST, **answer}]}}}
+        kept = read_answers(json.loads(json.dumps(file)), "chatgpt", ASKED["questions"], f"https://{SITE}/", **FOR)
+        assert kept["answers"] == [{"id": "q1", **answer}]
 
 
 def test_the_forms_that_olostep_really_sends(fake, run):

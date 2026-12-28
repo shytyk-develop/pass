@@ -6,7 +6,7 @@ import type { ApiCell, ApiCellText, ApiGeo } from '@/lib/engine/client';
 import { day, hm, plural } from '@/lib/format';
 import { screen, useScreen } from '@/lib/geo-screen';
 import { api, useWorkspace } from '@/lib/store';
-import { came, CITES, SAID, SHORT, textOf, type AnswersVM, type Tone } from '@/lib/view/answers';
+import { came, CITES, SAID, saidOf, SHORT, textOf, type AnswersVM, type Tone } from '@/lib/view/answers';
 import { ActionButton } from '../../ActionButton';
 import { Fold } from '../../Fold';
 import { Bang, Check, Spinner, Warn } from '../../icons';
@@ -44,7 +44,7 @@ export function Answers({ v, olostep, now }: { v: AnswersVM; olostep: ApiGeo['ol
   const open = v.questions.flatMap((q) => q.cells).find((c) => keyOf(c) === item);
   const texts = useTexts(v.version, !!open || !!item?.startsWith(CITES));
   const { last } = v;
-  if (!last && !v.ready) return <div className={INDENT}><OlostepKey olostep={olostep}>See whether Google AI Overview, Google AI Mode and ChatGPT name your site. This needs a key of Olostep.</OlostepKey></div>;
+  if (!last && !v.ready) return <div className={INDENT}><OlostepKey olostep={olostep}>See whether Google AI Overview, Google AI Mode and ChatGPT name you. This needs a key of Olostep.</OlostepKey></div>;
   return (
     <div className={INDENT + ' flex flex-col gap-[20px] text-[13px] leading-[20px]'}>
       <Top v={v} />
@@ -71,6 +71,7 @@ export function Answers({ v, olostep, now }: { v: AnswersVM; olostep: ApiGeo['ol
       {!last ? null : (
         <div className="flex flex-col gap-[8px] text-muted">
           {v.compared && <p className="text-text-2"><span className="block">{v.compared.then}</span><span className="block">{v.compared.now}</span><span className="text-muted">{v.compared.changed}</span></p>}
+          {v.unsure && <p>{v.unsure}</p>}
           {v.troubles.map((t) => <p key={t.name} className="[overflow-wrap:anywhere]"><span className="text-text-2">{t.name}:</span> {t.why}</p>)}
           <p>{v.spent}. Asked on {day(Date.parse(last.asked_at), now)} at {hm(Date.parse(last.asked_at))} for {countryName(last.country)}{last.run_url && <>. <Source url={last.run_url}>Run on GitHub</Source></>}</p>
         </div>
@@ -81,7 +82,8 @@ export function Answers({ v, olostep, now }: { v: AnswersVM; olostep: ApiGeo['ol
 }
 
 /** Once nobody works on it, nothing is on its way either. */
-const labelOf = (c: ApiCell, going: boolean): [string, Tone] => (c.status === 'waiting' && !going ? ['Not read yet', 'quiet'] : SAID[c.status]);
+const labelOf = (c: ApiCell, going: boolean): [string, Tone] => (c.status === 'waiting' && !going ? ['Not read yet', 'quiet'] : saidOf(c));
+const quoted = (names: string[]) => names.map((n) => '“' + n + '”').join(' or ');
 const keyOf = (c: ApiCell) => 'answer ' + c.question + ' ' + c.engine;
 
 /** The number, what goes on, and the way to ask again. */
@@ -130,20 +132,24 @@ function Cell({ c, going, question, name, open }: { c: ApiCell; going: boolean; 
   const [said, tone] = labelOf(c, going);
   const was = c.before && c.before.status !== c.status && ['good', 'plain', 'quiet'].includes(tone) && c.status !== 'stopped' ? SAID[c.before.status][0] : '';
   const can = c.status !== 'waiting' || !going;
+  /** What there is to know about it at a glance. */
+  const [note, color] = c.names?.length ? ['as ' + c.names.join(' or '), 'text-muted'] : c.unsure ? ['not certain', 'text-warn'] : c.similar ? ['similar name', 'text-warn'] : [];
   return (
     <button
-      onClick={() => { if (can) screen.toggleItem('answers', keyOf(c), open); }} aria-expanded={can ? open : undefined} aria-disabled={!can || undefined} aria-label={question + ' ' + name + ': ' + said + (was ? ', before that ' + was : '') + (c.similar ? '. A similar name is in the answer' : '')}
+      onClick={() => { if (can) screen.toggleItem('answers', keyOf(c), open); }} aria-expanded={can ? open : undefined} aria-disabled={!can || undefined} aria-label={question + ' ' + name + ': ' + said + (note ? ', ' + note : '') + (was ? ', before that ' + was : '')}
       className="geo-column min-h-[40px] min-w-0 -mx-[8px] @min-[420px]/dock:mx-0 flex items-baseline @min-[420px]/dock:block px-[8px] py-[6px] rounded-[8px] border-0 text-left text-[13px] leading-[18px] aria-expanded:bg-surface-2 aria-disabled:cursor-default"
     >
       <span className="flex-none w-[84px] @min-[420px]/dock:w-auto block @min-[620px]/dock:hidden text-[12px] text-subtle truncate">{SHORT[c.engine] ?? name}</span>
       <span className="block min-w-0">
       <span className={'flex items-center gap-[6px] ' + COLOR[tone]}><span aria-hidden="true" className="flex-none w-[12px] flex justify-center">{SIGN[tone]}</span><span className="min-w-0">{said}</span></span>
+      {note && <span className={'block pl-[18px] text-[12px] [overflow-wrap:anywhere] ' + color}>{note}</span>}
       {was && <span className="block pl-[18px] text-[12px] text-subtle">was {was}</span>}
-      {c.similar && <span className="block pl-[18px] text-[12px] text-warn">similar name</span>}
       </span>
     </button>
   );
 }
+
+const Doubt = ({ children }: { children: ReactNode }) => <p className="mt-[8px] flex gap-[8px] text-warn"><Warn size={14} className="flex-none mt-[3px]" /><span>{children}</span></p>;
 
 /** What this assistant has said, with its sources. A stranger's words: plain text, and only http leads anywhere. */
 function Said({ c, v, now, texts }: { c: ApiCell; v: AnswersVM; now: number; texts: Texts }) {
@@ -158,7 +164,12 @@ function Said({ c, v, now, texts }: { c: ApiCell; v: AnswersVM; now: number; tex
       {c.before && <p className="text-muted">On {day(Date.parse(c.before.at), now)}: {SAID[c.before.status][0]}</p>}
       {c.status === 'not_shown' && <p className="mt-[8px] text-muted">Google shows no AI Overview for this question. It isn’t counted</p>}
       {c.why && <p className="mt-[8px] text-text-2 [overflow-wrap:anywhere]">{c.why}</p>}
-      {c.similar && <p className="mt-[8px] flex gap-[8px] text-warn"><Warn size={14} className="flex-none mt-[3px]" /><span>A similar name is in the answer. Check whether it is you. It isn’t counted</span></p>}
+      {!!c.names?.length && <p className="mt-[8px] text-text-2">It names you as {quoted(c.names)}{c.below && '. That is further down than the part of the answer that Pass keeps'}</p>}
+      {c.repeats && <p className="mt-[8px] text-text-2">The question already has your {c.repeats}. Read the answer to see whether it knows you</p>}
+      {c.unsure && <Doubt>Not certain. Pass keeps the first part of this answer, and it was cut before your names were confirmed. The next check reads it whole</Doubt>}
+      {c.similar && (v.last?.names?.length ? <Doubt>A source without an address has your name or a similar one. Only the text of the answer counts</Doubt> : (
+        <Doubt>A similar name is in the answer. Check whether it is you. It isn’t counted{v.suggested && <button onClick={screen.names} className={TEXT_BUTTON + ' block mt-[4px]'}>Confirm your names</button>}</Doubt>
+      ))}
       {c.in_sources && c.status !== 'cited' && <p className="mt-[8px] text-text-2">Your site is among the pages it looked at, but the answer doesn’t cite it</p>}
       {came(c) && (
         <Fit what={(whole ? 'text' : texts.error) + keyOf(c)} className="mt-[12px]">

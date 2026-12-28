@@ -149,6 +149,7 @@ export type ApiGeo = {
   /** Google and AI assistants are asked through the owner's account at Olostep. `ready`: the owner said that the key is there. */
   olostep: { ready: boolean; problem: 'missing' | 'rejected' | null; secret: string; /** At most, with the questions that there are now. */ audit_credits: number; answers_credits: number };
   /** What these customers would ask. Empty: nobody has written any yet. */ questions: ApiQuestion[];
+  /** What the site goes by. Not `confirmed`: an agent suggests it, and it counts for nothing. null: there are no customers yet. An older server does not say. */ names?: { names: string[]; confirmed: boolean } | null;
   /** The latest look at what AI assistants answer. */ answers: ApiAnswers | null;
 };
 /** `query`: what is searched for in Google. */
@@ -173,6 +174,9 @@ export type ApiEngine = {
 export type ApiCell = {
   question: string; engine: string; status: ApiSaid; why: string | null; asked_at: string | null; /** It looked at the site, cited or not. */ in_sources: boolean | null;
   /** Only a hint, and not counted: a name like the site's is in the answer. */ similar: boolean | null; before: { status: ApiSaid; at: string } | null;
+  // An older server says nothing of these, and counts by the address alone.
+  /** The confirmed name that makes it `named`. Several: it has one of them, and nobody can tell which. */ names?: string[]; /** It is further down than the text that is kept. */ below?: boolean;
+  /** The question has this already, and the answer only repeats it. */ repeats?: 'name' | 'address' | null; /** Only a part of it is kept, and a name may be in the rest. */ unsure?: boolean;
 };
 /** With the answer itself. Strangers wrote it: plain text only. */
 export type ApiCellText = ApiCell & {
@@ -185,6 +189,7 @@ export type ApiAnswers = {
   id: string; status: 'running' | 'done' | 'failed' | 'stopped'; stopping: boolean; error: string | null; asked_at: string;
   /** Nothing happens until then. */ next_look: string | null; country: string; language: string; run_url: string | null;
   questions: { id: string; text: string; by_name: boolean; /** From 1, the same in the report as a file. null: it asks for the name, and comes last. An older server does not say. */ number?: number | null }[]; engines: ApiEngine[]; answers: ApiCell[];
+  /** By which it is counted, besides the address: the owner has confirmed them. */ names?: string[];
   /** Without the question about the name. */ total: ApiCount; /** That one alone. null: it was not asked. */ by_name: ApiCount | null;
   /** Then and now, over the answers that are there both times. */ compared: { before: ApiCount; now: ApiCount; changed: number; since: string; until: string } | null;
   /** Those that come up most first. But for the own one: `total.cited`. An older server has neither this nor the next one. */ cited_sites?: ApiCitedSite[];
@@ -280,6 +285,8 @@ export const client = {
   sayOlostep: (siteId: string) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/olostep', { method: 'PUT', body: JSON.stringify({ ready: true }) }),
   /** The whole list as it is to be. Without an id it is a new question. */
   saveQuestions: (siteId: string, questions: { id?: string; text: string; query: string }[]) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/questions', { method: 'PUT', body: JSON.stringify({ questions }) }),
+  /** What the site goes by, the whole list. The last answers are counted anew, and nobody is asked again. */
+  confirmNames: (siteId: string, names: string[]) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/names', { method: 'PUT', body: JSON.stringify({ names }) }),
   /** The answers word for word: getGeo leaves them out. */
   getAnswers: (siteId: string) => call<ApiCellText[]>('/sites/' + encodeURIComponent(siteId) + '/geo/answers'),
   /** Ask the assistants again, or go on. `credits`: the limit that the person has seen. */

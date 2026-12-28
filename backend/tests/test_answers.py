@@ -896,16 +896,16 @@ async def test_the_question_by_name_can_be_changed_but_not_left_out(client, aske
 async def test_being_known_by_name_is_counted_apart(client, github, jobs, asked):  # noqa: F811
     q1, q2, _ = WRITTEN["questions"]
     who = {"id": "q3", "text": "Who is cafe.example.dev?"}
-    github.engines = {"overview": [{"answers": [said(q1), said(q2), said(who, "cited")]}] * 2, "chatgpt": [{"answers": [said(q1, "named"), said(q2), said(who, "named")]}] * 2}
+    github.engines = {"overview": [{"answers": [said(q1), said(q2), said(who, "cited")]}] * 2, "chatgpt": [{"answers": [said(q1, "named"), said(q2), said(who, "named")]}] * 2}  # the last one only repeats the question
     await look_again(client, asked)
     await jobs.pop()
     await look_again(client, asked)
     await jobs.pop()
     got = (await geo(client, asked))["answers"]
-    assert got["total"] == {"cited": 0, "named": 1, "of": 6} and got["by_name"] == {"cited": 1, "named": 1, "of": 3}
+    assert got["total"] == {"cited": 0, "named": 1, "of": 6} and got["by_name"] == {"cited": 1, "named": 0, "of": 3}
     assert got["compared"]["now"] == got["total"] and [q["by_name"] for q in got["questions"]] == [False, False, True]
     file = (await client.get(f"/sites/{asked}/geo/report.md")).text
-    assert "Cited in 0 of 6 answers" in file and "Found by name, counted apart: cited in 1 of 3, named in 1." in file and "### By name: Who is" in file
+    assert "Cited in 0 of 6 answers" in file and "Found by name, counted apart: cited in 1 of 3, named in 0, 1 to check." in file and "### By name: Who is" in file
 
 
 # --- Which sites the answers cite ---------------------------------------------------------
@@ -1112,6 +1112,314 @@ async def test_an_older_report_opens(client, github, db, jobs, asked):  # noqa: 
         assert (await client.get(f"/sites/{asked}/geo/report.{kind}")).status_code == 200
 
 
+# --- The names that the owner confirms ----------------------------------------------------
+
+
+async def confirm(client, site_id: str, *names: str):
+    return await client.put(f"/sites/{site_id}/geo/names", json={"names": names}, headers=ORIGIN)
+
+
+async def suggest(db, *names: str) -> None:
+    """As an agent has written them down with the questions, before anybody could confirm a name."""
+    kept, *others = await db.scalar(select(Site.geo_questions))
+    kept = {key: value for key, value in kept.items() if key != "confirmed"} | {"names": names}
+    await db.execute(update(Site).values(geo_questions=[kept, *others]))
+    await db.commit()
+
+
+def cell(got: dict, question: str = "q1", engine: str = "chatgpt") -> dict:
+    return next(c for c in got["answers"] if (c["question"], c["engine"]) == (question, engine))
+
+
+PROFILE = "https://social.example/in/jan-voorbeeld"
+JAN = f"For this, ask [Jan Voorbeeld]({PROFILE}), who has done it for years."
+
+
+async def test_a_person_that_the_answer_links_to_elsewhere(client, github, db, jobs, asked):  # noqa: F811
+    """The name with a link to a profile: a hint at first, and once the owner has confirmed it, it counts. Nobody is asked again."""
+    q1, q2, _ = WRITTEN["questions"]
+    await suggest(db, "Jan Voorbeeld")
+    got = await measure(client, github, jobs, asked, aimode=[said(q1, text=JAN, similar=True, sources=[link(PROFILE)]), said(q2, "cited")])
+    before = await geo(client, asked)
+    assert (cell(got, engine="aimode")["status"], cell(got, engine="aimode")["similar"]) == ("absent", True) and got["total"] == {"cited": 1, "named": 0, "of": 2}
+    ordered, asked_for = list(github.ordered), len(github.asked)
+
+    after = (await confirm(client, asked, "Jan Voorbeeld")).json()
+    got = after["answers"]
+    named = cell(got, engine="aimode")
+    assert (named["status"], named["names"], named["similar"], named["below"]) == ("named", ["Jan Voorbeeld"], False, False)
+    assert got["total"] == {"cited": 1, "named": 1, "of": 2} and got["names"] == ["Jan Voorbeeld"] and after["names"] == {"names": ["Jan Voorbeeld"], "confirmed": True}
+    # It is about the name and nothing else: not what is cited, and not what it has cost.
+    for key in ("cited_sites", "cited_left_out", "credits", "id", "asked_at", "questions"):
+        assert got[key] == before["answers"][key], key
+    assert [s["host"] for s in got["cited_sites"]] == ["social.example", "guide.example"]
+    assert (jobs, github.ordered, len(github.asked)) == ([], ordered, asked_for)
+    whole = (await client.get(f"/sites/{asked}/geo/answers")).json()
+    assert next(c for c in whole if c["question"] == "q1" and c["engine"] == "aimode")["status"] == "named"
+    file = (await client.get(f"/sites/{asked}/geo/report.md")).text
+    assert "**Google AI Mode: Named** · as Jan Voorbeeld" in file and "confirmed: Jan Voorbeeld." in file and "named without a link to the site in 1." in file
+
+    # And back again: the owner says that this is somebody else. Then it is no hint either.
+    got = (await confirm(client, asked, "Café Lumo")).json()["answers"]
+    assert (cell(got, engine="aimode")["status"], cell(got, engine="aimode")["similar"], got["total"]["named"]) == ("absent", False, 0)
+
+
+async def test_a_name_that_only_an_agent_suggests(client, github, db, jobs, keyed):  # noqa: F811
+    await audit(client, jobs, keyed)
+    q1, q2, _ = WRITTEN["questions"]
+    github.engines = {"chatgpt": [{"answers": [said(q1, text="Go to Cafe.", similar=True, names=["Cafe"]), said(q2)]}]}
+    await jobs.pop()
+    got = await geo(client, keyed)
+    assert got["names"] == {"names": ["Cafe"], "confirmed": False} and got["answers"]["names"] == []
+    assert (cell(got["answers"])["status"], cell(got["answers"])["similar"]) == ("absent", True) and got["answers"]["total"]["named"] == 0
+    # A change of the questions says nothing about the names.
+    got = (await write(client, keyed, (LUNCH, "team lunch town", "q1"), ("Do you cater?", "catering town"))).json()
+    assert got["names"] == {"names": ["Cafe"], "confirmed": False} and cell(got["answers"])["status"] == "absent"
+    got = (await confirm(client, keyed, "Cafe")).json()
+    assert cell(got["answers"])["names"] == ["Cafe"] and [q["text"] for q in got["questions"]] == [LUNCH, "Do you cater?", WHO]
+    # No later audit takes that back, and the questions can still be changed.
+    got = await audit(client, jobs, keyed)
+    assert got["names"]["confirmed"] and (await write(client, keyed)).json()["names"] == {"names": ["Cafe"], "confirmed": True}
+    await jobs.pop()
+    github.answers[QUESTIONS] = WRITTEN | {"names": ["Somebody Else"]}
+    got = await audit(client, jobs, keyed)
+    assert got["run"]["steps"][1]["id"] == "questions" and got["names"] == {"names": ["Cafe"], "confirmed": True}
+    # The assistants are asked about the owner's names and not about the new suggestion.
+    assert (await db.scalar(select(GeoReport.data["names"]).where(GeoReport.kind == measured.ANSWERS).order_by(GeoReport.created_at.desc()).limit(1))) == ["Cafe"]
+
+
+async def test_names_come_before_the_first_questions(client, github, db, jobs, keyed):  # noqa: F811
+    """There is nothing to ask yet. The audit still writes the questions, and the names stay those of the owner."""
+    await db.execute(update(Site).values(country="NL", language="en"))
+    await db.commit()
+    got = (await confirm(client, keyed, "Jan Voorbeeld")).json()
+    assert got["names"] == {"names": ["Jan Voorbeeld"], "confirmed": True} and got["questions"] == []
+    got = await audit(client, jobs, keyed)
+    assert "questions" in [step["id"] for step in got["run"]["steps"]] and len(got["questions"]) == 3
+    assert got["names"] == {"names": ["Jan Voorbeeld"], "confirmed": True}
+
+
+@pytest.mark.parametrize("text, named", [
+    ("Café Lumo is the one.", True), ("CAFE LUMO is the one.", True), ("Try **Cafe-Lumo**, it’s good", True), ("Café Lumo’s cakes", True), ("- [Cafe Lumo](https://x.example/a)", True),
+    ("Cafe Lumos is another one", False), ("Netcafe Lumo", False), ("Cafelumo", False), ("The best cafe. Lumo is a lamp", False), ("- Cafe\n- Lumo", False),
+    ("See https://x.example/cafe-lumo", False), ("See x.example/in-cafe-lumo", False), ("Write to cafe-lumo@mail.example", False), ("On cafe-lumo.example", False),
+])  # fmt: skip
+async def test_which_text_has_the_name(client, github, jobs, asked, text, named):  # noqa: F811
+    q1, *_ = WRITTEN["questions"]
+    await confirm(client, asked, "Café Lumo")
+    got = await measure(client, github, jobs, asked, chatgpt=[said(q1, text=text)])
+    assert (cell(got)["status"], cell(got)["names"]) == (("named", ["Café Lumo"]) if named else ("absent", []))
+    assert not cell(got)["unsure"]
+
+
+async def test_a_title_is_not_the_answer(client, github, jobs, asked):  # noqa: F811
+    """Neither that of a source, nor that of one without an address, which the script takes for a hint."""
+    q1, q2, _ = WRITTEN["questions"]
+    await confirm(client, asked, "Jan Voorbeeld")
+    got = await measure(client, github, jobs, asked, chatgpt=[
+        said(q1, sources=[link(PROFILE, title="Jan Voorbeeld")]), said(q2, names=[], similar=True, hidden=1),
+    ])  # fmt: skip
+    assert got["total"] == {"cited": 0, "named": 0, "of": 2} and [cell(got, q)["similar"] for q in ("q1", "q2")] == [False, True]
+    assert "A source without an address has your name or a similar one." in (await client.get(f"/sites/{asked}/geo/report.md")).text
+
+
+async def test_a_name_that_the_question_has_already(client, github, jobs, asked):  # noqa: F811
+    q1, q2, _ = WRITTEN["questions"]
+    who = {"id": "q3", "text": "Who is Jan Voorbeeld?"}
+    await write(client, asked, (LUNCH, "team lunch town", "q1"), (PRICE, "lunch price town", "q2"), (who["text"], "Jan Voorbeeld", "q3"))
+    assert [q["by_name"] for q in (await geo(client, asked))["questions"]] == [False, False, True]
+    await confirm(client, asked, "Jan Voorbeeld", "Café Lumo")
+    got = await measure(
+        client, github, jobs, asked,
+        overview=[said(q1), said(who, text="I know nothing about Jan Voorbeeld.", names=["Jan Voorbeeld"])],
+        aimode=[said(q1), said(who, text="Jan-Voorbeeld runs Cafe Lumo.", names=["Jan Voorbeeld", "Café Lumo"])],
+        chatgpt=[said(q1), said(who, text="Nobody that I know of.", names=[])],
+    )  # fmt: skip
+    cells = [cell(got, "q3", engine) for engine in ("overview", "aimode", "chatgpt")]
+    assert [(c["status"], c["repeats"], c["names"]) for c in cells] == [("absent", "name", []), ("named", None, ["Café Lumo"]), ("absent", None, [])]
+    assert got["by_name"] == {"cited": 0, "named": 1, "of": 3} and got["total"] == {"cited": 0, "named": 0, "of": 3}
+    file = (await client.get(f"/sites/{asked}/geo/report.md")).text
+    assert "Found by name, counted apart: cited in 0 of 3, named in 1, 1 to check." in file and "**Google AI Overview: Repeats your name**" in file
+    assert "The question already has your name. Read the answer to see whether it knows you." in file
+
+
+@pytest.mark.parametrize("question, has_it", [
+    ("Who runs cafe.example.dev?", True), ("Is https://www.cafe.example.dev/menu any good?", True), ("What do you know about Cafe.Example.dev", True), ("Is shop.cafe.example.dev safe?", True),
+    ("Who is notcafe.example.dev?", False), ("Who is cafe.example?", False), ("Is cafe.example.dev.evil.example safe?", False), ("Who is behind this café?", False),
+])  # fmt: skip
+async def test_an_address_that_the_question_has_already(client, github, jobs, asked, question, has_it):  # noqa: F811
+    """Whoever is asked about an address writes it down again. A link to the site is more than that."""
+    q1 = {"id": "q1", "text": question}
+    await write(client, asked, (question, "lunch town", "q1"), (PRICE, "lunch price town", "q2"))
+    got = await measure(client, github, jobs, asked, overview=[said(q1, "cited")], aimode=[said(q1, "named")], chatgpt=[said(q1)])
+    cells = [cell(got, "q1", engine) for engine in ("overview", "aimode", "chatgpt")]
+    assert [(c["status"], c["repeats"]) for c in cells] == [("cited", None), ("absent", "address") if has_it else ("named", None), ("absent", None)]
+    assert got["total"] == {"cited": 1, "named": 0 if has_it else 1, "of": 3} and not any(c["unsure"] or c["similar"] for c in cells)
+    file = (await client.get(f"/sites/{asked}/geo/report.md")).text
+    assert ("named without a link to the site in 0, 1 to check." in file) == ("**Google AI Mode: Repeats your address**" in file) == has_it
+    assert ("The question already has your address. Read the answer to see whether it knows you." in file) == has_it
+
+
+async def test_an_answer_with_the_address_of_the_question_and_a_name(client, github, db, jobs, asked):  # noqa: F811
+    """The name is what the question did not have. Until it is confirmed it is a hint, here too."""
+    who = {"id": "q3", "text": "Who is cafe.example.dev?"}
+    await write(client, asked, (LUNCH, "team lunch town", "q1"), (PRICE, "lunch price town", "q2"), (who["text"], "cafe.example.dev", "q3"))
+    await suggest(db, "Jan Voorbeeld")
+    got = await measure(
+        client, github, jobs, asked,
+        overview=[said(who, "named", text="cafe.example.dev is a site.")],
+        aimode=[said(who, "named", text="Jan Voorbeeld runs cafe.example.dev.")],
+        chatgpt=[said(who, "named", text=CUT, cut=True, names=["Jan Voorbeeld"])],
+    )  # fmt: skip
+    engines = ("overview", "aimode", "chatgpt")
+    assert [(c["status"], c["repeats"], c["similar"]) for c in (cell(got, "q3", e) for e in engines)] == [("absent", "address", False), ("absent", "address", True), ("absent", "address", True)]
+    assert got["by_name"] == {"cited": 0, "named": 0, "of": 3}
+    got = (await confirm(client, asked, "Jan Voorbeeld")).json()["answers"]
+    assert [(c["status"], c["repeats"], c["names"], c["below"]) for c in (cell(got, "q3", e) for e in engines)] == [
+        ("absent", "address", [], False), ("named", None, ["Jan Voorbeeld"], False), ("named", None, ["Jan Voorbeeld"], True),
+    ]  # fmt: skip
+    assert got["by_name"] == {"cited": 0, "named": 2, "of": 3}
+    # An older script has not said which names are in the rest of a long answer.
+    got = await measure(client, github, jobs, asked, chatgpt=[said(who, "named", text=CUT, cut=True)])
+    assert (cell(got, "q3")["repeats"], cell(got, "q3")["unsure"]) == ("address", True)
+    # Both are in the question: then neither says anything.
+    both = {"id": "q3", "text": "Is Jan Voorbeeld of cafe.example.dev any good?"}
+    await write(client, asked, (LUNCH, "team lunch town", "q1"), (PRICE, "lunch price town", "q2"), (both["text"], "Jan Voorbeeld", "q3"))
+    got = await measure(client, github, jobs, asked, aimode=[said(both, "named", text="Jan Voorbeeld?")], chatgpt=[said(both, text="Jan Voorbeeld?")])
+    assert [(cell(got, "q3", e)["status"], cell(got, "q3", e)["repeats"]) for e in ("aimode", "chatgpt")] == [("absent", "address"), ("absent", "name")]
+
+
+async def test_older_measurements_with_the_address_in_the_question(client, github, db, jobs, asked):  # noqa: F811
+    """They were kept as `named`, and so was what they were compared with. None of it is asked or written anew."""
+    q1, who = WRITTEN["questions"][0], {"id": "q3", "text": "Who is cafe.example.dev?"}
+    await write(client, asked, (LUNCH, "team lunch town", "q1"), (PRICE, "lunch price town", "q2"), (who["text"], "cafe.example.dev", "q3"))
+    await measure(client, github, jobs, asked, overview=[said(q1, "named"), said(who, "named")], aimode=[said(q1), said(who, "cited")], chatgpt=[said(q1), said(who)])
+    report = await db.scalar(select(GeoReport).where(GeoReport.kind == measured.ANSWERS))
+    then = [
+        {"country": "NL", "engine": engine, "text": text, "status": "named", "at": "2026-01-01T10:00:00Z"} for engine in ("overview", "aimode", "chatgpt") for text in (q1["text"], who["text"])
+    ]  # fmt: skip
+    kept = {**report.data, "before": then, "questions": [{k: v for k, v in q.items() if k != "by_name"} for q in report.data["questions"]]}
+    await db.execute(update(GeoReport).where(GeoReport.id == report.id).values(data=kept))
+    await db.commit()
+    got = (await geo(client, asked))["answers"]
+    assert [(cell(got, "q3", e)["status"], cell(got, "q3", e)["repeats"], cell(got, "q3", e)["before"]) for e in ("overview", "aimode", "chatgpt")] == [
+        ("absent", "address", None), ("cited", None, None), ("absent", None, None),
+    ]  # fmt: skip
+    assert got["total"] == {"cited": 1, "named": 1, "of": 6} and got["compared"]["before"] == {"cited": 0, "named": 3, "of": 3}
+    assert cell(got, "q1", "overview")["before"]["status"] == "named"
+    # The next one is compared with what was certain, and not with the answer that only repeats the address.
+    got = await measure(client, github, jobs, asked, overview=[said(q1), said(who, "cited")], aimode=[said(q1), said(who, "named")], chatgpt=[said(q1), said(who, "cited")])
+    was = [cell(got, "q3", e)["before"] for e in ("overview", "aimode", "chatgpt")]
+    assert [one and one["status"] for one in was] == [None, None, "absent"] and cell(got, "q1", "overview")["before"]["status"] == "named"
+
+
+CUT = "A long answer. " * 20 + "And then"
+
+
+@pytest.mark.parametrize("answer, status, names, unsure", [
+    # The script looks through the whole text, and says so.
+    ({"names": ["Jan Voorbeeld"], "similar": True}, "named", ["Jan Voorbeeld"], False),
+    ({"names": []}, "absent", [], False),
+    # An older script only says that it has seen one of the names, or something like them in the title of a hidden source.
+    ({"similar": True}, "named", ["Jan Voorbeeld"], False),
+    ({"similar": True, "hidden": 1}, "absent", [], True),
+    ({"similar": False}, "absent", [], True),
+    ({"similar": True, "cut": False}, "absent", [], False),
+])  # fmt: skip
+async def test_an_answer_that_was_cut(client, github, jobs, asked, answer, status, names, unsure):  # noqa: F811
+    q1, *_ = WRITTEN["questions"]
+    await confirm(client, asked, "Jan Voorbeeld")
+    got = await measure(client, github, jobs, asked, chatgpt=[said(q1, **{"text": CUT, "cut": True} | answer)])
+    now = cell(got)
+    assert (now["status"], now["names"], now["unsure"], now["below"]) == (status, names, unsure, status == "named")
+    file = (await client.get(f"/sites/{asked}/geo/report.md")).text
+    assert ("Not certain: 1." in file and "Not mentioned** · not certain" in file) == unsure
+
+
+@pytest.mark.parametrize("names, status, found", [
+    (["Jan Voorbeeld", "Café Lumo"], "named", ["Jan Voorbeeld", "Café Lumo"]), (["Café Lumo"], "absent", []), (["Lumo Lunch"], "absent", []),
+])  # fmt: skip
+async def test_an_older_measurement_that_had_several_names(client, github, db, jobs, asked, names, status, found):  # noqa: F811
+    """It counts only if each of the names that it has looked for is the owner's. Pass cannot tell which it was."""
+    q1, *_ = WRITTEN["questions"]
+    await suggest(db, "Jan Voorbeeld", "Café Lumo")
+    await measure(client, github, jobs, asked, chatgpt=[said(q1, text=CUT, cut=True, similar=True)])
+    now = cell((await confirm(client, asked, *names)).json()["answers"])
+    assert (now["status"], now["names"], now["unsure"]) == (status, found, status == "absent")
+
+
+async def test_a_name_added_later_may_be_further_down(client, github, jobs, asked):  # noqa: F811
+    """The script has looked for one name in the whole text, and nobody for the other. The next measurement looks for both."""
+    q1, *_ = WRITTEN["questions"]
+    await confirm(client, asked, "Jan Voorbeeld")
+    got = await measure(client, github, jobs, asked, chatgpt=[said(q1, text=CUT, cut=True, names=[])])
+    assert not cell(got)["unsure"]
+    got = (await confirm(client, asked, "Jan Voorbeeld", "Café Lumo")).json()["answers"]
+    assert cell(got)["unsure"] and cell(got)["status"] == "absent"
+    # The last word may be a part of another one.
+    got = await measure(client, github, jobs, asked, chatgpt=[said(q1, text=CUT + " Café Lumo", cut=True, names=[])])
+    assert (cell(got)["status"], cell(got)["unsure"]) == ("absent", False)
+
+
+async def test_then_and_now_go_by_the_same_names(client, github, jobs, asked):  # noqa: F811
+    q1, q2, _ = WRITTEN["questions"]
+    first, again = [said(q1, text=JAN), said(q2, "cited")], [said(q1), said(q2, "cited")]
+    await measure(client, github, jobs, asked, chatgpt=first)
+    got = await measure(client, github, jobs, asked, chatgpt=again)
+    assert cell(got)["before"]["status"] == "absent" and got["compared"]["now"]["of"] == 2
+    # What was before went by the address alone.
+    got = (await confirm(client, asked, "Jan Voorbeeld")).json()["answers"]
+    assert got["compared"] is None and all(c["before"] is None for c in got["answers"])
+    # Other letters are no other name, and the next time both go by it.
+    await measure(client, github, jobs, asked, chatgpt=first)
+    assert (await confirm(client, asked, "JAN  Voorbeeld")).status_code == 200
+    got = await measure(client, github, jobs, asked, chatgpt=again)
+    assert (cell(got)["status"], cell(got)["before"]["status"]) == ("absent", "named")
+    assert got["compared"]["before"] == {"cited": 1, "named": 1, "of": 2} and got["compared"]["now"] == {"cited": 1, "named": 0, "of": 2}
+    got = (await confirm(client, asked, "Café Lumo")).json()["answers"]
+    assert got["compared"] is None
+    # What is not certain is nothing to compare with: then it is the last one that was.
+    certain, unsure = got["asked_at"], await measure(client, github, jobs, asked, chatgpt=[said(q1, text=CUT, cut=True), said(q2, "cited")])
+    assert cell(unsure)["unsure"] and cell(unsure)["before"] is None and unsure["compared"]["now"]["of"] == 1
+    got = await measure(client, github, jobs, asked, chatgpt=[said(q1, text="Go to Café Lumo"), said(q2, "cited")])
+    assert (cell(got)["status"], cell(got)["before"]["at"], cell(got, "q2")["before"]["at"]) == ("named", certain, unsure["asked_at"])
+
+
+async def test_the_names_belong_to_these_customers(client, github, db, jobs, asked):  # noqa: F811
+    q1, *_ = WRITTEN["questions"]
+    await confirm(client, asked, "Jan Voorbeeld")
+    await measure(client, github, jobs, asked, chatgpt=[said(q1, text=JAN)])
+    await db.execute(update(Site).values(country="BE"))
+    await db.commit()
+    got = await geo(client, asked)
+    # Others have not been asked about, and the measurement still goes by the names of its own customers.
+    assert got["names"] == {"names": [], "confirmed": False} and cell(got["answers"])["status"] == "named"
+    got = (await confirm(client, asked, "Lumo Lunch")).json()
+    assert got["answers"]["names"] == ["Jan Voorbeeld"] and cell(got["answers"])["status"] == "named"
+
+
+@pytest.mark.parametrize("names, said_so", [
+    (["H&M"], "“H&M” is too short"), (["Café Lumo", "Lu-mo", "K.L.M."], "“K.L.M.” is too short"), (["1234567"], "at least 4 letters"), (["x" * 81], "up to 80"),
+    ([f"Name {'x' * n}" for n in range(6)], "At most 5"),
+])  # fmt: skip
+async def test_names_that_cannot_be_confirmed(client, asked, names, said_so):
+    refused = await confirm(client, asked, *names)
+    assert refused.status_code == 422 and said_so in refused.json()["detail"]["message"]
+    assert (await geo(client, asked))["names"]["confirmed"] is False
+
+
+async def test_the_list_of_names(client, db, asked):
+    got = (await confirm(client, asked, "  Café   Lumo ", "", "cafe-lumo", "Jan Voorbeeld")).json()
+    assert got["names"] == {"names": ["Café Lumo", "Jan Voorbeeld"], "confirmed": True} and len(got["questions"]) == 3
+    assert (await confirm(client, asked)).json()["names"] == {"names": [], "confirmed": True}
+    # What an agent suggests and nobody could confirm is not suggested.
+    await suggest(db, "KLM", "Café Lumo")
+    assert (await geo(client, asked))["names"] == {"names": ["Café Lumo"], "confirmed": False}
+    await db.execute(update(Site).values(country=None))
+    await db.commit()
+    assert (await geo(client, asked))["names"] is None and (await confirm(client, asked, "Café Lumo")).status_code == 409
+
+
 # --- Then and now -------------------------------------------------------------------------
 
 
@@ -1194,7 +1502,7 @@ async def test_download(client, github, jobs, asked):  # noqa: F811
 async def test_nobody_else_can_get_at_it(client, github, jobs, asked, two_people):  # noqa: F811
     await switch_user(client, github, "anna", 77)
     for method, path, body in (
-        ("PUT", "olostep", {"ready": True}), ("PUT", "questions", {"questions": []}), ("GET", "answers", None),
+        ("PUT", "olostep", {"ready": True}), ("PUT", "questions", {"questions": []}), ("PUT", "names", {"names": []}), ("GET", "answers", None),
         ("POST", "answers", {"credits": 100}), ("POST", "answers/stop", None), ("POST", "answers/retry", {"credits": 100}),
     ):  # fmt: skip
         assert (await client.request(method, f"/sites/{asked}/geo/{path}", json=body, headers=ORIGIN)).status_code == 404

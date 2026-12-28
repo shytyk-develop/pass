@@ -187,6 +187,16 @@
                       "description": "Only a hint: a name like the site’s is in the text, and may be somebody else’s",
                       "type": "boolean"
                     },
+                    "names": {
+                      "description": "Which of the names that were asked for are in the whole text. An older script does not say",
+                      "type": "array",
+                      "maxItems": 5,
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 80
+                      }
+                    },
                     "searched": {
                       "description": "Whether the assistant looked on the web. null: it does not say",
                       "type": [

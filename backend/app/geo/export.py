@@ -177,9 +177,20 @@ def _cited_sites(answers: dict[str, Any]) -> Iterable[str]:
 def _ai_answers(answers: dict[str, Any]) -> Iterable[str]:
     yield f"## AI answers · {answers['asked_at'][:10]}\n"
     total = answers["total"]
-    yield f"Cited in {total['cited']} of {total['of']} answers, named without a link in {total['named']}. {CHANGE}\n"
+    by_name = {q["id"] for q in answers["questions"] if q["by_name"]}
+
+    def to_check(named: bool) -> str:
+        """Answers that have the name or the address only as the question has it: nobody but a person can tell what they are worth."""
+        number = sum(bool(c["repeats"]) for c in answers["answers"] if (c["question"] in by_name) == named)
+        return f", {number} to check" if number else ""
+
+    yield f"Cited in {total['cited']} of {total['of']} answers, named without a link to the site in {total['named']}{to_check(False)}. {CHANGE}\n"
     if name := answers["by_name"]:
-        yield f"Found by name, counted apart: {_counted(name)}.\n"
+        yield f"Found by name, counted apart: {_counted(name)}{to_check(True)}.\n"
+    if answers["names"]:
+        yield f"Named is an answer that has the address of the site or one of these names, which its owner has confirmed: {_text(', '.join(answers['names']))}.\n"
+    if unsure := sum(c["unsure"] for c in answers["answers"]):
+        yield f"Not certain: {unsure}. Only the first part of these answers is kept, and the names were confirmed later. The next check reads them whole.\n"
     if then := answers["compared"]:
         days = " to ".join(dict.fromkeys((then["since"][:10], then["until"][:10])))
         yield f"Of the {then['now']['of']} answers that are there both times: {_counted(then['before'])} on {days}, {_counted(then['now'])} now.\n"
@@ -191,9 +202,16 @@ def _ai_answers(answers: dict[str, Any]) -> Iterable[str]:
         for cell in (c for c in answers["answers"] if c["question"] == question["id"]):
             before = cell["before"]
             was = f" (was: {STATUS[before['status']]}, {before['at'][:10]})" if before else ""
-            yield f"**{names[cell['engine']]}: {STATUS[cell['status']]}**{was}" + (f" · {_text(cell['why'])}" if cell["why"] else "") + "\n"
+            status = f"Repeats your {cell['repeats']}" if cell["repeats"] else STATUS[cell["status"]]
+            known_as = f" · as {_text(' or '.join(cell['names']))}" if cell["names"] else " · not certain" if cell["unsure"] else ""
+            yield f"**{names[cell['engine']]}: {status}**{known_as}{was}" + (f" · {_text(cell['why'])}" if cell["why"] else "") + "\n"
+            if cell["below"]:
+                yield "The name is further down than the part of the answer that is kept.\n"
+            if cell["repeats"]:
+                yield f"The question already has your {cell['repeats']}. Read the answer to see whether it knows you.\n"
             if cell["similar"]:
-                yield "A similar name is in the answer. Check whether it is this site. It is not counted.\n"
+                where = "A source without an address has your name or a similar one." if answers["names"] else "A similar name is in the answer."
+                yield f"{where} Check whether it is you. It is not counted.\n"
             if cell["in_sources"] and cell["status"] != "cited":
                 yield "The site is among the pages that were looked at, but the answer does not cite it.\n"
             if cell["text"]:

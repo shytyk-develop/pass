@@ -73,7 +73,7 @@ export function AuditForm({ site, geo, closed, done }: { site: string; geo: ApiG
         {!olostep.ready && (
           <div>
             <button type="button" onClick={() => setAdds(!adds)} aria-expanded={adds} className={QUIET + ' !h-auto min-h-[32px] py-[6px] !whitespace-normal text-left'}>{olostep.problem ? 'The Olostep key doesn’t work' : 'Also ask Google and AI assistants'}</button>
-            <Fold open={adds} lazy><div className="pt-[12px]"><OlostepKey olostep={olostep}>See where your site stands in Google, and whether AI assistants name it. This needs a key of Olostep.</OlostepKey></div></Fold>
+            <Fold open={adds} lazy><div className="pt-[12px]"><OlostepKey olostep={olostep}>See where your site stands in Google, and whether AI assistants name you. This needs a key of Olostep.</OlostepKey></div></Fold>
           </div>
         )}
         <ul className="m-0 p-0 list-none flex flex-col gap-[8px] text-[13px] leading-[20px] text-muted">

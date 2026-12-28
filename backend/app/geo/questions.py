@@ -6,11 +6,14 @@ is counted apart: it says whether the site is known, and the others whether some
 An agent writes the first ones, and the owner can change them. They are kept with the site, so that every later audit and
 every new look at the AI answers asks the same. They belong to one address, one country and one language: for other
 customers there are others, and going back finds the old ones again.
+
+With them are the names that the site goes by. An agent suggests them, and only the owner can say that they are theirs:
+a confirmed one makes an AI answer count, app/geo/answers.py.
 """
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
@@ -19,9 +22,11 @@ from app.geo.audit_result import checked
 from app.geo.olostep import MAX_QUESTIONS, asked
 from app.geo.pages import line
 from app.models import Site
+from app.templates.olostep import MAX_NAME, MAX_NAMES, plain
 
 MAX_SETS = 6  # of other customers, the oldest goes first
 MAX_TEXT, MAX_QUERY, MAX_WORDS = 200, 80, 5  # as in questions.schema.json
+MIN_LETTERS = 4  # of a name
 NAME = "name"
 # “Who is …?” fits a person and a firm. This is only for lists that nobody has written such a question for.
 WHO_IS = {
@@ -30,12 +35,27 @@ WHO_IS = {
 }  # fmt: skip
 
 
+class Names(NamedTuple):
+    given: list[str]
+    confirmed: bool  # the owner has said that these are theirs
+
+
 def _for(site: Site) -> dict[str, Any]:
     return {"url": site.production_url, "country": site.country, "language": site.language}
 
 
-def _fits(kept: dict[str, Any], site: Site) -> bool:
-    return all(kept[key] == value for key, value in _for(site).items())
+def _fits(kept: dict[str, Any], who: dict[str, Any]) -> bool:
+    return all(kept[key] == who[key] for key in ("url", "country", "language"))
+
+
+def _kept(site: Site, who: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    return next((one for one in site.geo_questions or [] if _fits(one, who or _for(site))), None)
+
+
+def names_for(site: Site, who: dict[str, Any] | None = None) -> Names:
+    """`who`: other customers than those that the site has now, such as the ones of a measurement."""
+    kept = _kept(site, who)
+    return Names(kept["names"], kept.get("confirmed", False)) if kept else Names([], False)
 
 
 def by_name(questions: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
@@ -59,16 +79,48 @@ def _named(site: Site, names: Sequence[str], questions: Sequence[dict[str, Any]]
 
 def saved(site: Site) -> dict[str, Any] | None:
     """Those for the customers that the site has now, as the workflow takes them. None: there are none."""
-    kept = next((one for one in site.geo_questions or [] if _fits(one, site)), None)
+    kept = _kept(site)
     if not kept or not kept["questions"]:
         return None
     return {"version": 1, "names": kept["names"], "questions": _named(site, kept["names"], kept["questions"])}
 
 
-def keep(site: Site, names: Sequence[str], questions: Sequence[dict[str, Any]]) -> None:
-    """Call it with the site locked, before the commit."""
-    others = [one for one in site.geo_questions or [] if not _fits(one, site)]
-    site.geo_questions = [{**_for(site), "names": list(names), "questions": list(questions)}, *others][:MAX_SETS]
+def keep(site: Site, names: Sequence[str], questions: Sequence[dict[str, Any]], confirmed: bool = False) -> None:
+    """Call it with the site locked, before the commit. Names that nobody has confirmed do not replace those of the owner."""
+    if not confirmed and names_for(site).confirmed:
+        names, confirmed = names_for(site)
+    others = [one for one in site.geo_questions or [] if not _fits(one, _for(site))]
+    site.geo_questions = [{**_for(site), "names": list(names), "confirmed": confirmed, "questions": list(questions)}, *others][:MAX_SETS]
+
+
+def _letters(name: str) -> int:
+    return sum(letter.isalpha() for letter in plain(name))
+
+
+def shown_names(site: Site) -> dict[str, Any] | None:
+    """For the owner to confirm or to change. A suggestion that is too short to be confirmed is none. None: there are no customers yet."""
+    if not all(_for(site).values()):
+        return None
+    given, confirmed = names_for(site)
+    return {"names": given if confirmed else [name for name in given if _letters(name) >= MIN_LETTERS], "confirmed": confirmed}
+
+
+def confirm(site: Site, given: Sequence[str]) -> None:
+    """The owner says: these are ours, and no others. Call it with the site locked, before the commit."""
+    if not all(_for(site).values()):
+        raise _no_customers()
+    names: dict[str, str] = {}
+    for name in filter(None, map(line, given)):
+        if len(name) > MAX_NAME:
+            raise _wrong(f"A name can have up to {MAX_NAME} characters", "bad_names")
+        if _letters(name) < MIN_LETTERS:
+            message = f"“{name}” is too short: a name needs at least {MIN_LETTERS} letters. Shorter ones turn up in too many answers that are not about you"
+            raise _wrong(message, "bad_names")
+        names.setdefault(plain(name), name)
+    if len(names) > MAX_NAMES:
+        raise _wrong(f"At most {MAX_NAMES} names", "bad_names")
+    kept = _kept(site)
+    keep(site, list(names.values()), kept["questions"] if kept else [], confirmed=True)
 
 
 def read_questions(found: dict[str, Any]) -> dict[str, Any]:
@@ -83,15 +135,19 @@ def read_questions(found: dict[str, Any]) -> dict[str, Any]:
     return {"version": 1, "names": found["names"], "questions": [{"id": f"q{n}", **q} for n, q in enumerate(bare, 1)]}
 
 
-def _wrong(message: str) -> HTTPException:
-    return HTTPException(status_code=422, detail={"code": "bad_questions", "message": message})
+def _wrong(message: str, code: str = "bad_questions") -> HTTPException:
+    return HTTPException(status_code=422, detail={"code": code, "message": message})
+
+
+def _no_customers() -> HTTPException:
+    message = "Say first who your customers are: that is asked before an audit"
+    return HTTPException(status_code=409, detail={"code": "no_customers", "message": message})
 
 
 def change(site: Site, given: Sequence[dict[str, str]]) -> None:
     """The owner's own list, whole. Call it with the site locked, before the commit."""
-    if not (site.production_url and site.country and site.language):
-        message = "Say first who your customers are: that is asked before an audit"
-        raise HTTPException(status_code=409, detail={"code": "no_customers", "message": message})
+    if not all(_for(site).values()):
+        raise _no_customers()
     before = saved(site)
     known = {q["id"]: q for q in before["questions"]} if before else {}
     name = next((one for one in given if (known.get(one.get("id") or "") or {}).get("intent") == NAME), None)
@@ -111,5 +167,5 @@ def change(site: Site, given: Sequence[dict[str, str]]) -> None:
                 raise _wrong(f"Questions {other} and {number} are the same, or are searched for in the same words")
         old = known.get(one.get("id") or "", {"intent": "need", "main": True})
         questions.append({"id": f"q{number}", "text": text, "query": query, "intent": old["intent"], "main": old["main"]})
-    names = before["names"] if before else []
+    names = names_for(site).given
     keep(site, names, _named(site, names, questions) if questions else [])
