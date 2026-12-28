@@ -17,6 +17,7 @@ from app import web as app_web
 from app.geo import scan as geo_scan
 from app.geo.checks import SEARCH_BOTS
 from app.geo.pages import Page, decode, read_page
+from app.geo.progress import Opened
 from app.geo.robots import Robots
 from app.geo.scan import scan
 from tests.fake_web import PUBLIC, Body, FakeWeb
@@ -323,7 +324,7 @@ async def test_one_person_holds_up_nobody_else(web, monkeypatch):
     now = {"mine": 0, "all": 0}
     most = dict(now)
 
-    async def slow(client, address, language):
+    async def slow(client, address, language, tell):
         for key in ("all", *(["mine"] if address == "mine" else [])):
             now[key] += 1
             most[key] = max(most[key], now[key])
@@ -850,6 +851,26 @@ async def test_no_more_than_ten_pages_and_a_limit_for_each(web):
     web.pages |= {URL + path: page(path, path, text="<p>" + "word " * 30_000 + "</p>") for path in paths}
     got = (await scan(URL, language="en")).texts
     assert len(got) == 10 and all(len(t.text) <= 40_100 for t in got)
+
+
+@pytest.mark.parametrize(("language", "in_all"), [(None, 11), ("en", 31)])
+async def test_how_many_pages_are_still_to_come(web, language, in_all):
+    """It is known before the first of them is read, and it does not grow. Those that don't open count until they are tried."""
+    paths = [f"/p{n}" for n in range(30)]
+    web.pages = {f"{URL}/": page("Cafe"), f"{URL}/sitemap.xml": sitemap("/", *paths)}
+    web.pages |= {URL + path: page(path, path) for path in paths[2:]}  # two are missing
+    seen = []
+
+    class Watched(Opened):
+        def tried(self):
+            super().tried()
+            seen.append((len(self.all()), self.left))
+
+    opened = Watched()
+    await scan(URL, language=language, opened=opened)
+    known = [read + left for read, left in seen]
+    assert known == sorted(known, reverse=True) and known[0] in (in_all - 1, in_all)
+    assert opened.left == 0 and seen[-1][0] == len(opened.all()) == (9 if language is None else 29)
 
 
 async def test_a_closed_site_has_no_texts(web):

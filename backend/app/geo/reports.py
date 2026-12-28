@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import SessionLocal
 from app.geo.pages import line
+from app.geo.progress import Opened, telling
 from app.geo.scan import Scan, scan
 from app.models import (
     STOPPABLE,
@@ -134,6 +135,14 @@ async def add(session: AsyncSession, site: Site) -> uuid.UUID:
     return report.id
 
 
+async def _read(report_id: uuid.UUID, url: str, owner: uuid.UUID | None, language: str | None) -> tuple[Scan, list[str]]:
+    """What was found, and the addresses of the pages that were read, in their order."""
+    opened = Opened()
+    async with telling(report_id, opened):
+        found = await scan(url, owner, language, opened)
+    return found, opened.all()
+
+
 async def run(report_id: uuid.UUID, again: bool = False, language: str | None = None) -> Scan | None:
     """Read the site and keep what was found. `again`: something has just gone live. `language`: for an audit.
 
@@ -147,12 +156,12 @@ async def run(report_id: uuid.UUID, again: bool = False, language: str | None = 
             site_id, url = report.site_id, report.data["url"]
             owner = await session.scalar(select(Site.user_id).where(Site.id == site_id))
             better, worse = await _expected(session, site_id) if again else (set(), set())
-        found = await scan(url, owner, language)
+        found, opened = await _read(report_id, url, owner, language)
         if any(r.check in (worse if r.status == "passed" else better) for r in found.results):
             await asyncio.sleep(AGAIN_AFTER)
-            found = await scan(url, owner, language)
+            found, opened = await _read(report_id, url, owner, language)
         async with SessionLocal() as session:
-            await _keep(session, report_id, site_id, found)
+            await _keep(session, report_id, site_id, found, opened)
         return found
     except asyncio.CancelledError:
         # The server shuts down. Without this row the next one knows that the check has yet to be made.
@@ -205,7 +214,7 @@ async def _expected(session: AsyncSession, site_id: uuid.UUID) -> tuple[set[str]
     return better, worse
 
 
-async def _keep(session: AsyncSession, report_id: uuid.UUID, site_id: uuid.UUID, found: Scan) -> None:
+async def _keep(session: AsyncSession, report_id: uuid.UUID, site_id: uuid.UUID, found: Scan, opened: list[str]) -> None:
     await lock_site(session, site_id)
     report = await session.get(GeoReport, report_id, populate_existing=True)
     if report is None:
@@ -216,6 +225,7 @@ async def _keep(session: AsyncSession, report_id: uuid.UUID, site_id: uuid.UUID,
         "url": report.data["url"],
         "address": found.address,
         "pages": found.pages,
+        "opened": opened,
         "checks": [{"check": r.check, "status": r.status, "note": line(r.note)} for r in found.results],
         "bots": found.bots,
         "language": found.language,

@@ -11,7 +11,7 @@ from sqlalchemy import func, select, text, update
 
 from app import jobs as app_jobs
 from app import web as app_web
-from app.geo import reports
+from app.geo import progress, reports
 from app.geo import scan as geo_scan
 from app.geo.fix import GEO_FIX, LATER, SKILLS, skill
 from app.models import Event, GeoFinding, GeoFix, GeoReport, Request, RequestStatus, Site
@@ -108,7 +108,7 @@ async def a_minute_later(db) -> None:
 async def test_first_check(client, db, jobs, site, web):  # noqa: F811
     await connect(client, production_url=URL)
     assert await geo(client, site) == {
-        "address": URL, "running": False, "error": None, "scan": None, "run": None, "research": None, "review": None,
+        "address": URL, "running": False, "opening": [], "left": 0, "error": None, "scan": None, "run": None, "research": None, "review": None,
         "customers": {"country": "", "language": "", "market": "", "known": False, "report_language": "en"}, "warning": None,
     }  # fmt: skip
     assert not jobs  # looking checks nothing
@@ -122,11 +122,38 @@ async def test_first_check(client, db, jobs, site, web):  # noqa: F811
     assert not got["running"] and got["error"] is None
     scan = got["scan"]
     assert len(scan["checks"]) == 11 and scan["pages"] == 2
+    assert scan["opened"] == [URL, f"{URL}/menu"] and got["opening"] == []
     assert [c["check"] for c in scan["checks"] if c["status"] == "failed"] == ["description", "language"]
     assert [(f["check"], f["severity"], f["state"], f["can_fix"]) for f in scan["findings"]] == [
         ("description", "important", "open", True), ("language", "nice", "open", True),
     ]  # fmt: skip
     assert scan["findings"][0]["places"][0]["url"].startswith(URL)
+
+
+async def test_pages_as_they_are_read(client, db, jobs, site, web, monkeypatch):  # noqa: F811
+    """The window hears of a page while the check still goes on, and of how many are still to come."""
+    monkeypatch.setattr(progress, "TELL_EVERY", 0.01)
+    going, go_on = asyncio.Event(), asyncio.Event()
+
+    async def slow(*args, **kwargs):
+        going.set()
+        await go_on.wait()
+        return await pages_of(*args, **kwargs)
+
+    pages_of = geo_scan._pages
+    monkeypatch.setattr(geo_scan, "_pages", slow)
+    await connect(client, production_url=URL)
+    await check(client, site)
+    work = asyncio.create_task(jobs.pop())
+    await going.wait()
+    async with asyncio.timeout(5):
+        while (got := await geo(client, site))["opening"] != [URL] or got["left"] != 1:
+            await asyncio.sleep(0.02)
+    assert got["running"] and got["scan"] is None
+    go_on.set()
+    await work
+    got = await geo(client, site)
+    assert got["opening"] == [] and got["left"] == 0 and got["scan"]["opened"] == [URL, f"{URL}/menu"]
 
 
 async def test_once_a_minute(client, db, jobs, checked):

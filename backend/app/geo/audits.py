@@ -350,13 +350,22 @@ def _run(report: GeoReport, site: Site) -> dict[str, Any]:
     }
 
 
+def _answers(question: dict[str, Any], source: str) -> list[dict[str, Any]]:
+    """What each source has answered to a question. So far there is one: the web search of the agent that did the research."""
+    status = "named" if question["site_in_results"] else "not_named"
+    return [{"source": source, "status": status, "urls": [answer["url"] for answer in question["who_answers"]]}]
+
+
 def research_out(report: GeoReport) -> dict[str, Any]:
     """The research as it is shown and downloaded, with what Pass has counted itself."""
     data = report.data
     found = data["research"]
     opened = {read_address(url).site for url in data["pages"]}
+    source = report.provider or ""
     return {
         **found,
+        "sources": [source],
+        "questions": [{**q, "answers": _answers(q, source)} for q in found["questions"]],
         **data["research_made"],
         "country": data["country"],
         "language": data["language"],

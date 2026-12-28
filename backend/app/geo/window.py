@@ -41,6 +41,7 @@ async def look(session: AsyncSession, site: Site) -> dict[str, Any]:
     commits = await audits.commits_of(session, reviewed)
     audit = await audits.look(session, site)
     states = await find_states(session, site.id, [*checked, *reviewed])
+    running = bool(newest and newest.GeoReport.status == "running" and not newest.lost)
     held = bool(audit["run"] and audit["run"]["status"] == audits.RUNNING)
     error = None
     if newest and newest.GeoReport.data.get("url") == site.production_url:
@@ -51,12 +52,15 @@ async def look(session: AsyncSession, site: Site) -> dict[str, Any]:
 
     return {
         "address": site.production_url,
-        "running": bool(newest and newest.GeoReport.status == "running" and not newest.lost),
+        "running": running,
+        "opening": newest.GeoReport.data.get("opened", []) if running else [],
+        "left": newest.GeoReport.data.get("left", 0) if running else 0,
         "error": error,
         "scan": scan and {
             "checked_at": scan.created_at,
             "address": scan.data["address"],
             "pages": scan.data["pages"],
+            "opened": scan.data.get("opened", []),
             "checks": scan.data["checks"],
             "bots": scan.data["bots"],
             "findings": [_shown(f, states[f.id], f.data["places"], held) for f in checked],

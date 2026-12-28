@@ -305,6 +305,7 @@ class GeoScanOut(BaseModel):
     checked_at: datetime
     address: str  # of the home page, after its redirects
     pages: int  # how many could be read
+    opened: list[str] = []  # their addresses, and those that an audit read besides; an older check does not say
     checks: list[GeoCheckOut]
     bots: list[GeoBotOut]
     findings: list[GeoFindingOut]  # what is still to fix, the worst first
@@ -389,6 +390,14 @@ class GeoSourceOut(BaseModel):
     local: bool | None = None  # it serves these customers where they are; None: an older report does not say
 
 
+class GeoAnswerOut(BaseModel):
+    """What one source has said to one question."""
+
+    source: str  # its id, one of GeoResearchOut.sources
+    status: Literal["named", "not_named", "no_answer"]  # whether it names the site
+    urls: list[str]  # whom it names
+
+
 class GeoQuestionOut(BaseModel):
     text: str
     intent: Literal["need", "place", "price", "comparison", "occasion"]
@@ -397,6 +406,7 @@ class GeoQuestionOut(BaseModel):
     missing: str | None
     who_answers: list[GeoSourceOut]
     site_in_results: bool  # the site itself came up
+    answers: list[GeoAnswerOut]  # one from each source, in their order
 
 
 class GeoStrengthOut(BaseModel):
@@ -424,6 +434,7 @@ class GeoListingOut(BaseModel):
 
 
 class GeoResearchOut(BaseModel):
+    sources: list[str]  # who was asked: ids of providers, see GET /agents
     made_at: datetime
     country: str
     language: str
@@ -465,6 +476,8 @@ class GeoReviewOut(BaseModel):
 class GeoOut(BaseModel):
     address: str | None  # the site's, as Pass knows it
     running: bool  # a check of the live site
+    opening: list[str]  # the pages that it has read so far
+    left: int  # and how many it is still going to read
     error: str | None  # why the last check gave nothing
     scan: GeoScanOut | None  # the last one that did, unless the address has changed since
     customers: GeoCustomersOut

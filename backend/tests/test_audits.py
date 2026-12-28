@@ -186,6 +186,12 @@ async def test_everything_goes_well(client, github, db, jobs, ready):
         (True, True, True), (False, True, False),
     ]  # fmt: skip
     assert found["site_in_results"] == 1
+    # Each source has an answer to each question. So far the agent's own web search is the only one.
+    assert found["sources"] == ["claude"]
+    assert [[(a["source"], a["status"]) for a in q["answers"]] for q in found["questions"]] == [
+        [("claude", "named")], [("claude", "not_named")],
+    ]  # fmt: skip
+    assert all(q["answers"][0]["urls"] == [w["url"] for w in q["who_answers"]] for q in found["questions"])
     assert [(c["name"], c["opened"], len(c["strengths"])) for c in found["competitors"]] == [("Bean", True, 1), ("Mill", False, 0)]
 
     # The worst first. Every place leads to the file as it was read.

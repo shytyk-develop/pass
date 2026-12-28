@@ -37,6 +37,7 @@ from app.geo.checks import (
     run_checks,
 )
 from app.geo.pages import LINES_LIMIT, MAX_ADDRESS, MAX_METAS, META_LIMIT, Page, PageText, decode, read_page, unescape
+from app.geo.progress import Opened
 from app.geo.robots import LIMIT as ROBOTS_LIMIT
 from app.geo.robots import Robots, comparable
 
@@ -115,10 +116,13 @@ def _host(url: httpx.URL) -> str:
 class Reader:
     """Opens addresses of one site and no other."""
 
-    def __init__(self, client: httpx.AsyncClient, start: httpx.URL, texts: bool = False) -> None:
+    def __init__(
+        self, client: httpx.AsyncClient, start: httpx.URL, texts: bool = False, opened: Opened | None = None
+    ) -> None:
         self.client = client
         self.host = _host(start)
         self.texts = texts  # keep what the pages say
+        self.opened = opened or Opened()  # what has been read, for whoever waits
 
     def _check(self, url: httpx.URL) -> None:
         if _host(url) != self.host:
@@ -291,7 +295,13 @@ async def _page(reader: Reader, url: httpx.URL, listed: bool) -> Page:
         answer = await reader.open(url)
     except FAILURES as exc:
         return Page(str(url), listed, problem=_reason(exc))
-    return await _read(answer, listed=listed, texts=reader.texts)
+    else:
+        page = await _read(answer, listed=listed, texts=reader.texts)
+        if page.read:
+            reader.opened.add(page.url)
+        return page
+    finally:
+        reader.opened.tried()
 
 
 async def _pages(reader: Reader, chosen: list[tuple[httpx.URL, bool]]) -> list[Page]:
@@ -398,11 +408,12 @@ def _others(reader: Reader, home: Page, listed: list[httpx.URL], known: set[str]
 
 
 async def _texts(
-    reader: Reader, home: Page, read: list[Page], listed: list[httpx.URL], language: str
+    reader: Reader, home: Page, read: list[Page], chosen: list[httpx.URL], listed: list[httpx.URL], language: str
 ) -> tuple[list[PageText], list[PageText], bool]:
-    """The pages for the customers, all pages that could be read, and whether those are all that there are."""
-    language = same_language(language)
-    chosen = await asyncio.to_thread(_choose_texts, reader, home, listed, language)
+    """The pages for the customers, all pages that could be read, and whether those are all that there are.
+
+    `chosen`: by `_choose_texts`.
+    """
     known = {_key(page.url): page for page in [*read, home]}
     more = await _pages(reader, [(url, False) for url in chosen if _key(url) not in known])
     known |= {_key(page.url): page for page in reversed(more)}
@@ -412,6 +423,7 @@ async def _texts(
     mine = [PageText(page.url, page.title or "", "\n".join(page.lines or ())) for page in suits or pages.values()]
 
     left = await asyncio.to_thread(_others, reader, home, listed, set(known), language)
+    reader.opened.expect(len(left[:MORE]))  # some addresses have turned out to be the same page
     rest = await _pages(reader, [(url, False) for url in left[:MORE]])
     every = {id(page): page for page in [*pages.values(), home, *read, *more, *rest]}
     said = {}
@@ -424,24 +436,29 @@ async def _texts(
     return mine, list(said.values()), whole
 
 
-async def scan(address: str, owner: uuid.UUID | None = None, language: str | None = None) -> Scan:
+async def scan(
+    address: str, owner: uuid.UUID | None = None, language: str | None = None, opened: Opened | None = None
+) -> Scan:
     """Read the site and make all checks. Never raises because of the site.
 
     `language`: of the customers, two letters. With it, the scan also has the text of the pages for them.
+    `opened`: hears of each page as soon as it has been read, and how many are still to come.
     """
     turn = _by_owner.setdefault(owner, asyncio.Lock())
     async with turn, _free, _http() as client:
-        return await _scan(client, address, language)
+        return await _scan(client, address, language, opened)
 
 
 def _judge(site: Site) -> tuple[list[Result], list[dict[str, Any]]]:
     return run_checks(site), owner_decides(site)
 
 
-async def _scan(client: httpx.AsyncClient, address: str, language: str | None) -> Scan:
+async def _scan(
+    client: httpx.AsyncClient, address: str, language: str | None, opened: Opened | None
+) -> Scan:
     try:
         start = httpx.URL(address)
-        reader = Reader(client, start, texts=language is not None)
+        reader = Reader(client, start, texts=language is not None, opened=opened)
         answer = await reader.open(start)
         home = await _read(answer, home=True, texts=reader.texts)
     except FAILURES as exc:
@@ -460,10 +477,16 @@ async def _scan(client: httpx.AsyncClient, address: str, language: str | None) -
             "If there is a public page, change the site’s address in Pass to that one.", f"goes on to {answer.url.path}",
         )  # fmt: skip
         return Scan(not_opened(result), home.url)
+    reader.opened.add(home.url)
 
     robots_url, robots, robots_reason = await _robots(reader, answer.url)
     sitemap, listed = await _sitemap(reader, answer.url, robots)
     chosen, links = await asyncio.to_thread(_choose, reader, home, start, listed)
+    language = language and same_language(language)
+    texts = await asyncio.to_thread(_choose_texts, reader, home, listed, language) if language is not None else []
+    known = {_key(url) for url in [home.url, *(url for url, _ in chosen), *texts]}
+    more = await asyncio.to_thread(_others, reader, home, listed, known, language) if language is not None else []
+    reader.opened.expect(len(known) - 1 + len(more[:MORE]))  # the home page is there already
     pages = await _pages(reader, chosen)
     # Several addresses may lead to one page, and a link may lead to a login.
     unique = {
@@ -477,5 +500,5 @@ async def _scan(client: httpx.AsyncClient, address: str, language: str | None) -
         small=links < SMALL_SITE,
     )  # fmt: skip
     results, bots = await asyncio.to_thread(_judge, site)
-    texts = await _texts(reader, home, pages, listed, language) if language is not None else ([], [], False)
-    return Scan(results, home.url, len(site.readable), bots, home.lang[:20], *texts)
+    said = await _texts(reader, home, pages, texts, listed, language) if language is not None else ([], [], False)
+    return Scan(results, home.url, len(site.readable), bots, home.lang[:20], *said)
