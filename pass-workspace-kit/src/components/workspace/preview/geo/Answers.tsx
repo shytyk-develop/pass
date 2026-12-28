@@ -51,8 +51,9 @@ export function Answers({ v, olostep, now }: { v: AnswersVM; olostep: ApiGeo['ol
             <span />{last.engines.map((e) => <span key={e.id} className="px-[8px] truncate" title={e.name}>{SHORT[e.id] ?? e.name}</span>)}
           </div>
           <ul className="m-0 p-0 list-none">
-            {v.questions.map((q) => (
-              <li key={q.id} className="border-t border-line-soft">
+            {[...v.questions].sort((a, b) => Number(a.byName) - Number(b.byName)).map((q) => (
+              <li key={q.id} className={'border-t border-line-soft' + (q.byName ? ' mt-[16px]' : '')}>
+                {q.byName && <p className="pt-[12px] text-subtle"><span className="text-text-2">Found by name</span>, not in the number above</p>}
                 <div className={'grid grid-cols-1 @min-[420px]/dock:grid-cols-3 @min-[620px]/dock:items-center gap-y-[4px] py-[10px] ' + COLUMNS}>
                   <p className="col-span-full @min-[620px]/dock:col-span-1 @min-[620px]/dock:pr-[16px] text-[14px] leading-[20px] text-text [overflow-wrap:anywhere]">{q.text}</p>
                   {q.cells.map((c) => <Cell key={c.engine} c={c} going={v.going} question={q.text} name={last.engines.find((e) => e.id === c.engine)?.name ?? c.engine} open={open === c} />)}
@@ -94,6 +95,7 @@ function Top({ v }: { v: AnswersVM }) {
         <div className="min-w-0 max-w-[420px]">
           <p className="text-[18px] leading-[26px] font-medium text-text tabular-nums">{v.total || 'Nobody has been asked yet'}</p>
           {v.more && <p className="text-muted">{v.more}</p>}
+          {v.byName && <p className="text-muted">{v.byName}</p>}
         </div>
         {v.going ? <ActionButton size="s" look="plain" status={last?.stopping && stop.status !== 'failed' ? 'busy' : stop.status} onClick={() => void stop.start(() => api?.stopAnswers())} busy="Stopping…" done="Stopping" failed="Not stopped">Stop</ActionButton>
           : v.ready && <button onClick={() => setAsking(!asking)} aria-expanded={asking} className={QUIET + WRAP}>{last ? 'Check AI answers again' : 'Check AI answers'}</button>}

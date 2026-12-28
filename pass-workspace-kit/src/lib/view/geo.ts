@@ -5,7 +5,7 @@ import type { WorkspaceState } from '../engine/types';
 import { ago, plural } from '../format';
 import { CLAUDE, keyWord, missing, providerOf, siteKey, sourceName } from '../models';
 import { current, filesOf, hostOf, isPast, isReading, ownOf, readable, ROWS, stepOf, type Act, type RowId } from './acts';
-import { answersView } from './answers';
+import { answersView, type Verdict } from './answers';
 import { checkName } from './checks';
 import type { Derived } from './derive';
 
@@ -163,7 +163,7 @@ function linesOf(read: number, all: number): number[] {
 const took = (ms: number) => (ms < 60_000 ? Math.max(1, Math.round(ms / 1000)) + ' s' : ms < 3_600_000 ? Math.round(ms / 60_000) + ' min' : (ms / 3_600_000).toFixed(1) + ' h');
 
 /** What the chat says once it is over. */
-function summary(run: ApiGeoRun, failed: RowVM | undefined, research: ApiGeoResearch | null, rows: GeoRow[]): string {
+function summary(run: ApiGeoRun, failed: RowVM | undefined, research: ApiGeoResearch | null, rows: GeoRow[], heard: Verdict | null): string {
   const n = (kind: FindingKind) => rows.filter((r) => r.kind === kind).length;
   const said: string[] = [];
   if (run.status === 'stopped') said.push('The audit was stopped. What was ready is kept.');
@@ -171,7 +171,9 @@ function summary(run: ApiGeoRun, failed: RowVM | undefined, research: ApiGeoRese
   else if (failed?.reason) said.push('The audit didn’t finish. ' + failed.name + ': ' + failed.reason.replace(/\.?$/, '.'));
   const google = run.steps.find((x) => x.id === 'google' && x.state === 'failed') ?? run.steps.find((x) => x.id === 'questions' && x.state === 'failed');
   if (google?.error && run.status === 'done') said.push('Google has given nothing. ' + google.error.replace(/\.?$/, '.'));
-  if (research?.questions.length) said.push(research.site_in_results ? 'AI search names your site in ' + research.site_in_results + ' of ' + plural(research.questions.length, 'question') + '.' : 'AI search doesn’t name your site yet.');
+  // Once AI assistants are asked, only they say what they say. The search on the web is in the row with the questions.
+  if (heard) said.push(...heard.said);
+  else if (research?.questions.length) said.push(research.site_in_results ? 'AI search names your site in ' + research.site_in_results + ' of ' + plural(research.questions.length, 'question') + '.' : 'AI search doesn’t name your site yet.');
   const facts = rows.filter((r) => r.kind === 'need' && !r.yours).length, yours = n('need') - facts;
   const left = [
     facts && facts + (facts === 1 ? ' fix needs' : ' fixes need') + ' facts only you know', yours && yours + (yours === 1 ? ' is' : ' are') + ' yours to do',
@@ -339,6 +341,9 @@ export function geoView(s: WorkspaceState, d: Derived, acts: Act[], shown: numbe
     const sub = [
       ...(research ? [plural(sources.length, 'source')] : []), ...(pages ? [plural(pages, 'page')] : []), ...(made ? [ago(Date.parse(made), s.now)] : []), ...(isPast(s.geo) ? ['the last audit didn’t finish'] : []),
     ].join(' · ');
+    // What has been heard so far, and never more: the others may still name it.
+    const verdict = said?.verdict;
+    if (verdict && !stopped && run?.status !== 'failed' && (verdict.title || said.going)) return { title: verdict.title || 'The report is ready', sub: verdict.sub || sub, works: false };
     const title = stopped ? 'The audit was stopped' : run?.status === 'failed' ? 'The audit didn’t finish'
       : research && total ? (found ? 'Found in ' + found + ' of ' + plural(total, 'question') : total === 1 ? 'Not found in the one question' : 'Not found in any of ' + total + ' questions')
       : shut ? 'The site didn’t open' : !audited && scan ? passed + ' of ' + scan.checks.length + ' checks passed' : rows.length ? plural(rows.length, 'thing') + ' to fix' : 'Nothing to fix';
@@ -383,7 +388,7 @@ export function geoView(s: WorkspaceState, d: Derived, acts: Act[], shown: numbe
       note: held && (free.length || held.text === 'Agent is working') ? held.text : chosen.length === MAX_PICKED && free.length > MAX_PICKED ? 'Up to ' + MAX_PICKED + ' at a time'
         : chosen.length ? 'You approve the preview first' : free.length ? 'Choose what to fix' : rows.some((r) => r.kind === 'need' && !r.yours) ? 'Answer a question to start' : '',
       /** The first finding that only the owner can bring on. */ first: rows.find((r) => r.kind === 'need' && !r.yours)?.id ?? null,
-      took: run && end ? took(end - Date.parse(run.created_at)) : '', summary: run && !busy ? summary(run, failed, own.research ? research : null, rows) : '',
+      took: run && end ? took(end - Date.parse(run.created_at)) : '', summary: run && !busy ? summary(run, failed, own.research ? research : null, rows, said?.verdict ?? null) : '',
     },
   };
 }

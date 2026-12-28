@@ -20,6 +20,10 @@ export function Editor({ site, questions, hold }: { site: string; questions: Api
   const type = (next: Typed[]) => { typed.questions.set(site, next); setRows(next); };
   const change = (key: number, part: Partial<Typed>) => type(rows.map((q) => (q.key === key ? { ...q, ...part } : q)));
   const changed = !same(rows, questions);
+  /** The one about the name is there for good, and is counted apart. The backend adds it where it is missing. */
+  const isName = (q: Typed) => !!q.id && questions.some((x) => x.id === q.id && x.by_name);
+  const name = rows.find(isName), own = rows.filter((q) => !isName(q));
+  const most = MAX_QUESTIONS - 1;
   const back = () => { typed.questions.delete(site); setRows(questions.map(fresh)); };
   const save = () => {
     if (!changed || hold) return;
@@ -49,20 +53,23 @@ export function Editor({ site, questions, hold }: { site: string; questions: Api
     <form onSubmit={(e) => { e.preventDefault(); save(); }} className="flex flex-col gap-[16px] text-[13px] leading-[20px]">
       <p className="text-muted">The next audit and the next check of the AI answers use these. A question in other words begins a new comparison</p>
       <ol className="m-0 p-0 list-none flex flex-col gap-[16px]">
-        {rows.map((q, i) => (
+        {[...own, ...(name ? [name] : [])].map((q, i) => (
           <li key={q.key} className="flex items-start gap-[8px]">
-            <span aria-hidden="true" className="hidden @min-[420px]/dock:block w-[18px] flex-none pt-[10px] text-subtle tabular-nums">{i + 1}</span>
-            <span className="flex-1 min-w-0 grid grid-cols-1 @min-[620px]/dock:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)] gap-[8px]">
-              <input value={q.text} autoFocus={q.key === newest} maxLength={MAX_QUESTION} onChange={(e) => change(q.key, { text: e.target.value })} aria-label={'Question ' + (i + 1)} placeholder="What would a customer ask?" autoComplete="off" className={FIELD} />
-              <input value={q.query} maxLength={MAX_QUERY} onChange={(e) => change(q.key, { query: e.target.value })} aria-label={'Search in Google for question ' + (i + 1)} placeholder="Short search, up to 5 words" autoComplete="off" className={FIELD} />
+            <span aria-hidden="true" className="hidden @min-[420px]/dock:block w-[18px] flex-none pt-[10px] text-subtle tabular-nums">{q !== name && i + 1}</span>
+            <span className="flex-1 min-w-0">
+              {q === name && <span className="block pb-[6px] text-muted">By name: do they know you?</span>}
+              <span className="min-w-0 grid grid-cols-1 @min-[620px]/dock:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)] gap-[8px]">
+              <input value={q.text} autoFocus={q.key === newest} maxLength={MAX_QUESTION} onChange={(e) => change(q.key, { text: e.target.value })} aria-label={q === name ? 'Question by name' : 'Question ' + (i + 1)} placeholder="What would a customer ask?" autoComplete="off" className={FIELD} />
+              <input value={q.query} maxLength={MAX_QUERY} onChange={(e) => change(q.key, { query: e.target.value })} aria-label={'Search in Google for ' + (q === name ? 'the question by name' : 'question ' + (i + 1))} placeholder="Short search, up to 5 words" autoComplete="off" className={FIELD} />
+              </span>
             </span>
-            <button type="button" onClick={() => { type(rows.filter((x) => x.key !== q.key)); add.current?.focus(); }} aria-label={'Delete question ' + (i + 1)} className="ease flex-none w-[40px] h-[40px] grid place-items-center rounded-[8px] border-0 bg-transparent text-subtle hover:text-text"><Trash size={15} /></button>
+            {q === name ? <span className="flex-none w-[40px]" /> : <button type="button" onClick={() => { type(rows.filter((x) => x.key !== q.key)); add.current?.focus(); }} aria-label={'Delete question ' + (i + 1)} className="ease flex-none w-[40px] h-[40px] grid place-items-center rounded-[8px] border-0 bg-transparent text-subtle hover:text-text"><Trash size={15} /></button>}
           </li>
         ))}
       </ol>
       <div className="flex flex-wrap items-center gap-[8px]">
-        <button ref={add} type="button" onClick={more} disabled={rows.length >= MAX_QUESTIONS} className={QUIET + ' disabled:opacity-50'}><Plus size={13} />Add a question</button>
-        <span className="text-subtle tabular-nums">{rows.length} of {MAX_QUESTIONS}</span>
+        <button ref={add} type="button" onClick={more} disabled={own.length >= most} className={QUIET + ' disabled:opacity-50'}><Plus size={13} />Add a question</button>
+        <span className="text-subtle tabular-nums">{own.length} of {most}</span>
         {(changed || status !== 'idle') && (
           <span className="ml-auto flex items-center gap-[8px]">
             <button type="button" onClick={back} className={QUIET}>Undo</button>

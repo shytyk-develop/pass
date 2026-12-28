@@ -41,7 +41,7 @@ export function Places({ google, now }: { google: ApiGoogle; now: number }) {
   return (
     <>
       <ul className="m-0 p-0 list-none flex flex-col gap-[20px]">
-        {google.searches.map((s) => <li key={s.text} className="geo-in flex flex-col gap-[4px]"><p className="text-[14px] leading-[20px] text-text [overflow-wrap:anywhere]">{s.text}</p><InGoogle s={s} /></li>)}
+        {google.searches.map((s) => <li key={s.text} className="geo-in flex flex-col gap-[4px]">{s.by_name && <span className="text-[13px] leading-[20px] text-subtle">Found by name</span>}<p className="text-[14px] leading-[20px] text-text [overflow-wrap:anywhere]">{s.text}</p><InGoogle s={s} /></li>)}
       </ul>
       <p className="mt-[16px] text-[13px] leading-[20px] text-subtle">
         {day(Date.parse(google.made_at), now)}, for the whole country and not for one town. {credits.known || !credits.unknown ? 'Olostep took ' + credits.known + (credits.known === 1 ? ' credit' : ' credits') : 'Olostep hasn’t said what it took'}

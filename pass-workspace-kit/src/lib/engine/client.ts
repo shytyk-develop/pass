@@ -152,13 +152,13 @@ export type ApiGeo = {
   /** The latest look at what AI assistants answer. */ answers: ApiAnswers | null;
 };
 /** `query`: what is searched for in Google. */
-export type ApiQuestion = { id: string; text: string; query: string };
+export type ApiQuestion = { id: string; text: string; query: string; /** It asks for the site by its name, and is counted apart. */ by_name: boolean };
 /** What Olostep itself has said. `unknown`: for so many batches it has said nothing. */
 export type ApiSpent = { known: number; unknown: number };
 export type ApiGoogle = {
   made_at: string; country: string; language: string; credits: ApiSpent;
   searches: {
-    text: string; query: string; state: 'found' | 'nothing' | 'failed'; why: string | null; /** Not from the customers' country. */ approximate: boolean;
+    text: string; query: string; by_name: boolean; state: 'found' | 'nothing' | 'failed'; why: string | null; /** Not from the customers' country. */ approximate: boolean;
     /** Among so many results the site was looked for, and so many more had no address. */ looked: number | null; hidden: number | null;
     /** null: not among those that were looked at. */ place: { position: number; url: string } | null; /** Hosts. */ above: string[];
   }[];
@@ -182,7 +182,8 @@ export type ApiCount = { cited: number; named: number; /** Answers that came. */
 export type ApiAnswers = {
   id: string; status: 'running' | 'done' | 'failed' | 'stopped'; stopping: boolean; error: string | null; asked_at: string;
   /** Nothing happens until then. */ next_look: string | null; country: string; language: string; run_url: string | null;
-  questions: { id: string; text: string }[]; engines: ApiEngine[]; answers: ApiCell[]; total: ApiCount;
+  questions: { id: string; text: string; by_name: boolean }[]; engines: ApiEngine[]; answers: ApiCell[];
+  /** Without the question about the name. */ total: ApiCount; /** That one alone. null: it was not asked. */ by_name: ApiCount | null;
   /** Then and now, over the answers that are there both times. */ compared: { before: ApiCount; now: ApiCount; changed: number; since: string; until: string } | null;
   credits: ApiSpent & { limit: number }; can_retry: boolean; /** At most. 0: trying again only reads. */ retry_credits: number;
 };
