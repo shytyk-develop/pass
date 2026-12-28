@@ -130,10 +130,11 @@ export type ApiGeoCheck = { check: string; status: 'passed' | 'failed' | 'unknow
 /** How AI search reads the live site, as the last check found it. */
 export type ApiGeo = {
   address: string | null; running: boolean;
+  /** The pages that a running check has read so far, in their order. */ opening: string[]; /** And how many it is still going to read. */ left: number;
   /** Why the last check gave nothing. */
   error: string | null;
   scan: {
-    checked_at: string; address: string; pages: number; checks: ApiGeoCheck[]; findings: ApiGeoFinding[];
+    checked_at: string; address: string; pages: number; /** What it has read. Empty: an older check does not say. */ opened: string[]; checks: ApiGeoCheck[]; findings: ApiGeoFinding[];
     /** Crawlers that are not about search: whether to let them in is up to the owner. */
     bots: { name: string; use: 'training' | 'gemini'; allowed: boolean }[];
   } | null;
@@ -157,12 +158,16 @@ export type ApiGeoRun = {
   id: string; status: 'running' | 'done' | 'failed' | 'stopped'; stopping: boolean; created_at: string; error: string | null;
   steps: ApiGeoStep[]; run_url: string | null; provider: string; model: string; effort: string | null; can_retry: boolean;
 };
+/** What one source has said to one question. `urls`: whom it names. */
+export type ApiGeoAnswer = { source: string; status: 'named' | 'not_named' | 'no_answer'; urls: string[] };
 export type ApiGeoResearch = {
+  /** Who was asked: ids of providers. */ sources: string[];
   made_at: string; run_url: string | null; country: string; language: string; market_said: string; summary: string;
   market: { offer: string | null; customers: string | null; place: string | null; language: string };
   /** Null: the log of the searches does not bear out what was said. */ found_by_name: { status: 'found' | 'not_found' | 'other'; note: string; url: string | null } | null;
   questions: {
     text: string; intent: string; searches: string[]; site_answers: 'yes' | 'partly' | 'no'; missing: string | null; /** The site itself came up. */ site_in_results: boolean;
+    /** One from each source, in their order. */ answers: ApiGeoAnswer[];
     /** From the log of the run, not from the agent: whether it came up for this question, and whether the page was opened. */
     who_answers: { url: string; why: string; in_results: boolean; opened: boolean; /** It serves these customers where they are. null: an older report does not say. */ local: boolean | null }[];
   }[];

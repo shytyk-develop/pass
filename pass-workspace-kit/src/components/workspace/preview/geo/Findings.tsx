@@ -2,196 +2,141 @@
 import { useId, useState } from 'react';
 import { useAction } from '@/lib/action';
 import { typed } from '@/lib/audit';
-import { api, ui } from '@/lib/store';
+import { screen, useScreen } from '@/lib/geo-screen';
+import { api, ui, useWorkspace } from '@/lib/store';
 import type { GeoReport, GeoRow } from '@/lib/view/geo';
 import { ActionButton } from '../../ActionButton';
-import { Fold } from '../../Grow';
-import { Check, Chevron, Spinner, Warn } from '../../icons';
-import { Out, QUIET, Reveal } from '../WindowParts';
-import { FIELD, Files, Head, HONEST, Said, SIDE, Source } from './parts';
+import { Fold, Lines, useShift } from '../../Fold';
+import { Check } from '../../icons';
+import { Host, INDENT, List, Said, Source, TEXT_BUTTON } from './parts';
+import { Reveal } from './Reveal';
 
-const LEVEL: Record<GeoRow['severity'], string> = { blocker: '#ff8589', important: 'var(--warn)', nice: 'var(--muted)' };
+const COLOR: Record<GeoRow['kind'], string> = { need: 'text-warn', ready: 'text-text-2', agent: 'text-muted', draft: 'text-muted', done: 'text-muted' };
 
-/** What the audit has found in the code, then what the checks have found on the live site. */
-export function Findings({ report, site }: { report: GeoReport; site: string }) {
-  const { review } = report;
+/** What is in the way, first what waits for the person. `row`: where the list is. */
+export function Findings({ report, row }: { report: GeoReport; row: 'fix' | 'access' }) {
+  const list = useShift<HTMLUListElement>(report.findings.map((r) => r.id).join());
+  return (
+    <ul ref={list} className="m-0 p-0 list-none">
+      {report.findings.map((r) => <Finding key={r.id} r={r} row={row} report={report} />)}
+    </ul>
+  );
+}
+
+function Finding({ r, row, report }: { r: GeoRow; row: 'fix' | 'access'; report: GeoReport }) {
+  const open = useScreen((s) => s.item === r.id);
+  const body = useId();
+  const heat = report.busy ? {} : { onPointerEnter: () => screen.heat(r.id), onPointerLeave: () => screen.heat(null), onFocus: () => screen.heat(r.id), onBlur: () => screen.heat(null) };
+  return (
+    <li data-item={r.id} className="geo-new">
+      <div {...heat} className="group relative pl-[16px] pr-[16px] @min-[520px]/dock:px-[28px] py-[8px] flex items-start">
+        {/* The whole line opens. The tick lies above it. */}
+        <button onClick={() => screen.toggleItem(row, r.id, open)} aria-expanded={open} aria-controls={body} aria-label={r.title + '. ' + r.status} className="absolute inset-0 border-0 bg-transparent" />
+        <span className="w-[26px] h-[22px] flex-none flex items-center"><Sign r={r} picked={report.picked} /></span>
+        <span className="min-w-0 flex-1">
+          <Lines open={open} lines={1} className={'geo-row text-[14px] leading-[22px] ' + (open ? 'text-text' : 'text-text-2 group-hover:text-text')}>{r.title}</Lines>
+          {r.where && <span className={'block text-[12px] leading-[18px] text-subtle truncate ' + (r.where.startsWith('On the') ? '' : 'mono')}>{r.where}</span>}
+        </span>
+        <span className={'flex-none pl-[16px] text-[13px] leading-[22px] ' + COLOR[r.kind]}>{r.status}</span>
+      </div>
+      <Fold id={body} open={open} lazy><div className={'pt-[8px] pb-[24px] flex flex-col gap-[24px] ' + INDENT}><Body r={r} report={report} row={row} /></div></Fold>
+    </li>
+  );
+}
+
+function Sign({ r, picked }: { r: GeoRow; picked: string[] }) {
+  if (r.kind === 'need') return <span className="block w-[6px] h-[6px] ml-[4px] rounded-full bg-warn" />;
+  if (r.kind !== 'ready') return <Check size={14} sw={2.4} className={r.kind === 'agent' || r.status.startsWith('Merged') ? 'text-subtle' : 'text-ok'} />;
+  const { full, canPick } = r;
+  return (
+    <label title={full ? 'Enough for one request' : undefined} className="relative -m-[9px] p-[9px] grid cursor-pointer has-disabled:cursor-default">
+      <input
+        type="checkbox" checked={r.picked} disabled={full || !canPick} aria-label={'Fix: ' + r.title}
+        onChange={(e) => ui.pickFindings(e.target.checked ? [...picked, r.id] : picked.filter((x) => x !== r.id))}
+        className="ease peer col-start-1 row-start-1 appearance-none m-0 w-[15px] h-[15px] rounded-[4px] border border-[#5a5a5a] bg-transparent checked:bg-accent checked:border-accent disabled:opacity-40 cursor-[inherit] outline-none focus-visible:shadow-[0_0_0_2px_var(--bg),0_0_0_4px_var(--text)]"
+      />
+      <Check size={11} sw={3.2} className="col-start-1 row-start-1 m-[2px] text-on-accent opacity-0 peer-checked:opacity-100 pointer-events-none" />
+    </label>
+  );
+}
+
+function Body({ r, report, row }: { r: GeoRow; report: GeoReport; row: 'fix' | 'access' }) {
+  const { request } = r;
+  const quoted = r.places.some((p) => p.quote);
   return (
     <>
-      {report.warning && (
-        <p className={SIDE + ' py-[12px] border-b border-line-soft flex gap-[8px] text-[13px] leading-[20px] text-text-2'}>
-          <Warn size={14} className="flex-none mt-[3px] text-warn" /><span className="min-w-0">{report.warning}. So there are no findings about its code. Connect the right repository, or correct the address of the site</span>
-        </p>
+      <Reveal
+        start="why"
+        pieces={[
+          { id: 'why', name: 'Why it matters', body: <>{r.why}<span className="block mt-[6px] text-[13px] text-subtle">{r.level}</span></> },
+          { id: 'fix', name: r.yours ? 'What to do' : 'How to fix it', body: r.fix },
+          r.places.length > 0 && {
+            id: 'where', name: quoted ? 'How it is now' : 'Where', hint: r.places.length > 1 ? r.places.length : undefined, body: (
+              <ul className="m-0 p-0 list-none flex flex-col gap-[8px]">
+                {r.places.map((p, i) => (
+                  <li key={i} className={quoted ? 'p-[12px] rounded-[8px] bg-surface' : ''}>
+                    {p.quote && <span className="mono block text-[12px] leading-[20px] text-text-2">{p.quote}</span>}
+                    {/* One place is named above already, but the link to it is here. */}
+                    <span className="block text-[12px] leading-[20px] text-subtle">{p.url ? <Source url={p.url}>{p.at}</Source> : p.at + ' · not there yet'}</span>
+                  </li>
+                ))}
+              </ul>
+            ),
+          },
+          r.sources.length > 0 && {
+            id: 'seen', name: 'Who does it better', hint: r.sources.length, body: (
+              <ul className="m-0 p-0 list-none flex flex-col gap-[12px]">{r.sources.map((x, i) => <li key={i}><Host url={x.url} /><span className="block text-[13px] leading-[20px] text-muted">{x.note}</span></li>)}</ul>
+            ),
+          },
+        ]}
+      />
+      {r.ask.length > 0 && (r.kind === 'need' || r.kind === 'ready') && <Answers key={r.ask.join('\n')} r={r} row={row} next={report.findings.find((x) => x.kind === 'need' && !x.yours && x.id !== r.id)?.id ?? null} />}
+      {r.ask.length > 0 && r.kind !== 'need' && r.kind !== 'ready' && r.answers.some(Boolean) && (
+        <List>{r.ask.map((q, i) => r.answers[i] && <Said key={i} k={i ? '' : 'You said'}><span className="text-subtle">{q}</span> {r.answers[i]}</Said>)}</List>
       )}
-      {review && (
-        <section>
-          <div className={SIDE + ' pt-[16px] pb-[12px] border-b border-line-soft text-[13px] leading-[20px]'}>
-            <p className="max-w-[720px] text-[14px] text-text-2 [overflow-wrap:anywhere]">{review.summary}</p>
-            <p className="mt-[4px] text-subtle">{review.when}{review.leftOut > 0 && <> · {review.leftOut} left out: {review.leftOut === 1 ? 'it' : 'they'} didn’t check out</>}</p>
-          </div>
-          {review.rows.length > 0 ? <Rows rows={review.rows} /> : <p className={SIDE + ' py-[12px] border-b border-line-soft text-[13px] leading-[20px] text-muted'}>Nothing to fix in the code</p>}
-        </section>
+      {(request || r.again) && (
+        <div className="flex flex-wrap items-center gap-x-[16px] gap-y-[6px] text-[13px] leading-[20px] text-muted">
+          {r.kind === 'done' && <p>Published. The next full audit looks again</p>}
+          {request && <button onClick={() => void api?.openRequest(request)} className={TEXT_BUTTON}>{r.kind === 'agent' ? 'Show the work' : 'Show the change'}</button>}
+          {r.again && !report.hold && <button onClick={() => api?.fixFindings([r.id], 'Fix: ' + r.title)} className={TEXT_BUTTON + ' !text-muted hover:!text-text'}>Start it again</button>}
+        </div>
       )}
-      {report.rows.length > 0 && (
-        <section>
-          {report.audited && <div className={SIDE + ' pt-[20px] pb-[8px] border-b border-line-soft text-[13px] leading-[20px]'}><Head>On the live site</Head><p className="text-subtle">{report.when}</p></div>}
-          <Rows rows={report.rows} />
-        </section>
-      )}
-      <Rest report={report} site={site} />
     </>
   );
 }
 
-const Rows = ({ rows }: { rows: GeoRow[] }) => (
-  <ul className="m-0 p-0 list-none">
-    {rows.map((r, i) => <li key={r.id}><Reveal i={i}><Finding r={r} /></Reveal></li>)}
-  </ul>
-);
-
-/** One problem: what and where. A press tells why it matters and what the result must be. */
-function Finding({ r }: { r: GeoRow }) {
-  const [open, setOpen] = useState(false);
-  const body = useId();
-  const { request } = r;
-  return (
-    <div className="border-b border-line-soft">
-      <div className="group relative flex items-start pl-[4px] @min-[540px]/dock:pl-[12px] pr-[12px] @min-[540px]/dock:pr-[20px]">
-        {/* The whole row opens. The tick and the button lie above it. */}
-        <button onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={body} aria-label={r.level + ': ' + r.title} className="absolute inset-0 border-0 bg-transparent" />
-        {r.canPick ? <Tick r={r} /> : (
-          <span aria-hidden="true" className="w-[36px] flex-none pt-[13px] grid justify-center">
-            {r.busy ? <Spinner size={14} /> : <span className="block w-[7px] h-[7px] mt-[4px] rounded-full" style={{ background: r.yours || r.needs ? LEVEL[r.severity] : '#4a4a4a' }} />}
-          </span>
-        )}
-        <span className="min-w-0 flex-1 py-[10px] px-[4px]">
-          <span className="block text-[14px] leading-[20px] text-text [overflow-wrap:anywhere]">{r.title}</span>
-          <span className="block text-[13px] leading-[20px] text-muted [overflow-wrap:anywhere]">
-            <span style={{ color: LEVEL[r.severity] }}>{r.level}</span>{r.where && ' · ' + r.where}{r.yours && ' · Yours to do'}
-            {r.needs && <span className="text-text-2"> · Needs your answer</span>}{r.state && <span className="text-text-2"> · {r.state}</span>}
-          </span>
-        </span>
-        {request && (
-          <button onClick={() => void api?.openRequest(request)} aria-label={'Show the request that fixes: ' + r.title} className={QUIET + ' relative flex-none self-center mx-[8px] !h-[28px] !px-[10px]'}>Show</button>
-        )}
-        <Chevron size={14} className={'flex-none mt-[14px] ml-[4px] text-subtle transition-transform duration-300 group-hover:text-text motion-reduce:transition-none ' + (open ? 'rotate-90' : '')} />
-      </div>
-      <div id={body}>
-        <Fold open={open}>
-          <div className="pl-[44px] @min-[540px]/dock:pl-[52px] pr-[12px] @min-[540px]/dock:pr-[20px] pb-[16px] flex flex-col gap-[12px] text-[13px] leading-[20px]">
-            <dl className="m-0 flex flex-col gap-[12px]">
-              <Said k="Why">{r.why}</Said>
-              <Said k={r.yours ? 'What to do' : 'Fix'}>{r.fix}</Said>
-              {r.places.length > 0 && (
-                <Said k="Where">
-                  <ul className="m-0 p-0 list-none flex flex-col gap-[4px]">
-                    {r.places.map((p, i) => (
-                      <li key={i} className="[overflow-wrap:anywhere]">
-                        {p.url && /^https?:\/\//.test(p.url) ? <Out href={p.url} whole>{p.at}</Out> : p.at}{!p.url && ' · not there yet'}
-                        {p.quote && <span className="mono block text-[12px] leading-[18px] text-muted">{p.quote}</span>}
-                      </li>
-                    ))}
-                  </ul>
-                </Said>
-              )}
-              {r.sources.length > 0 && (
-                <Said k="Seen elsewhere">
-                  <ul className="m-0 p-0 list-none flex flex-col gap-[4px]">
-                    {r.sources.map((x, i) => <li key={i} className="[overflow-wrap:anywhere]"><Source url={x.url} /> <span className="block text-muted">{x.note}</span></li>)}
-                  </ul>
-                </Said>
-              )}
-            </dl>
-            {r.ask.length > 0 && <Answers key={r.ask.join('\n')} r={r} />}
-          </div>
-        </Fold>
-      </div>
-    </div>
-  );
-}
-
 /** What an agent cannot know. It fixes the problem once it does: nothing is made up. */
-function Answers({ r }: { r: GeoRow }) {
+function Answers({ r, row, next }: { r: GeoRow; row: 'fix' | 'access'; /** The one that waits after this one. */ next: string | null }) {
   const { status, error, start } = useAction();
   const kept = r.id + '\n' + r.ask.join('\n'); // other questions want other answers
   const [answers, setAnswers] = useState(() => r.ask.map((_, i) => typed.answers.get(kept)?.[i] ?? r.answers[i] ?? ''));
   const type = (next: string[]) => { typed.answers.set(kept, next); setAnswers(next); };
   const same = answers.every((a, i) => a.trim() === (r.answers[i] ?? ''));
   const empty = !answers.some((a) => a.trim());
+  const save = async () => {
+    await api?.answerFinding(r.id, answers.map((a) => a.trim()));
+    typed.answers.delete(kept);
+    // Whoever has chosen by hand has now chosen this one too.
+    const { geoPicked } = useWorkspace.getState();
+    if (geoPicked && !geoPicked.includes(r.id)) ui.pickFindings([...geoPicked, r.id]);
+  };
+  // Then the next one that waits, unless something else was opened meanwhile.
+  const go = (ok: boolean) => {
+    if (!ok || useScreen.getState().item !== r.id) return;
+    screen.show(row, next);
+  };
   return (
-    <form
-      className="max-w-[640px] flex flex-col gap-[12px]"
-      onSubmit={(e) => { e.preventDefault(); if (!same && !empty) void start(() => api?.answerFinding(r.id, answers.map((a) => a.trim())).then(() => { typed.answers.delete(kept); })); }}
-    >
-      <p className="text-subtle">Only you know this. What you leave empty, the agent leaves out</p>
+    <form className="flex flex-col gap-[16px]" onSubmit={(e) => { e.preventDefault(); if (!same && !empty) void start(save, go); }}>
       {r.ask.map((question, i) => (
-        <label key={i} className="flex flex-col gap-[6px]">
-          <span className="text-text-2 [overflow-wrap:anywhere]">{question}</span>
-          <input value={answers[i]} maxLength={500} onChange={(e) => type(answers.map((a, j) => (j === i ? e.target.value : a)))} className={FIELD} autoComplete="off" />
+        <label key={i} className="flex flex-col">
+          <span className="text-[13px] leading-[20px] text-text-2 [overflow-wrap:anywhere]">{question}</span>
+          <input value={answers[i]} maxLength={500} onChange={(e) => type(answers.map((a, j) => (j === i ? e.target.value : a)))} className="geo-field h-[36px] px-0 rounded-none text-[14px] text-text" autoComplete="off" />
         </label>
       ))}
-      <div className="flex flex-wrap items-center gap-[12px]">
-        <ActionButton type="submit" size="s" look="plain" status={status} disabled={status === 'idle' && (same || empty)} busy="Saving…" done="Saved" failed="Not saved">Save answers</ActionButton>
-        {error && <p role="alert" className="text-[#ff8589] [overflow-wrap:anywhere]">{error}</p>}
+      <div className="flex flex-wrap items-center gap-x-[16px] gap-y-[8px] text-[13px] leading-[20px]">
+        <ActionButton type="submit" status={status} disabled={status === 'idle' && (same || empty)} busy="Saving…" done="Saved" failed="Not saved">Save answers</ActionButton>
+        {error ? <p role="alert" className="text-warn [overflow-wrap:anywhere]">{error}</p> : <p className="text-subtle">Empty answers are left out</p>}
       </div>
     </form>
-  );
-}
-
-function Tick({ r }: { r: GeoRow }) {
-  return (
-    <label title={r.full ? 'Enough for one request' : undefined} className="relative w-[36px] flex-none pt-[11px] grid justify-center content-start cursor-pointer has-disabled:cursor-default">
-      <input
-        type="checkbox" checked={r.picked} disabled={r.full} onChange={(e) => ui.pickFinding(r.id, e.target.checked)} aria-label={'Fix: ' + r.title}
-        className="ease peer col-start-1 row-start-1 appearance-none m-0 w-[18px] h-[18px] rounded-[5px] border border-[#5a5a5a] bg-transparent checked:bg-accent checked:border-accent disabled:opacity-40 cursor-[inherit] outline-none focus-visible:shadow-[0_0_0_2px_var(--bg),0_0_0_4px_var(--text)]"
-      />
-      <Check size={12} sw={3} className="col-start-1 row-start-1 m-[3px] text-on-accent opacity-0 peer-checked:opacity-100 pointer-events-none" />
-    </label>
-  );
-}
-
-/** What is not to be fixed: what the site says about itself, checks that could not be made or have passed, and what only the owner can decide. */
-export function Rest({ report, site }: { report: GeoReport; site: string }) {
-  return (
-    <div className={(report.clear && !report.audited ? '' : SIDE + ' ') + 'py-[20px] flex flex-col gap-[24px] text-[13px] leading-[20px] text-muted'}>
-      {report.review && (
-        <section>
-          <Head>What the site says about itself</Head>
-          <dl className="m-0 mt-[4px] flex flex-col gap-[4px]">
-            {report.review.told.map((x) => (
-              <div key={x.key} className="flex flex-wrap gap-x-[8px]"><dt className="w-[96px] flex-none">{x.name}</dt><dd className="m-0 flex-1 min-w-[180px] [overflow-wrap:anywhere]">{x.text ? <span className="text-text-2">{x.text}</span> : <span className="text-warn">It doesn’t say</span>}</dd></div>
-            ))}
-          </dl>
-        </section>
-      )}
-      {report.unknown.length > 0 && (
-        <section>
-          <Head>Couldn’t check</Head>
-          <ul className="m-0 mt-[4px] p-0 list-none flex flex-col gap-[4px]">
-            {report.unknown.map((c) => <li key={c.key} className="[overflow-wrap:anywhere]"><span className="text-text-2">{c.name}</span>{c.note && <> · {c.note}</>}</li>)}
-          </ul>
-        </section>
-      )}
-      {report.passed.length > 0 && (
-        <section>
-          <Head>Passed</Head>
-          <ul className="m-0 mt-[4px] p-0 list-none grid gap-x-[24px] gap-y-[4px] grid-cols-1 @min-[560px]:grid-cols-2">
-            {report.passed.map((c) => (
-              <li key={c.key} className="flex gap-[8px]"><Check size={13} sw={2.4} className="flex-none mt-[4px] text-ok" /><span className="min-w-0"><span className="text-text-2">{c.name}</span>{c.note && <> · {c.note}</>}</span></li>
-            ))}
-          </ul>
-        </section>
-      )}
-      {report.bots.length > 0 && (
-        <section>
-          <Head>Up to you</Head>
-          <p>These have no part in search, so Pass doesn’t grade them</p>
-          <ul className="m-0 mt-[4px] p-0 list-none flex flex-col gap-[4px]">
-            {report.bots.map((b) => <li key={b.name}><span className="text-text-2">{b.name}</span> · {b.allowed ? 'let in' : 'kept out'} · {b.use}</li>)}
-          </ul>
-        </section>
-      )}
-      {report.some && <Files site={site} />}
-      <p className="text-subtle">{HONEST}</p>
-    </div>
   );
 }

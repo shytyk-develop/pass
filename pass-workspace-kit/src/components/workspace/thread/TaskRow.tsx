@@ -3,7 +3,7 @@ import { useNow } from '@/lib/now';
 import { ui } from '@/lib/store';
 import { elapsed } from '@/lib/view/activity';
 import type { TaskVM } from '@/lib/view/thread';
-import { Fold } from '../Grow';
+import { Fold } from '../Fold';
 import { Chevron, OkBadge, Revert, Spinner } from '../icons';
 import { StepList } from './StepList';
 

@@ -1,0 +1,38 @@
+// What is open in the GEO window. The chat opens things there too, and what somebody has opened stays so while the
+// window is closed.
+import { create } from 'zustand';
+import { useWorkspace } from './store';
+import type { RowId } from './view/acts';
+
+type Screen = {
+  /** The open row. undefined: nobody has chosen, so it is the one that is worked on. */ row: RowId | null | undefined;
+  /** What is open in it: a finding, a question or a competitor. */ item: string | null;
+  /** The sections that somebody has opened or shut. The others are as they come. */ parts: Record<string, boolean>;
+  /** Of the other sites, only the competitors or only the places to be listed. */ kind: 'rival' | 'place' | null;
+  /** What the pointer or the keyboard is on: its way is lit in the drawing. */ hot: string | null;
+  /** The whole log is open in the chat. */ log: boolean;
+  /** Is to be brought to the top of the window. */ goal: string | null;
+};
+const START: Screen = { row: undefined, item: null, parts: {}, kind: null, hot: null, log: false, goal: null };
+export const useScreen = create<Screen>()(() => START);
+
+const set = useScreen.setState;
+/** How far the window is scrolled, for when it is opened again. */
+export const place = { top: 0 };
+export const screen = {
+  toggleRow: (row: RowId, open: boolean) => set({ row: open ? null : row, item: null, hot: null }),
+  toggleItem: (row: RowId, item: string, open: boolean) => set({ row, item: open ? null : item }),
+  filter: (kind: Screen['kind']) => set({ kind }),
+  pick: (row: RowId, item: string) => set({ row, item }),
+  togglePart: (part: string, open: boolean) => set((s) => ({ parts: { ...s.parts, [part]: !open } })),
+  /** From elsewhere: this one, wherever the window is. `part`: a section of the row. What is pressed in the window itself stays where it is. */
+  show: (row: RowId, item: string | null, part?: string) => set((s) => ({ row, item, hot: null, goal: part ?? item ?? row, ...(part ? { parts: { ...s.parts, [part]: true }, kind: null } : {}) })),
+  arrived: () => set({ goal: null }),
+  heat: (hot: string | null) => { if (useScreen.getState().hot !== hot) set({ hot }); },
+  toggleLog: () => set((s) => ({ log: !s.log })),
+};
+
+// Another site or another audit starts anew.
+useWorkspace.subscribe((s, before) => {
+  if (s.siteId !== before.siteId || (s.geo?.run?.id !== before.geo?.run?.id && before.geo)) { set(START); place.top = 0; }
+});

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import type { WorkspaceState } from '@/lib/engine/types';
 import type { MessageVM } from '@/lib/view/thread';
+import { AuditBlock } from './AuditBlock';
 import { Backdrop } from './Backdrop';
 import { DeployRow } from './DeployRow';
 import { EmptyState } from './EmptyState';
@@ -43,16 +44,18 @@ function useGlide(messages: MessageVM[]) {
   return list;
 }
 
-export function MessageList({ empty, load, hasSite, opening, still, messages }: { empty: boolean; load: WorkspaceState['load']; hasSite: boolean; opening: boolean; still: number; messages: MessageVM[] }) {
+/** `audit`: the last audit is told about before the messages, or in their place. */
+export function MessageList({ empty, audit, load, hasSite, opening, still, messages }: { empty: boolean; audit: boolean; load: WorkspaceState['load']; hasSite: boolean; opening: boolean; still: number; messages: MessageVM[] }) {
   const list = useGlide(messages);
-  const fresh = empty && hasSite && typeof load !== 'object' && !(load === 'loading' && opening);
+  const fresh = empty && !audit && hasSite && typeof load !== 'object' && !(load === 'loading' && opening);
   return (
     <div className="relative flex-1 min-h-0 flex flex-col">
       <Backdrop on={fresh} leaves={messages.length > 0 && Math.abs(messages[0].id) > still} />
       {/* column-reverse keeps the newest in view */}
       <div onScroll={(e) => { if (messages.length) setPlace(messages[0].id, e.currentTarget.scrollTop); }} className="relative flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col-reverse">
         <div ref={list} className="pt-[22px] px-[20px] pb-[12px] flex flex-col gap-[22px]">
-          {empty && <EmptyState load={load} hasSite={hasSite} opening={opening} />}
+          {audit && <AuditBlock />}
+          {empty && !audit && <EmptyState load={load} hasSite={hasSite} opening={opening} />}
           {messages.map((m) => (
             <div key={m.id} className={Math.abs(m.id) > still ? 'appear' : 'still'} style={{ marginTop: m.mt }}>
               {m.type === 'person' && <PersonMessage who={m.who} initials={m.initials} avatar={m.avatar} text={m.text} time={m.time} />}

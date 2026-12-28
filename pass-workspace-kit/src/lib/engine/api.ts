@@ -11,7 +11,7 @@
 // filled in afterwards. All of that lives in this page only: after a reload every site opens with a new request.
 // Going back to a version is a request too, without an agent: it is only published (POST /sites/{id}/restore).
 // Static for now in this mode: questions from Pass, a second agent, the other checks.
-import { auditing, auditor } from '../audit';
+import { auditing, auditor, isFresh } from '../audit';
 import { agentName, choiceOf, CLAUDE, forgetChoice, fullName, hasChosen, lastChoice, missing, providerOf, rememberChoice, siteKey as keyOf, type Choice } from '../models';
 import { learnPace, paceOf } from '../pace';
 import { me, useSession } from '../session';
@@ -156,7 +156,7 @@ const screenOf = (s: WorkspaceState): Partial<WorkspaceState> => ({
   messages: s.messages, cards: s.cards, logs: s.logs, history: s.history, request: s.request, openId: s.openId, draft: s.draft,
   splitting: s.splitting, shipping: s.shipping, ship: s.shipping ? 'busy' : 'idle', ready: s.ready, awaiting: s.awaiting, stopped: s.stopped,
   mode: s.mode, previewUrl: s.previewUrl, open: s.open, checks: s.checks, phase: s.phase, offerAgent: s.offerAgent, worker: s.worker,
-  fit: s.fit, sure: s.sure, restore: s.restore, fixing: s.fixing,
+  fit: s.fit, sure: s.sure, restore: s.restore, fixing: s.fixing, auditShown: s.auditShown,
 });
 
 /** The same news about a request. */
@@ -838,10 +838,13 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
 
   /** Put the answer on screen, and ask again for as long as the site is being read. */
   function showGeo(siteId: string, geo: ApiGeo) {
-    const failed = auditing(geos.get(siteId) ?? null) && geo.run?.status === 'failed';
+    const before = geos.get(siteId);
+    const failed = auditing(before ?? null) && geo.run?.status === 'failed';
     geos.set(siteId, geo);
     if (siteId !== get().siteId) return;
     if (failed) void askAgent(); // the key may be what was wrong
+    // An audit that goes on, or was over a moment ago, is news to whoever has just opened the page.
+    if (geo.run && geo.run.id !== before?.run?.id && (auditing(geo) || (!before && isFresh(geo.run, Date.now())))) set({ auditShown: geo.run.id });
     set({ geo, geoError: '' });
     clearTimeout(geoTimer);
     if (geo.running || auditing(geo)) geoTimer = setTimeout(() => void askGeo(), geo.running ? GEO_POLL_MS : AUDIT_POLL_MS);
@@ -884,7 +887,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     if (notReady()) { set({ offerAgent: true }); return; }
     clearScreen();
     if (get().request) return;
-    set({ draft: was.draft, geoPicked: [] });
+    set({ draft: was.draft, geoPicked: null });
     submit(text, ids);
   }
 
@@ -913,7 +916,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     left.delete(site.id);
     const current = turnTo({
       ...facts(known ?? []), ...labels(site), siteId: site.id, choice: lastChoice(site.id, get().catalogue), navQ: '', load: known ? 'ready' : 'loading',
-      agent: agents.get(site.id) ?? null, agentError: '', geo: geos.get(site.id) ?? null, geoError: '', geoPicked: [], now: Date.now(), still: get().mc, ...was?.screen,
+      agent: agents.get(site.id) ?? null, agentError: '', geo: geos.get(site.id) ?? null, geoError: '', geoPicked: null, auditShown: null, now: Date.now(), still: get().mc, ...was?.screen,
     });
     job = was?.job ?? null;
     draft = was?.draft ?? null;
@@ -983,7 +986,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     if (site && id !== get().siteId) await showSite(site);
   }
 
-  const NO_SITE: Partial<WorkspaceState> = { ...facts([]), siteId: null, siteName: '', siteHost: '', prodUrl: null, agent: null, agentError: '', geo: null, geoError: '', geoPicked: [], load: 'ready' };
+  const NO_SITE: Partial<WorkspaceState> = { ...facts([]), siteId: null, siteName: '', siteHost: '', prodUrl: null, agent: null, agentError: '', geo: null, geoError: '', geoPicked: null, auditShown: null, load: 'ready' };
 
   /** Another site in the place of the open one, or none. Its shape is seen first, for a moment or until it has loaded. */
   function turnToSite(site: ApiSite | undefined) {
@@ -1249,7 +1252,13 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     askAgent,
     askGeo,
     checkGeo: () => changeGeo(client.checkGeo),
-    startAudit: (customers) => changeGeo((siteId) => client.startAudit(siteId, customers, auditor(get()))),
+    startAudit: async (customers) => {
+      await changeGeo((siteId) => client.startAudit(siteId, customers, auditor(get())));
+      // The chat tells how it goes. The draft on screen stays in the history, and what is typed stays in the field.
+      const { draft: typed } = get();
+      clearScreen();
+      set({ draft: typed, geoPicked: null });
+    },
     stopAudit: () => changeGeo(client.stopAudit),
     retryAudit: () => changeGeo(client.retryAudit),
     answerFinding: (id, answers) => changeGeo((siteId) => client.answerFinding(siteId, id, answers)),

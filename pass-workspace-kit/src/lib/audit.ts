@@ -1,5 +1,5 @@
 // A full audit of a site with the owner's Claude: who does it, for whom, and what it takes. The rules are in backend/app/geo.
-import type { ApiGeo, Customers } from './engine/client';
+import type { ApiGeo, ApiGeoRun, Customers } from './engine/client';
 import type { WorkspaceState } from './engine/types';
 import { choiceOf, CLAUDE, type Choice } from './models';
 
@@ -10,6 +10,16 @@ export const MAX_MARKET = 300;
 export const ENOUGH_COMPETITORS = 4;
 
 export const auditing = (geo: ApiGeo | null) => geo?.run?.status === 'running';
+
+/** When its last step came to an end; null while one has yet to. */
+export function endOf(run: ApiGeoRun): number | null {
+  if (run.status === 'running') return null;
+  const ends = run.steps.flatMap((x) => (x.finished_at ? [Date.parse(x.finished_at)] : []));
+  return ends.length ? Math.max(...ends) : null;
+}
+/** For so long after its end an audit is still told about in the chat, when the page is loaded again. */
+const FRESH_MS = 3_600_000;
+export const isFresh = (run: ApiGeoRun, now: number) => now - (endOf(run) ?? 0) < FRESH_MS;
 
 /** The model of the chat, if it is one of Claude's. So far only Claude can do it. */
 export const auditor = ({ choice, catalogue }: Pick<WorkspaceState, 'choice' | 'catalogue'>): Choice => (choice.provider === CLAUDE ? choice : choiceOf(catalogue, CLAUDE));

@@ -157,7 +157,7 @@ export function DockBar() {
               )}
             </AnimatePresence>
           </div>
-          <button onClick={ui.closePanel} aria-label="Close" title="Close" className="dock-close ease absolute top-[12px] right-[12px] w-[32px] h-[32px] rounded-[9px] border border-line-soft bg-surface text-muted grid place-items-center">
+          <button onClick={ui.closePanel} aria-label="Close" title="Close" className={'dock-close ease absolute top-[12px] right-[12px] w-[32px] h-[32px] rounded-[9px] border text-muted grid place-items-center ' + (last === 'geo' ? 'translate-x-[-7px] translate-y-[10px] border-transparent bg-transparent' : 'border-line-soft bg-surface')}>
             <Close size={15} />
           </button>
         </div>

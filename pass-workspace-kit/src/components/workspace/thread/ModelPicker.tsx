@@ -27,6 +27,8 @@ function ModelButton({ choice, disabled, open, setOpen }: { choice: Choice; disa
   const list = useWorkspace((s) => s.catalogue);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
+  const [there, setThere] = useState(open); // it goes the way it came, and only then it is gone
+  if (open && !there) setThere(true);
   useDismiss(root, open, setOpen);
 
   function onKey(e: KeyboardEvent) {
@@ -50,7 +52,7 @@ function ModelButton({ choice, disabled, open, setOpen }: { choice: Choice; disa
         <AgentMark provider={choice.provider} size={12} on={works && !disabled} />{name}
         <Chevron size={10} sw={2.2} className="flex-none text-muted" style={{ transform: 'rotate(-90deg)' }} />
       </button>
-      {open && <ModelMenu choice={choice} done={() => { setOpen(false); button.current?.focus(); }} />}
+      {there && <ModelMenu choice={choice} open={open} gone={() => setThere(false)} done={() => { setOpen(false); button.current?.focus(); }} />}
     </div>
   );
 }
@@ -59,7 +61,7 @@ const ROW = 32;
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** The providers are tabs, and below are the models of one of them. It is equally high for all, so nothing jumps. */
-function ModelMenu({ choice, done }: { choice: Choice; done: () => void }) {
+function ModelMenu({ choice, open, gone, done }: { choice: Choice; open: boolean; /** It has left. */ gone: () => void; done: () => void }) {
   const list = useWorkspace((s) => s.catalogue);
   const agent = useWorkspace((s) => s.agent);
   const [shown, setShown] = useState(choice.provider);
@@ -98,7 +100,7 @@ function ModelMenu({ choice, done }: { choice: Choice; done: () => void }) {
   const show = (id: string) => { setShown(id); setOver(null); };
 
   return (
-    <div ref={menu} role="dialog" aria-label="Choose a model" onKeyDown={onKey} className="menu absolute left-[-6px] bottom-[calc(100%+10px)] z-30 w-[272px] rounded-[12px] border border-line bg-surface p-[5px] font-sans">
+    <div ref={menu} data-gone={!open} inert={!open} onAnimationEnd={(e) => { if (!open && e.target === e.currentTarget) gone(); }} role="dialog" aria-label="Choose a model" onKeyDown={onKey} className="menu absolute left-[-6px] bottom-[calc(100%+10px)] z-30 w-[272px] rounded-[12px] border border-line bg-surface p-[5px] font-sans">
       <div role="tablist" aria-label="Providers" className="relative flex rounded-[8px] bg-bg">
         <span aria-hidden="true" className="absolute inset-y-0 left-0 rounded-[8px] bg-surface-2 transition-transform duration-200 ease-out motion-reduce:transition-none" style={{ width: 100 / list.providers.length + '%', transform: `translateX(${at * 100}%)` }} />
         {list.providers.map((p) => {

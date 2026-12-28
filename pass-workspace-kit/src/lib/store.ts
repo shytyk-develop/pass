@@ -29,7 +29,7 @@ export function fresh(now = Date.now()): WorkspaceState {
     siteName: ENGINE === 'mock' ? SITE.name : '',
     siteHost: ENGINE === 'mock' ? SITE.host : '',
     sites: [], siteId: null, requests: [], openId: null, load: ENGINE === 'mock' ? 'ready' : 'loading', adding: false, removing: null,
-    catalogue: null, choice: NO_CHOICE, worker: CLAUDE, keyFor: null, phase: null, agent: null, agentError: '', geo: null, geoError: '', geoPicked: [], fixing: [], offerAgent: false, fit: null, sure: false, restore: null, target: null, turning: false, still: 0, warm: null, reloads: {},
+    catalogue: null, choice: NO_CHOICE, worker: CLAUDE, keyFor: null, phase: null, agent: null, agentError: '', geo: null, geoError: '', geoPicked: null, auditShown: null, fixing: [], offerAgent: false, fit: null, sure: false, restore: null, target: null, turning: false, still: 0, warm: null, reloads: {},
     now,
     mc: 0,
     lid: 0,
@@ -106,7 +106,11 @@ export const ui = {
     engine.answer(o);
     return true;
   },
-  newRequest: () => { engine.newSession(); focus('composer'); },
+  newRequest: () => {
+    engine.newSession();
+    if (!get().request) set({ auditShown: null }); // an empty chat is asked for
+    focus('composer');
+  },
   /** From the draft under review to a new request. What is typed already was meant for it. */
   leaveDraft: () => {
     const { draft } = get();
@@ -138,8 +142,8 @@ export const ui = {
   setTarget: (target: Target | null) => set({ target }),
   setSure: (sure: boolean) => set({ sure }),
   setAdding: (adding: boolean) => set({ adding }),
-  /** Tick a finding in the GEO window, or take the tick away. */
-  pickFinding: (id: string, on: boolean) => set((s) => ({ geoPicked: s.geoPicked.filter((x) => x !== id).concat(on ? id : []) })),
+  /** The findings that are ticked in the GEO window from now on. */
+  pickFindings: (geoPicked: string[]) => set({ geoPicked }),
   /** The site itself is kept: its window stays open for a moment after the site is gone. */
   setRemoving: (id: string | null) => set((s) => ({ removing: s.sites.find((x) => x.id === id) ?? null })),
   /** Load the workspace: from the backend, or in the demo from localStorage, which is read synchronously. */

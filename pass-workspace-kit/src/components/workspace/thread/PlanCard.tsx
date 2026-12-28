@@ -1,7 +1,7 @@
 import { ui } from '@/lib/store';
 import type { PlanVM } from '@/lib/view/thread';
 import { Bar } from '../Bar';
-import { Fold } from '../Grow';
+import { Fold } from '../Fold';
 import { Chevron } from '../icons';
 import { RunLink } from './RunLink';
 import { TaskRow } from './TaskRow';

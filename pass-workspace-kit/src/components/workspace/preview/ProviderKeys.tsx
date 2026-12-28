@@ -5,7 +5,7 @@ import type { ApiAgent, ApiSite, ApiSiteKey } from '@/lib/engine/client';
 import { hasFile, keyWord, type Provider } from '@/lib/models';
 import { api, ui, useWorkspace } from '@/lib/store';
 import { ActionButton } from '../ActionButton';
-import { Fold } from '../Grow';
+import { Fold } from '../Fold';
 import { AgentMark, Warn } from '../icons';
 import { Out, QUIET } from './WindowParts';
 

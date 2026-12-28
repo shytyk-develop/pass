@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import type { DiffHunk, DiffSign } from '@/lib/engine/types';
 import { useColors, type Token } from '@/lib/highlight';
 import { MONOKAI } from '@/lib/monokai';
+import { useFit } from '../Fold';
 
 type Row = {
   sign: DiffSign; text: string; no?: number;
@@ -140,6 +141,7 @@ const whole = (text: string) => text.split(/(\s+)/).map((word, i) => (i % 2 || w
 /** The changed code, in the colors of its language. Long lines go on below, so nothing is out of sight. */
 export function Code({ path, lines, fresh }: { path: string; lines: DiffHunk['lines']; /** The file is new: then all of it is, and nothing has to be told apart. */ fresh: boolean }) {
   const [all, setAll] = useState(false);
+  const box = useFit<HTMLDivElement>(all);
   const { rows, pieces, near } = useMemo(() => { const got = rowsOf(lines); return { ...got, near: closeUp(got.rows) }; }, [lines]);
   const list = all ? rows : near.slice(0, FIRST);
   // As far as it is on screen: a grammar takes its time with thousands of lines.
@@ -172,7 +174,7 @@ export function Code({ path, lines, fresh }: { path: string; lines: DiffHunk['li
   };
 
   return (
-    <div role="group" aria-label={'Code of ' + path} className="mono mt-[14px] p-[8px] rounded-[14px] border border-line-soft flex flex-col text-[12.5px] leading-[20px]" style={{ background: MONOKAI.bg, color: MONOKAI.text }}>
+    <div ref={box} data-keep role="group" aria-label={'Code of ' + path} className="overflow-hidden mono mt-[14px] p-[8px] rounded-[14px] border border-line-soft flex flex-col text-[12.5px] leading-[20px]" style={{ background: MONOKAI.bg, color: MONOKAI.text }}>
       {groupsOf(list).map(({ sign, rows: some }, i, parts) => (sign === '@'
         ? <div key={i} className="mt-[12px] mb-[4px] mx-[8px] h-px bg-line-soft" />
         : <div key={i} className={'px-[8px] rounded-[8px] ' + (sign === ' ' ? 'opacity-60' : 'py-[5px]') + (!i ? '' : sign === '+' && parts[i - 1].sign === '-' ? ' mt-[2px]' : ' mt-[8px]')} style={{ background: fresh ? undefined : LOOK[sign].back, color: sign === '-' ? GONE : undefined }}>{some.map(line)}</div>

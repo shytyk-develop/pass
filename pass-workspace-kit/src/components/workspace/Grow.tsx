@@ -16,12 +16,3 @@ export function Grow({ added, gone = false, style, children }: { added: boolean;
     </div>
   );
 }
-
-/** Folds its content away and back. */
-export function Fold({ open, children }: { open: boolean; children: ReactNode }) {
-  return (
-    <div className="fold grid" style={{ gridTemplateRows: open ? '1fr' : '0fr' }}>
-      <div className="min-h-0 overflow-hidden" inert={!open}>{children}</div>
-    </div>
-  );
-}

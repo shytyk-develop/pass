@@ -1,5 +1,6 @@
 // Thread part of renderVals(): messages, status chip, title.
 import type { ActionStatus } from '../action';
+import { auditing } from '../audit';
 import { ENGINE } from '../config';
 import { isScripted, SRC_COLOR } from '../engine/data';
 import type { Action, Card, CardStatus, Message, MessageOf, Option, Stage, StepType, WorkspaceState } from '../engine/types';
@@ -208,6 +209,10 @@ export function threadView(s: WorkspaceState, d: Derived) {
     if (answer?.type === 'pass') answer.live = { track: runningTrack(s), changing };
   }
 
+  // An audit is told about in an empty chat, and above the fixes that came of it.
+  const run = s.geo?.run;
+  const audit = !!run && run.id === s.auditShown && s.load === 'ready' && (M.length ? s.fixing.length > 0 && M[0].t >= Date.parse(run.created_at) : !s.openId);
+
   // status chip
   type Chip = { text: string; color: string; border: string; spin: boolean; dot: boolean };
   let chip: Chip = { text: 'Ready', color: 'var(--muted)', border: 'var(--line)', spin: false, dot: true };
@@ -222,8 +227,11 @@ export function threadView(s: WorkspaceState, d: Derived) {
   else if (s.stopped) chip = { text: s.phase === 'unchanged' ? 'Nothing changed' : 'Stopped', color: 'var(--muted)', border: 'var(--line)', spin: false, dot: true };
   else if (s.request && s.version) chip = { text: 'Live · v' + s.version, color: 'var(--ok)', border: 'rgba(62,207,142,0.35)', spin: false, dot: true };
 
+  else if (audit && auditing(s.geo)) chip = { text: 'Auditing', color: 'var(--accent-text)', border: 'var(--accent-line)', spin: true, dot: false };
+
   return {
     empty: M.length === 0,
+    audit,
     messages,
     chip,
     threadTitle: s.request?.text ?? s.requests.find((r) => r.id === s.openId)?.text ?? 'New request',

@@ -3,6 +3,7 @@ import { Fragment, useLayoutEffect, useRef, type CSSProperties } from 'react';
 import { ui } from '@/lib/store';
 import { useView } from '@/lib/view';
 import { logsView, type LogRowVM } from '@/lib/view/logs';
+import { Fold, Lines } from '../Fold';
 import { useAdded } from '../Grow';
 import { Check, Search, Warn } from '../icons';
 import { Empty } from './Empty';
@@ -97,14 +98,14 @@ function LogRow({ r }: { r: LogRowVM }) {
       >
         <span className="mono text-[12px] text-subtle">{r.when}</span>
         <span className="hidden @min-[560px]:inline truncate text-text-2">{r.who}</span>
-        <span className={(r.open ? '[overflow-wrap:anywhere] ' : 'truncate ') + (r.done ? 'text-text' : 'text-muted')} style={{ color: COLOR[r.lvl] }}>
+        <span className={'min-w-0 ' + (r.done ? 'text-text' : 'text-muted')} style={{ color: COLOR[r.lvl] }}><Lines open={r.open} lines={1}>
           {r.lvl !== 'info' && <><Warn size={13} className="inline-block mr-[6px] -mt-[2px] align-middle" /><span className="sr-only">{r.lvl === 'warn' ? 'Warning: ' : 'Error: '}</span></>}
           {r.done && <Check size={13} sw={2.6} stroke="none" className="inline-block mr-[6px] -mt-[2px] align-middle" style={{ stroke: 'var(--muted)' }} />}
           {r.parts.map((p, i) => <span key={i} className={p.tone && TONE[p.tone]}>{p.text}</span>)}
-        </span>
+        </Lines></span>
       </button>
-      {r.open && (
-        <div className={'rise px-[12px] @min-[540px]/dock:px-[20px] pt-[4px] pb-[12px] ' + COLS}>
+      <Fold open={r.open} lazy>
+        <div className={'px-[12px] @min-[540px]/dock:px-[20px] pt-[4px] pb-[12px] ' + COLS}>
           <dl className="m-0 col-start-2 @min-[560px]:col-start-3 pl-[12px] border-l-2 border-line grid grid-cols-[64px_minmax(0,1fr)] gap-x-[12px] gap-y-[4px] text-[12px] leading-[20px]">
             {r.details.map((dt) => (
               <Fragment key={dt.k}>
@@ -114,7 +115,7 @@ function LogRow({ r }: { r: LogRowVM }) {
             ))}
           </dl>
         </div>
-      )}
+      </Fold>
     </div>
   );
 }

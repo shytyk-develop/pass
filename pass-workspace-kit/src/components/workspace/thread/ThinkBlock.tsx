@@ -2,8 +2,9 @@ import { useNow } from '@/lib/now';
 import { ui } from '@/lib/store';
 import { before, beforeRun } from '@/lib/view/activity';
 import type { ThinkVM } from '@/lib/view/thread';
+import { Fold } from '../Fold';
 import { Glow } from '../Glow';
-import { Fold, Grow, useAdded } from '../Grow';
+import { Grow, useAdded } from '../Grow';
 import { Chevron } from '../icons';
 
 export function ThinkBlock({ t }: { t: ThinkVM }) {

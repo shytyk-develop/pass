@@ -53,7 +53,7 @@ button:disabled{cursor:default}
 @keyframes glow-window{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
 @keyframes glow-text{from{transform:translateX(100%)}to{transform:translateX(-100%)}}
 /* Rows of a list: the room opens and closes on the same curve, so a row that comes and one that goes cancel out. */
-.fold,.grow-row{--glide:cubic-bezier(.32,.72,0,1);transition:grid-template-rows .5s var(--glide)}
+.grow-row{--glide:cubic-bezier(.32,.72,0,1);transition:grid-template-rows .5s var(--glide)}
 .grow-row[data-added=true]{animation:grow .5s var(--glide)}
 .grow-row[data-added=true] .grow-in{animation:grow-in .55s var(--glide) backwards}
 .grow-in{transition:opacity .3s ease,transform .5s var(--glide)}
@@ -78,6 +78,8 @@ button:disabled{cursor:default}
 /* The model for the next message, see ModelPicker. The slider opens to the right, and what is there steps aside. */
 .menu{box-shadow:0 16px 48px rgba(0,0,0,.55);transform-origin:24px 100%;animation:menu .16s cubic-bezier(.22,1,.36,1)}
 @keyframes menu{from{opacity:0;transform:translateY(6px) scale(.98)}}
+.menu[data-gone=true]{pointer-events:none;animation:menu-out .14s ease-in forwards}
+@keyframes menu-out{to{opacity:0;transform:translateY(4px) scale(.985)}}
 /* The name of the effort: only the letters take the colour. */
 .drum{display:grid;justify-items:center;margin:0 -8px;padding:0 8px;perspective:180px;-webkit-mask-image:linear-gradient(transparent,#000 6px,#000 calc(100% - 6px),transparent);mask-image:linear-gradient(transparent,#000 6px,#000 calc(100% - 6px),transparent)}
 .drum>*{grid-area:1/1}
@@ -106,7 +108,7 @@ button:disabled{cursor:default}
 .effort-track:focus-visible{box-shadow:0 0 0 1.5px var(--muted)}
 .picker-rest{transition:opacity .2s ease .12s}
 .picker-rest[data-away=true]{opacity:0;transition-delay:0s}
-@media (prefers-reduced-motion:reduce){.menu{animation:none}.effort,.effort-track *,.picker-rest{transition:none}.level{animation-name:none !important}.level[data-turn=out]{display:none}}
+@media (prefers-reduced-motion:reduce){.menu{animation-duration:1ms !important}.effort,.effort-track *,.picker-rest{transition:none}.level{animation-name:none !important}.level[data-turn=out]{display:none}}
 .late{animation:appear .2s ease .3s backwards}
 /* What was done leaves softly. .65s: a little before the result goes from the button, see HOLD_MS. */
 .leaves{animation:leave .25s ease .65s forwards}
@@ -135,6 +137,7 @@ button:disabled{cursor:default}
 .dock-cell[data-active=true]{--edge:#6a6a6a}
 .dock-cell[aria-expanded=true]{--edge:#5a5a5a;background:#3a3a3a;box-shadow:none}
 .dock-cell:active{transform:scale(.965);transition-duration:.09s}
+.dock-close.ease{transition-property:background-color,border-color,color,outline-color,box-shadow,translate}
 .dock-line{transition:opacity .2s ease}
 .dock-line[data-open=false]{opacity:0}
 .dock-chevron{color:var(--subtle);transform:rotate(-90deg);transition:transform .45s cubic-bezier(.32,.72,0,1)}
@@ -142,6 +145,41 @@ button:disabled{cursor:default}
 :is(.dock,.dock-row) :is(button,a):focus-visible{outline:2px solid var(--text);outline-offset:-2px}
 @media (hover:hover){.dock-cell:not([aria-expanded=true]):hover{--edge:#4a4a4a;background:#2f2f2f}.dock-close:hover{background:var(--line);color:var(--text)}}
 @media (prefers-reduced-motion: reduce){.dock-cell,.dock-chevron{transition:none}.dock-cell:active{transform:none}}
+/* The GEO window, see GeoWindow. What comes in, comes in one way. Only transforms, opacity and colours move. */
+.geo-in{animation:geo-in .45s cubic-bezier(.16,1,.3,1) backwards}
+@keyframes geo-in{from{opacity:0;transform:translateY(8px)}}
+.geo-turn{transition:transform .46s cubic-bezier(.3,.5,0,1)}
+/* A line of a list comes in while an audit adds it. Later it is just there: opening is motion enough. */
+[data-live=true] .geo-new{animation:geo-in .45s cubic-bezier(.16,1,.3,1) backwards}
+.geo-row{transition:color .3s ease}
+.geo-line{transform-origin:0 50%;transition:transform .6s cubic-bezier(.16,1,.3,1),opacity .4s ease}
+.geo-mark{transform-origin:50% 50%;transition:transform .5s cubic-bezier(.16,1,.3,1),background-color .3s ease}
+.geo-site{transition:transform .46s cubic-bezier(.3,.5,0,1),opacity .3s ease,color .3s ease}
+.geo-label{transition:transform .46s cubic-bezier(.3,.5,0,1)}
+.geo-svg path,.geo-svg line,.geo-svg g{transition:stroke .3s ease,stroke-opacity .6s ease,opacity .3s ease,d .46s cubic-bezier(.3,.5,0,1),transform .46s cubic-bezier(.3,.5,0,1)}
+.geo-scheme[data-sized] :is(path,.geo-logo,.geo-site,.geo-label){transition:none}
+.geo-svg .geo-wire{animation:geo-wire .5s ease backwards}
+@keyframes geo-wire{from{opacity:0}}
+.geo-text{transition:color .3s ease,opacity .3s ease}
+.geo-pick{background:var(--surface);color:var(--text-2);transition:background-color .2s ease,color .2s ease}
+.geo-pick:hover{color:#fff}
+.geo-pick:is([aria-expanded=true],[aria-pressed=true]){background:#2b2b2b;color:#fff}
+.bg-surface .geo-pick{background:var(--surface-2)}
+.bg-surface .geo-pick[aria-expanded=true]{background:#333}
+.geo-column{background:transparent;color:var(--subtle);transition:background-color .2s ease,color .2s ease}
+.geo-column:enabled:hover{background:var(--surface);color:var(--text)}
+.geo-column[aria-pressed=true]{background:var(--surface-2);color:#fff}
+.geo-dot{transition:transform .5s cubic-bezier(.16,1,.3,1),background-color .3s ease}
+.geo-bar,.geo-find{background:transparent;transition:background-color .2s ease}
+.geo-bar:hover,.geo-find:hover{background:var(--surface)}
+.geo-card{background:var(--surface);transition:background-color .2s ease}
+.geo-card:enabled:hover{background:var(--surface-2)}
+.geo-ring circle{transition:stroke .4s ease}
+.geo-link{text-decoration:underline;text-decoration-color:#4a4a4a;text-underline-offset:4px;transition:text-decoration-color .2s ease}
+.geo-link:hover{text-decoration-color:var(--text)}
+.geo-field{border:0;border-bottom:1px solid #3a3a3a;background:transparent;transition:border-color .2s ease}
+.geo-field:focus{border-color:var(--text);outline:none}
+@media (prefers-reduced-motion:reduce){.geo-in,.geo-svg .geo-wire,[data-live=true] .geo-new{animation:none}:is(.geo-turn,.geo-row,.geo-line,.geo-mark,.geo-dot,.geo-site,.geo-label,.geo-text,.geo-link,.geo-field),.geo-svg :is(path,line,g){transition:none}}
 /* Code, see Code. Rows out of sight cost nothing. */
 .code-row{font-variant-ligatures:none;content-visibility:auto;contain-intrinsic-size:auto 22px}
 .code-mark{border-radius:3px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
@@ -271,7 +309,7 @@ dialog[open]::backdrop{animation:splash-fade .2s ease-out}
 @keyframes splash-fade{from{opacity:0}to{opacity:1}}
 @media (prefers-reduced-motion: reduce){.logo-stage,.logo-back,.logo-front,.logo-line,.logo-fill,.logo-shadow,.logo-halo,.splash-note{animation:none}.logo-light{display:none}}
 
-@media (prefers-reduced-motion: reduce){.swap-in[data-first=false]{animation:appear .3s ease}.swap-out{animation-name:splash-fade;animation-direction:reverse}.rise,.spin,.toast,.pulse,.grow-row[data-added=true],.pop-in{animation:none}.glow-window{display:none}.grow-row[data-added=true] .grow-in,.line[data-added=true]{animation:appear .3s ease}.fold,.grow-row{transition:none}.grow-row[data-gone=true] .grow-in,.line[data-gone=true]{transform:none}.ease{transition:none}}
+@media (prefers-reduced-motion: reduce){.swap-in[data-first=false]{animation:appear .3s ease}.swap-out{animation-name:splash-fade;animation-direction:reverse}.rise,.spin,.toast,.pulse,.grow-row[data-added=true],.pop-in{animation:none}.glow-window{display:none}.grow-row[data-added=true] .grow-in,.line[data-added=true]{animation:appear .3s ease}.grow-row{transition:none}.grow-row[data-gone=true] .grow-in,.line[data-gone=true]{transform:none}.ease{transition:none}}
 
 /* Scrollbars: thin and dark like the rest of the UI instead of the system's light bar.
    The thumb brightens while the pointer is over its pane. Chrome/Firefox use the standard

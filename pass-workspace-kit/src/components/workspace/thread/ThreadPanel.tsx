@@ -20,7 +20,7 @@ export function ThreadPanel() {
         <Veil on={turning} className="inset-x-0 top-0 bottom-px"><div className="h-full px-[18px] flex items-center gap-[12px]"><Bone w={112} h={12} /><Bone w={72} /></div></Veil>
       </div>
       <div className="relative flex-1 min-h-0 flex flex-col">
-        <MessageList empty={t.empty} load={t.load} opening={t.opening} still={t.still} hasSite={t.hasSite} messages={t.messages} />
+        <MessageList empty={t.empty} audit={t.audit} load={t.load} opening={t.opening} still={t.still} hasSite={t.hasSite} messages={t.messages} />
         <Veil on={turning}><ChatBones /></Veil>
       </div>
       <AgentOffer />

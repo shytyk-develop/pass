@@ -184,8 +184,10 @@ export type WorkspaceState = {
   /** How AI search reads the live site; null until the backend has said. */
   geo: ApiGeo | null;
   geoError: string;
-  /** Findings that are ticked in the GEO window. */
-  geoPicked: string[];
+  /** Findings that are ticked in the GEO window. null: nobody has chosen, so all that are ready are. */
+  geoPicked: string[] | null;
+  /** The audit that the chat tells about, by its id. */
+  auditShown: string | null;
   /** The findings that the request on screen is to fix. Doing it again takes them again. */
   fixing: string[];
   /** The provider whose key the Agent window asks for. Empty: none; null: the one that needs it. */

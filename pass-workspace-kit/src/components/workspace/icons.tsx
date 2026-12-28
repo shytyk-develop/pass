@@ -75,6 +75,10 @@ export const Plus = (p: P) => <Stroke d="M12 5v14M5 12h14" join={false} {...p} /
 export const Search = (p: P) => <Stroke d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-4.3-4.3" join={false} {...p} />;
 export const Pencil = (p: P) => <Stroke d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" {...p} />;
 export const Moon = (p: P) => <Stroke d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z" {...p} />;
+export const Person = (p: P) => <Stroke d={['M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M4.5 20.5a7.5 7.5 0 0 1 15 0']} {...p} />;
+export const People = (p: P) => <Stroke d={['M9 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z', 'M2.5 20a6.5 6.5 0 0 1 13 0M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.2a6.5 6.5 0 0 1 3.5 5.8']} {...p} />;
+export const Pin = (p: P) => <Stroke d={['M12 21.5s7-6.2 7-11.5a7 7 0 1 0-14 0c0 5.3 7 11.5 7 11.5z', 'M12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z']} {...p} />;
+export const Coin = (p: P) => <Stroke d={['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M14.8 9.2c-.5-.9-1.5-1.4-2.8-1.4-1.7 0-2.8.8-2.8 2s1 1.8 2.8 2.2 2.9.9 2.9 2.2-1.2 2-2.9 2c-1.4 0-2.5-.5-3-1.5M12 6.3v1.5M12 16.2v1.5']} {...p} />;
 export const Clock = (p: P) => <Stroke d="M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z" {...p} />;
 export const Palette = (p: P) => <Stroke d={['M12 21a9 9 0 1 1 9-9c0 2.2-1.8 3.5-4 3.5h-1.8a1.7 1.7 0 0 0-1.2 2.9c.8.9.2 2.6-2 2.6z', 'M7.5 12h.01M10 7.8h.01M15 8.2h.01']} {...p} />;
 export const Tag = (p: P) => <Stroke d={['M3 4v7.2a2 2 0 0 0 .6 1.4l7.8 7.8a2 2 0 0 0 2.8 0l6.2-6.2a2 2 0 0 0 0-2.8l-7.8-7.8A2 2 0 0 0 11.2 3H4a1 1 0 0 0-1 1z', 'M7.5 7.5h.01']} {...p} />;
@@ -84,6 +88,8 @@ export const Chevron = (p: P) => <Stroke d="m9 6 6 6-6 6" join={false} {...p} />
 export const FileIcon = (p: P) => <Stroke d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6" {...p} />;
 export const SearchStep = (p: P) => <Stroke d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-4.3-4.3" {...p} />;
 export const Warn = (p: P) => <Stroke d="M12 3 2 21h20zM12 10v5M12 18h.01" {...p} />;
+/** Something to look at. */
+export const Bang = (p: P) => <Stroke d={['M12 4v10', 'M12 19.5h.01']} sw={2.6} {...p} />;
 export const Terminal = (p: P) => <Stroke d="m4 17 6-6-6-6M12 19h8" {...p} />;
 /** The whole internet, and with it those who read a site for their answers. */
 export const Globe = (p: P) => <Stroke d={['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M3 12h18', 'M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9s1.3-6.4 3.8-9z']} {...p} />;
