@@ -4,6 +4,7 @@ import { screen } from '@/lib/geo-screen';
 import { hostOf } from '@/lib/view/acts';
 import type { GeoReport } from '@/lib/view/geo';
 import { Check } from '../../icons';
+import { placeOf } from './Google';
 import { INDENT, Meter, Source, Title } from './parts';
 import { Asked, Ranking, type Site } from './Ranking';
 import { Reveal } from './Reveal';
@@ -70,7 +71,7 @@ export function Competitors({ r, busy }: { r: Research; busy: boolean }) {
           </ul>
         </section>
       )}
-      {!busy && <Reveal className="mt-[24px]" pieces={[!!r.summary && { id: 'summary', name: 'Read the summary', body: r.summary }]} />}
+      {!busy && <Reveal className="mt-[24px]" pieces={[!!r.summary && { id: 'summary', name: 'Read the summary', body: <>{r.summary}{r.byName && <span className="block mt-[6px] text-muted">By its name in Google: {placeOf(r.byName)}</span>}</> }]} />}
     </div>
   );
 }

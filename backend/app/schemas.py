@@ -417,6 +417,7 @@ class GeoNameOut(BaseModel):
     status: Literal["found", "not_found", "other"]
     note: str
     url: str | None
+    source: str  # who says so: “google” if it was asked for the name, or else the provider whose agent has looked
 
 
 class GeoSourceOut(BaseModel):

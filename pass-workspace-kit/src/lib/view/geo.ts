@@ -6,6 +6,7 @@ import { ago, plural } from '../format';
 import { CLAUDE, keyWord, missing, providerOf, siteKey, sourceName } from '../models';
 import { current, filesOf, hostOf, isPast, isReading, ownOf, readable, ROWS, stepOf, type Act, type RowId } from './acts';
 import { answersView, type Verdict } from './answers';
+import { byName } from './by-name';
 import { checkName } from './checks';
 import type { Derived } from './derive';
 
@@ -379,7 +380,7 @@ export function geoView(s: WorkspaceState, d: Derived, acts: Act[], shown: numbe
       /** For the audit itself. */ credits: run?.credits ?? null, now: s.now,
       /** The code is not that of the site. */ foreign: !!geo.warning,
       research: research && {
-        ...research, questions, named, answers: seen.length, competitors: active === 'competitors' && playing ? research.competitors.slice(0, told('competitors')) : research.competitors,
+        ...research, byName: byName(google, research), questions, named, answers: seen.length, competitors: active === 'competitors' && playing ? research.competitors.slice(0, told('competitors')) : research.competitors,
         who: describe({ country: research.country, language: research.language, market: research.market_said }), names: sources.map(nameOf),
       },
       /** Where to look the work up. */ link: run ? run.run_url : research?.run_url ?? review?.run_url ?? null,

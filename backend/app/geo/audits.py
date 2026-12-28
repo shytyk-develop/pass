@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.geo import by_name
 from app.geo.addresses import read as read_address
 from app.geo.audit import Customers
 from app.geo.audit_result import is_other_wish
@@ -433,17 +434,22 @@ def _answers(question: dict[str, Any], source: str) -> list[dict[str, Any]]:
     return [{"source": source, "status": status, "urls": [answer["url"] for answer in question["who_answers"]]}]
 
 
-def research_out(report: GeoReport) -> dict[str, Any]:
-    """The research as it is shown and downloaded, with what Pass has counted itself."""
+def research_out(report: GeoReport, google: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The research as it is shown and downloaded, with what Pass has counted itself. `google`: the latest one, as it is
+    shown. If it was asked for the name of the site, it knows better than the agent, also in an older report."""
     data = report.data
     found = data["research"]
+    named = by_name.in_google(google, data)
     opened = {read_address(url).site for url in data["pages"]}
     agent = report.provider or ""
     # By what the research had in hand. Google may have been asked again since then.
     by_google = {s["query"] for s in data["searches"] if s.get("google")}
     source = {q["text"]: agent if by_google.isdisjoint(q["searches"]) else GOOGLE for q in found["questions"]}
+    said = found["found_by_name"]
     return {
         **found,
+        "summary": by_name.honest(found["summary"], named, data.get("write_in", "en"), [c["name"] for c in found["competitors"]]),
+        "found_by_name": named.shown if named else said and {**said, "source": agent},
         "sources": [agent, *([GOOGLE] if GOOGLE in source.values() else [])],
         "questions": [
             {**q, "other_wish": is_other_wish(q), "answers": _answers(q, source[q["text"]])} for q in found["questions"]
@@ -478,12 +484,12 @@ def google_out(report: GeoReport) -> dict[str, Any]:
     }  # fmt: skip
 
 
-async def latest_research(session: AsyncSession, site: Site) -> dict[str, Any] | None:
-    """As it is shown."""
+async def latest_research(session: AsyncSession, site: Site, google: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """As it is shown. `google`: see `research_out`."""
     report = await newest(
         session, site.id, GeoReport.data.has_key("research"), GeoReport.data["url"].astext == site.production_url
     )
-    return research_out(report) if report else None
+    return research_out(report, google) if report else None
 
 
 async def latest_google(session: AsyncSession, site: Site) -> GeoReport | None:
@@ -494,11 +500,12 @@ async def look(session: AsyncSession, site: Site) -> dict[str, Any]:
     """Everything about audits but the findings, which app/geo/window.py puts together with those of the checks."""
     last = await newest(session, site.id)
     shown = last is not None and (last.status == RUNNING or last.data["url"] == site.production_url)
-    google = await latest_google(session, site)
+    asked = await latest_google(session, site)
+    google = google_out(asked) if asked else None
     return {
         "customers": await _customers(session, site),
         "warning": FOREIGN if await is_foreign(session, site) else None,
         "run": _run(last, site) if last and shown else None,
-        "research": await latest_research(session, site),
-        "google": google_out(google) if google else None,
+        "research": await latest_research(session, site, google),
+        "google": google,
     }

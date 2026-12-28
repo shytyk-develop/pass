@@ -9,7 +9,7 @@ import { hostOf } from '@/lib/view/acts';
 import type { GeoReport, Question } from '@/lib/view/geo';
 import { ArrowLeft, ArrowRight, Check, Close, Spinner, Warn } from '../../icons';
 import { Editor } from './Editor';
-import { InGoogle, Places } from './Google';
+import { InGoogle, placeOf, Places } from './Google';
 import { Names } from './Names';
 import { OlostepKey } from './Olostep';
 import { Host, INDENT, List, Said, Tile, TEXT_BUTTON } from './parts';
@@ -124,6 +124,7 @@ export function Questions({ r, report, geo, change }: { r: Research | null; repo
   const site = useWorkspace((s) => s.siteId) ?? '';
   const named = google?.searches.find((s) => s.by_name), others = google?.searches.filter((s) => !s.by_name) ?? [];
   const heard = report.answers?.byName;
+  const said = r && !r.byName ? r.found_by_name : null, known = r?.byName ?? (said ? null : named);
   const piece = useScreen((s) => s.piece);
   const needsKey = 'See where your site stands in Google itself, and who is above it. This needs a key of Olostep.';
   return (
@@ -135,10 +136,10 @@ export function Questions({ r, report, geo, change }: { r: Research | null; repo
           className="mt-[20px]" held={[piece, screen.choose]}
           pieces={[
             !!(r?.found_by_name || named || heard) && {
-              id: 'name', name: 'Found by name', hint: named?.place ? 'Place ' + named.place.position : r?.found_by_name ? BY_NAME[r.found_by_name.status] : undefined, body: (
+              id: 'name', name: 'Found by name', hint: known ? (known.place || !known.looked ? placeOf(known) : 'Not in the first ' + known.looked) : said ? BY_NAME[said.status] : undefined, body: (
                 <div className="flex flex-col gap-[12px]">
                   <p className="text-muted">Whether the site is known. It isn’t counted with the questions</p>
-                  {r?.found_by_name && <p>{r.found_by_name.note}{r.found_by_name.url && <> <Host url={r.found_by_name.url} /></>}</p>}
+                  {said && <p>{said.note}{said.url && <> <Host url={said.url} /></>}</p>}
                   {named && <InGoogle s={named} />}
                   {heard && <p>AI assistants: {heard[0].toLowerCase() + heard.slice(1)}</p>}
                 </div>

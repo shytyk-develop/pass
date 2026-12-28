@@ -20,7 +20,7 @@ REPORT_LANGUAGES = {
     "pt": "Portuguese", "pl": "Polish", "uk": "Ukrainian", "ru": "Russian",
 }  # fmt: skip
 
-_NO = {
+NO = {
     "en": r"no|not|never|none|nowhere|without|lacks?|missing|nor|neither|omits?",
     "nl": r"geen|niet|nooit|nergens|zonder|ontbre\w+|mist",
     "de": r"kein\w*|nicht|nie|nirgend\w*|ohne|fehl\w+|weder",
@@ -169,9 +169,9 @@ class Live:
         """It says that the site names no place or no price, and the site does."""
         said = re.sub(r"n[’']t\b", " not", sentence)
         for code in dict.fromkeys((language, "en")):
-            if code not in _NO:
+            if code not in NO:
                 continue
-            no, names = _NO[code], _NAMES[code]
+            no, names = NO[code], _NAMES[code]
             if self.places:
                 # “Place” has other meanings, so only where something is named.
                 if code == "en" and re.search(rf"\b(?:{names})\W+(?:{no})\W+(?:\w+\W+)?(?:places?|locations?)\b", said, re.I):

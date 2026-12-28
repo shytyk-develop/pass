@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.geo import answers, audits, olostep
+from app.geo import answers, audits, by_name, olostep
 from app.geo.questions import NAME, saved, shown_names
 from app.geo.reports import SEVERITIES, State, find_states, latest_check, newest_check
 from app.models import GeoFinding, GeoFix, GeoReport, Site
@@ -49,6 +49,13 @@ async def _asked(session: AsyncSession, site: Site, research: dict[str, Any] | N
     }  # fmt: skip
 
 
+def _summary(review: GeoReport, audit: dict[str, Any]) -> str:
+    """The agent that reads the code knows about the name only what the research has said."""
+    rivals = [c["name"] for c in audit["research"]["competitors"]] if audit["research"] else []
+    named = by_name.in_google(audit["google"], review.data)
+    return by_name.honest(review.data["report"]["summary"], named, review.data.get("write_in", "en"), rivals)
+
+
 async def look(session: AsyncSession, site: Site) -> dict[str, Any]:
     """All that the GEO window shows."""
     newest = await newest_check(session, site.id)
@@ -85,6 +92,7 @@ async def look(session: AsyncSession, site: Site) -> dict[str, Any]:
         **await _asked(session, site, audit["research"]),
         "review": review and {
             **review.data["report"],
+            "summary": _summary(review, audit),
             "commit": review.commit_sha,
             "left_out": review.data["left_out"],
             "findings": [

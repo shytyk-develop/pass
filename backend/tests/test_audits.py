@@ -1174,8 +1174,8 @@ async def test_download(client, github, jobs, ready):
     file = await client.get(f"/sites/{ready}/geo/report.md")
     assert file.headers["content-type"].startswith("text/markdown") and file.headers["x-content-type-options"] == "nosniff"
     for part in (
-        "Nobody can guarantee a place in AI answers", "Only 3 searches were made.", "The site came up in the results for 1 of 2",
-        "(in the results, page opened)", "(in the results)", "Its pages were not opened", "`pages/prices.html`", "€ 5", f"<{BEAN}>",
+        "Nobody can guarantee a place in AI answers", "Only 3 searches were made.", "Claude’s search: the site came up for 1 of 2 questions.",
+        "| # | Question | Claude’s search |", "Its pages were not opened", "`pages/prices.html`", "€ 5", f"<{BEAN}>",
     ):  # fmt: skip
         assert part in file.text, part
     assert (await client.get(f"/sites/{ready}/geo/report.exe")).status_code == 422

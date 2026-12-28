@@ -217,7 +217,7 @@ export type ApiGeoResearch = {
   /** Who was asked: ids of providers, and `google` for Google's own results. */ sources: string[];
   made_at: string; run_url: string | null; country: string; language: string; market_said: string; summary: string;
   market: { offer: string | null; customers: string | null; place: string | null; language: string };
-  /** Null: the log of the searches does not bear out what was said. */ found_by_name: { status: 'found' | 'not_found' | 'other'; note: string; url: string | null } | null;
+  /** Null: the log of the searches does not bear out what was said. */ found_by_name: { status: 'found' | 'not_found' | 'other'; note: string; url: string | null; /** `google`, or the provider whose agent has looked. An older server does not say. */ source?: string } | null;
   questions: {
     text: string; intent: string; searches: string[]; site_answers: 'yes' | 'partly' | 'no'; missing: string | null; /** The site itself came up. */ site_in_results: boolean;
     /** People who search this want something else than the site offers. */ other_wish: boolean;
