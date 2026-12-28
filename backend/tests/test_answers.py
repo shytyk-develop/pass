@@ -12,6 +12,7 @@ from app import jobs as app_jobs
 from app.agent_setup import WORKFLOW
 from app.geo import answers as measured
 from app.geo import answers_job, audit_job
+from app.geo.olostep import site_of
 from app.geo.questions import keep, saved
 from app.models import GeoReport, Site
 from tests.audit_github import ENGINES, GOOGLE, QUESTIONS, RESEARCH, REVIEW, AuditGitHub, asks, said
@@ -948,6 +949,54 @@ async def test_an_answer_counts_once_for_a_site(client, github, jobs, asked):  #
     assert got["cited_left_out"] == {"hidden": 0, "more": 0}
 
 
+@pytest.mark.parametrize("country, host, site", [
+    ("AT", "en.jobs-in-town.example.at", "jobs-in-town.example.at"), ("AT", "de-at.bean.example", "bean.example"), ("AT", "www.en.bean.example", "bean.example"),
+    ("AT", "at.bean.example", "bean.example"), ("AT", "AT.Bean.example", "bean.example"), ("AT", "de.at.bean.example", "bean.example"),
+    # Another country is another site, and so is a part with a name of its own.
+    ("AT", "ch.bean.example", "ch.bean.example"), ("CH", "at.bean.example", "at.bean.example"), ("", "at.bean.example", "at.bean.example"),
+    ("AT", "jobs.bean.example", "jobs.bean.example"), ("AT", "blog.bean.example", "blog.bean.example"), ("AT", "atbean.example", "atbean.example"),
+    ("AT", "en.jobs.bean.example", "jobs.bean.example"),
+    # Here it is the name itself.
+    ("AT", "at.example", "at.example"), ("AT", "en.example", "en.example"), ("AT", "id.co.at", "id.co.at"), ("AT", "at.or.at", "at.or.at"), ("GB", "it.co.uk", "it.co.uk"),
+    # The United Kingdom writes its addresses with `uk`, which is a language too.
+    ("GB", "uk.bean.example", "bean.example"), ("GB", "gb.bean.example", "bean.example"),
+])  # fmt: skip
+def test_the_addresses_of_one_site(country, host, site):
+    assert site_of(f"https://{host}/en/lunch?at=1", country) == site
+
+
+async def test_the_addresses_of_one_site_count_together(client, github, db, jobs, asked):  # noqa: F811
+    """In another language, or for the country of the customers. An answer still counts once."""
+    told, q1, q2 = github.answers[RESEARCH], *WRITTEN["questions"][:2]
+    rival, place = "https://be.bean.example/", "https://en.list.example/town"
+    told["research"]["competitors"] = [{"name": "Bean", "url": rival, "strengths": []}]
+    told["research"]["places_to_be_listed"] = [{**told["research"]["places_to_be_listed"][0], "url": place}]
+    told["searches"][0]["urls"] = [*told["searches"][0]["urls"], rival, place]
+    await audit(client, jobs, asked, olostep=False, country="BE")
+    await write(client, asked, (LUNCH, "team lunch town", "q1"), (PRICE, "lunch price town", "q2"))
+    urls = ["https://en.bean.example/lunch", "https://be.bean.example/lunch", "https://bean.example/lunch", "https://at.bean.example/", "https://jobs.bean.example/cook"]
+    got = await measure(
+        client, github, jobs, asked,
+        overview=[said(q1, sources=[link(url) for url in urls])],
+        chatgpt=[
+            said(q1, sources=[link("https://list.example/"), link("https://be.list.example/town", cited=False), link("https://en.cafe.example.dev/menu", cited=False)]),
+            said(q2, sources=[link("https://www.be.bean.example/lunch/", title="Lunch"), link("https://en.list.example/town")]),
+        ],
+    )  # fmt: skip
+    assert got["country"] == "BE" and got["total"]["of"] == 3
+    assert cited(got) == {"bean.example": 2, "list.example": 2, "at.bean.example": 1, "jobs.bean.example": 1}
+    assert {s["host"]: s["kind"] for s in got["cited_sites"]} == {"bean.example": "competitor", "list.example": "place", "at.bean.example": "competitor", "jobs.bean.example": "competitor"}
+    first = got["cited_sites"][0]
+    assert first["questions"] == ["q1", "q2"] and first["engines"] == ["overview", "chatgpt"]
+    # Each page keeps its own address, and the window finds the same ones by what is said about each source.
+    pages = (await client.get(f"/sites/{asked}/geo/report.json")).json()["ai_answers"]["cited_sites"][0]["pages"]
+    assert pages == [{"url": urls[1], "title": "Lunch"}, {"url": urls[0], "title": ""}, {"url": urls[2], "title": ""}]
+    sources = [s for c in (await client.get(f"/sites/{asked}/geo/answers")).json() for s in c["sources"]]
+    assert {s["url"] for s in sources if s["cited"] and s["site"] == "bean.example"} == {*urls[:3], "https://www.be.bean.example/lunch/"}
+    assert [s["site"] for s in sources if "cafe" in s["url"]] == [None]
+    assert "| bean.example | Competitor | 2 of 3 | 1, 2 |" in (await client.get(f"/sites/{asked}/geo/report.md")).text
+
+
 async def test_the_question_by_name_cites_nothing(client, github, jobs, asked):  # noqa: F811
     q1, *_ = WRITTEN["questions"]
     who = {"id": "q3", "text": "Who is cafe.example.dev?"}
@@ -1002,7 +1051,7 @@ async def test_what_the_research_knows_about_a_site(client, github, db, jobs, as
 @pytest.mark.parametrize("address, kinds", [
     ("https://www.facebook.com/invented.bean", {"facebook.com": "other"}),
     ("https://www.instagram.com/invented.bean/", {"instagram.com": "other"}),
-    ("https://nl.linkedin.com/company/invented-bean", {"nl.linkedin.com": "other", "linkedin.com": "other"}),
+    ("https://nl.linkedin.com/company/invented-bean", {"linkedin.com": "other"}),
     # A name of its own there is the competitor's, and the page that was found need not be the home page.
     ("https://invented-bean.tumblr.com/about", {"invented-bean.tumblr.com": "competitor", "tumblr.com": "other"}),
     ("https://bean.example/nl/lunch", {"bean.example": "competitor"}),

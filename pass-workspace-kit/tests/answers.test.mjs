@@ -66,13 +66,16 @@ test('a new server: the sites, with the numbers of their questions', () => {
 
 test('the pages of a site come from the sources that are cited, but not for the question about the name', () => {
   const v = view(newer());
-  const source = (url, cited = true, title = '') => ({ url, title, cited });
+  // Which site it is, the server says: there `en.` and the country of the customers are taken away.
+  const source = (url, cited = true, title = '', site = 'guide.example') => ({ url, title, cited, site });
   const sources = {
-    'q1 aimode': [source('https://guide.example/best'), source('https://guide.example/seen', false)],
-    'q1 chatgpt': [source('https://guide.example/one', true, 'One'), source('http://www.guide.example/best/', true, 'The best')],
+    'q1 aimode': [source('https://guide.example/best'), source('https://guide.example/seen', false), source('https://nl.guide.example/best')],
+    'q1 chatgpt': [source('https://guide.example/one', true, 'One'), source('http://www.guide.example/best/', true, 'The best'), source('https://jobs.guide.example/', true, '', 'jobs.guide.example'), source('https://cafe.example/', true, '', null)],
     'q2 chatgpt': [source('https://guide.example/name')],
   };
   const texts = older().answers.map((c) => ({ ...c, text: 'x', cut: false, searched: true, sources: sources[c.question + ' ' + c.engine] ?? [], more_sources: 0, hidden: 0 }));
   assert.equal(pagesOf('guide.example', v, null), null);
-  assert.deepEqual(pagesOf('guide.example', v, texts).map((p) => [p.url, p.title]), [['https://guide.example/best', 'The best'], ['https://guide.example/one', 'One']]);
+  assert.deepEqual(pagesOf('guide.example', v, texts).map((p) => [p.url, p.title]), [['https://guide.example/best', 'The best'], ['https://nl.guide.example/best', ''], ['https://guide.example/one', 'One']]);
+  // An older server does not say it. Then there are no pages, and nothing breaks.
+  assert.deepEqual(pagesOf('guide.example', v, texts.map((c) => ({ ...c, sources: c.sources.map(({ url, title, cited }) => ({ url, title, cited })) }))), []);
 });

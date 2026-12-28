@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.geo.addresses import is_of, is_page_on_platform
+from app.geo.addresses import is_page_on_platform
 from app.geo.audits import not_so_fast
 from app.geo.olostep import ENGINES, OPEN, answers_price, is_own, site_of, spent, why
 from app.geo.questions import NAME, saved
@@ -264,10 +264,11 @@ def _kind_of(research: dict[str, Any] | None, data: dict[str, Any]) -> Callable[
     # A competitor that has only a page on a platform does not make a competitor of the platform.
     rivals = [c["url"] for c in research["competitors"] if not is_page_on_platform(c["url"])]
     places = [p["url"] for p in research["places_to_be_listed"]]
-    known = {"competitor": {site_of(url, data["country"]) for url in rivals}, "place": {site_of(url, data["country"]) for url in places}}
+    # The site itself, or a part of it such as shop.example.com.
+    known = {kind: tuple(f".{site_of(url, data['country'])}" for url in urls) for kind, urls in (("competitor", rivals), ("place", places))}
 
     def kind(host: str) -> str:
-        return next((kind for kind, sites in known.items() if any(is_of(f"https://{host}/", site) for site in sites)), "other")
+        return next((kind for kind, ends in known.items() if f".{host}".endswith(ends)), "other")
 
     return kind
 
