@@ -211,6 +211,7 @@ export type ApiEngine = Engine & {
   /** Google and AI assistants. All throw with a reason to show. `credits`: the limit that the person has seen. */
   sayOlostep(): Promise<void>;
   saveQuestions(questions: { id?: string; text: string; query: string }[]): Promise<void>;
+  confirmNames(names: string[]): Promise<void>;
   checkAnswers(credits: number): Promise<void>;
   retryAnswers(credits: number): Promise<void>;
   stopAnswers(): Promise<void>;
@@ -1280,6 +1281,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     retryAudit: () => changeGeo(client.retryAudit),
     sayOlostep: () => changeGeo(client.sayOlostep),
     saveQuestions: (questions) => changeGeo((siteId) => client.saveQuestions(siteId, questions)),
+    confirmNames: (names) => changeGeo((siteId) => client.confirmNames(siteId, names)),
     checkAnswers: (credits) => changeGeo((siteId) => client.checkAnswers(siteId, credits)),
     retryAnswers: (credits) => changeGeo((siteId) => client.retryAnswers(siteId, credits)),
     stopAnswers: () => changeGeo(client.stopAnswers),

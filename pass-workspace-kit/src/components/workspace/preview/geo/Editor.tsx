@@ -51,7 +51,7 @@ export function Editor({ site, questions, hold }: { site: string; questions: Api
   const more = () => { const q = fresh(); setNewest(q.key); type([...rows, q]); };
   return (
     <form onSubmit={(e) => { e.preventDefault(); save(); }} className="flex flex-col gap-[16px] text-[13px] leading-[20px]">
-      <p className="text-muted">The next audit and the next check of the AI answers use these. A question in other words begins a new comparison</p>
+      <p className="text-muted"><span className="block mb-[4px] text-[14px] font-medium text-text">Questions</span>The next audit and the next check of the AI answers use these. A question in other words begins a new comparison</p>
       <ol className="m-0 p-0 list-none flex flex-col gap-[16px]">
         {[...own, ...(name ? [name] : [])].map((q, i) => (
           <li key={q.key} className="flex items-start gap-[8px]">

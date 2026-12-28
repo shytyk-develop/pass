@@ -658,6 +658,7 @@ jobs:
             import sys
             import threading
             import time
+            import unicodedata
             import urllib.error
             import urllib.request
             from concurrent.futures import ThreadPoolExecutor
@@ -676,6 +677,7 @@ jobs:
             WAIT, EVERY = 180, 10  # seconds: how long a job waits for the assistants, and how often it looks
 
             MAX_QUESTIONS, MAX_TEXT, MAX_QUERY, MAX_WORDS = 10, 200, 80, 5
+            MAX_NAMES, MAX_NAME = 5, 80
             MAX_RESULTS, MAX_SOURCES, MAX_ANSWER = 10, 20, 2000
             MAX_ADDRESS, MAX_TITLE, MAX_SNIPPET = 1000, 200, 300
             MAX_CREDITS = 100_000  # that one batch can take: more than that is no number to go by
@@ -702,6 +704,12 @@ jobs:
             MARK = re.compile(r" ?\[Highlight (?:start|end)\]", re.I)  # Google AI Mode has these in its text
             NO_OVERVIEW = re.compile(r"no.ai.overview", re.I)  # what Olostep says when Google shows none
             AD = re.compile(r"https?://(?:(?:[\w-]+\.)*(?:googleadservices\.com|doubleclick\.net)|(?:www\.)?google\.[a-z.]+/(?:aclk|pagead))\b", re.I)
+            # How else a name is written: with another hyphen or apostrophe, a letter that is no plain one with a mark on it, or a
+            # sign that only says how the text looks.
+            ALIKE = str.maketrans({"’": "'", "ʼ": "'", "‐": "-", "‑": "-", "–": "-", "ł": "l", "ø": "o", "đ": "d", "ı": "i", "æ": "ae", "œ": "oe"} | dict.fromkeys("*_`~\\¹²³"))
+            MARKS = re.compile("[\u0300-\u036f]")  # over and under Latin, Greek and Cyrillic letters, once they stand apart
+            HYPHEN = re.compile(r"(?<=\w)-(?=\w)")
+            PAGE = re.compile(r"\.[a-z]{2,}/", re.I)  # in a word: it is an address without https
             LINK = re.compile(r"https?://[^\s<>()\[\]\"'`|\\]+(?:\([^\s<>()]*\)[^\s<>()\[\]\"'`|\\]*)*", re.I)
 
 
@@ -1022,9 +1030,30 @@ jobs:
                 return any(re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-]|\.\w)", text, re.I) for name in names if name)
 
 
+            def has_address(text: str, site: str) -> bool:
+                """If the text has the address of the site or of a part of it. Pass asks the same about the question, app/geo/answers.py."""
+                return _is_written(LINK.sub(" ", text), site) or any(is_own(url, site) for url in LINK.findall(text))
+
+
+            def plain(name: str) -> str:
+                """As names are compared: `Café-Lumo` is `cafe lumo`. The end of a line stays, so no name is put together over it."""
+                text = MARKS.sub("", unicodedata.normalize("NFD", name.casefold())).translate(ALIKE)
+                return re.sub(r"[^\S\n]+", " ", HYPHEN.sub(" ", text)).strip()
+
+
+            def names_in(text: str, names: list[str], cut: bool = False) -> list[str]:
+                """Which of these names the text has, in whole words. Pass goes by the same rule, app/geo/answers.py. An address is no
+                name: not the one of a link, and neither lumo.example nor hi@lumo. `cut`: the text goes on, so its last word may not be whole."""
+                text = LINK.sub(" ", " ".join(text.rsplit(None, 1)[:-1]) if cut else text)
+                # Word by word: one pattern for a whole address takes minutes on a long text without spaces.
+                text = plain(re.sub(r"\S+", lambda word: " " if PAGE.search(word[0]) else word[0], text))
+                return [name for name in names if (said := plain(name)) and re.search(rf"(?<![\w@]){re.escape(said)}(?![\w@]|\.\w)", text)]
+
+
             def read_answer(engine: str, page: dict, site: str, names: list[str]) -> dict:
                 """`site`: cited, named (its address is in the text) or absent. The rest of what is said about it are hints only:
                 `in_sources`: it was looked at and not cited. `similar`: a name like the site's is there, and may be somebody else's.
+                `names`: which of the names the whole text has. What that means, Pass decides: the owner may have confirmed them.
                 `hidden`: how many sources Google did not tell the address of. One of them could be the site."""
                 blocks = "\n\n".join(str(one.get("snippet") or "") for one in _list(page.get("text_blocks")))
                 texts = (said(MARK.sub("", t), 50_000, lines=True) for t in (page.get("answer_markdown"), blocks) if isinstance(t, str))
@@ -1036,17 +1065,15 @@ jobs:
                     raise Trouble("olostep_form")
                 sources = _sources(engine, page, whole)
                 own = [one for one in sources if is_own(one["url"], site)]
-                text = LINK.sub(" ", whole)
-                is_named = _is_written(text, site) or any(is_own(url, site) for url in LINK.findall(whole))
-                status = "cited" if any(one["cited"] for one in own) else "named" if is_named else "absent"
+                status = "cited" if any(one["cited"] for one in own) else "named" if has_address(whole, site) else "absent"
                 hidden = [one for one in _list(page.get("sources")) if is_hidden(one.get("url"))]
                 signs = " · ".join(f"{clean(one.get('title'), MAX_TITLE)} · {clean(one.get('source'), MAX_TITLE)}" for one in hidden)
-                alike = any(re.search(r"(?<!\w)" + re.escape(n) + r"(?!\w)", f"{text} · {signs}", re.I) for n in names)
-                similar = status == "absent" and (alike or _is_written(signs, site))
+                found = names_in(whole, names)
+                similar = status == "absent" and bool(found or names_in(signs, names) or _is_written(signs, site))
                 ranked = sorted(sources, key=lambda one: (one not in own, not one["cited"]))[:MAX_SOURCES]
                 searched = page.get("web_searched")
                 return {
-                    "state": "answered", "site": status, "in_sources": bool(own), "similar": similar,
+                    "state": "answered", "site": status, "in_sources": bool(own), "similar": similar, "names": found,
                     "searched": searched if isinstance(searched, bool) else None,
                     "text": whole[:MAX_ANSWER], "cut": len(whole) > MAX_ANSWER,
                     "sources": [one for one in sources if one in ranked], "more_sources": len(sources) - len(ranked), "hidden": len(hidden),
@@ -1065,7 +1092,7 @@ jobs:
                     if not re.fullmatch("[A-Z]{2}", self.country) or not re.fullmatch("[a-z]{2}", self.language):
                         raise Trouble("olostep_request")
                     self.site = host_of(site if "://" in site else "https://" + site)
-                    self.names = [n for n in (clean(n, 80) for n in (asked.get("names") or [])[:3]) if len(n) > 2]
+                    self.names = [n for n in (clean(n, MAX_NAME) for n in (asked.get("names") or [])[:MAX_NAMES]) if len(n) > 2]
                     self.questions, seen = [], set()
                     for one in _list(asked.get("questions"))[:MAX_QUESTIONS]:
                         text, query, name = clean(one.get("text"), MAX_TEXT), clean(one.get("query"), MAX_QUERY), str(one.get("id"))

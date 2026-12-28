@@ -4,14 +4,17 @@ One measurement is a row of `geo_reports` of the kind `answers`. It is never a p
 no report waits for it, and repeating an audit cannot pay for it again. What Olostep has been given is a batch with a number,
 one for each assistant. The number is kept at once, and whatever happens after that, the batch is read and never made anew.
 The work itself is in app/geo/answers_job.py.
+
+What is kept of an answer goes by the address of the site alone. What the names make of it, and whether the question had the
+address already, is found out each time it is shown: so the owner can change the names at any time, and nobody is asked again.
 """
 from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal, NamedTuple
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
@@ -20,8 +23,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.geo.addresses import is_page_on_platform
 from app.geo.audits import not_so_fast
 from app.geo.olostep import ENGINES, OPEN, answers_price, is_own, site_of, spent, why
-from app.geo.questions import NAME, saved
+from app.geo.questions import NAME, Names, names_for, saved
 from app.models import GeoReport, Site
+from app.templates.olostep import MAX_NAMES, has_address, host_of, names_in, plain
 from app.versions import lock_site
 
 ANSWERS = "answers"
@@ -47,21 +51,77 @@ async def newest(session: AsyncSession, site_id: uuid.UUID, *having: Any) -> Geo
     )
 
 
-def status_of(answer: dict[str, Any]) -> str:
-    return answer["site"] if answer["state"] == "answered" else answer["state"]
+class Verdict(NamedTuple):
+    """What an answer says about the site."""
+
+    status: str
+    # The confirmed name that makes it `named`. Several: it has one of these, and Pass cannot tell which.
+    names: Sequence[str] = ()
+    below: bool = False  # it is further down than the part of the text that Pass has
+    repeats: Literal["name", "address"] | None = None  # it has only what the question has too, and may know nothing about it
+    unsure: bool = False  # Pass has only a part of the text, and nobody has looked for these names in the rest
+    similar: bool = False  # only a hint
+
+    @property
+    def is_certain(self) -> bool:
+        return not (self.repeats or self.unsure)
 
 
-def _history(last: GeoReport | None) -> list[dict[str, Any]]:
-    """What was known before the next measurement: of each question, assistant and country the latest answer."""
+def _has_address(question: str, data: dict[str, Any]) -> bool:
+    return has_address(question, host_of(data["url"]))
+
+
+def _verdict(answer: dict[str, Any], question: str, data: dict[str, Any], names: Names) -> Verdict:
+    """`data`: of the measurement. Its names are those that it has looked for in the whole text."""
+    if answer["state"] != "answered":
+        return Verdict(answer["state"])
+    # A question that has the address gets it back from everybody. A link to the site is more than that: it is `cited`.
+    address = answer["site"] == "named" and _has_address(question, data)
+    if not address and (answer["site"] != "absent" or not names.confirmed):
+        return Verdict(answer["site"], similar=answer["similar"])
+    text, cut, told = answer["text"], answer["cut"], answer.get("names")
+    asked = [name for name in data["names"][:MAX_NAMES] if len(name) > 2]  # as `Task` in the script
+    here = {plain(name) for name in names_in(text, [*names.given, *asked], cut)}
+    found = here | {plain(name) for name in told or []}
+    if not names.confirmed:
+        # The script gives no hint where it has seen the address.
+        return Verdict("absent", repeats="address", similar=bool(found - {plain(name) for name in names_in(question, [*names.given, *asked])}))
+    # It is the same with a name.
+    said = {plain(name) for name in names_in(question, names.given)}
+    ours = [name for name in names.given if plain(name) not in said]
+    if name := next((name for name in ours if plain(name) in found), None):
+        return Verdict("named", [name], below=plain(name) not in here)
+    repeats = "address" if address else "name" if found & said else None
+    if told is None and cut and answer["similar"] and not answer["hidden"] and asked and not found:
+        # An older script does not say which name it has seen. It has seen one, further down: without hidden sources there
+        # is nothing else that `similar` can be about. If all of them are the owner's, it is one of the owner's.
+        seen = {plain(name) for name in asked}
+        if seen <= {plain(name) for name in ours}:
+            return Verdict("named", [name for name in ours if plain(name) in seen], below=True)
+        repeats = "name" if seen <= said else None
+    known = {plain(name) for name in asked} if told is not None else set()
+    unsure = cut and any(plain(name) not in known for name in (ours if repeats else names.given))
+    # What `similar` was about is settled if the text has it: the owner has said which names are theirs.
+    return Verdict("absent", repeats=repeats, unsure=unsure, similar=answer["similar"] and not (found or repeats or unsure))
+
+
+def _counted_by(names: Names) -> list[str]:
+    """Two measurements can only be compared if they were counted by the same names."""
+    return sorted({plain(name) for name in names.given}) if names.confirmed else []
+
+
+def _history(last: GeoReport | None, site: Site) -> list[dict[str, Any]]:
+    """What was known before the next measurement: of each question, assistant and country the latest answer that is certain."""
     if last is None:
         return []
     data = last.data
-    texts = {q["id"]: q["text"] for q in data["questions"]}
+    texts, names = {q["id"]: q["text"] for q in data["questions"]}, names_for(site, data)
+    by = {"names": counted} if (counted := _counted_by(names)) else {}
     news = [
-        {"country": data["country"], "engine": engine, "text": texts[a["id"]], "status": status_of(a), "at": found["asked_at"]}
+        {"country": data["country"], "engine": engine, "text": texts[a["id"]], "status": verdict.status, "at": found["asked_at"], **by}
         for engine, found in data["results"].items()
         for a in found["answers"]
-        if status_of(a) in SETTLED and found["asked_at"]
+        if (verdict := _verdict(a, texts[a["id"]], data, names)).status in SETTLED and verdict.is_certain and found["asked_at"]
     ]
     new = {_about(one) for one in news}
     return [*news, *(one for one in data["before"] if _about(one) not in new)][:MAX_BEFORE]
@@ -77,13 +137,15 @@ async def begin(session: AsyncSession, site: Site, questions: dict[str, Any], co
     if await newest(session, site.id, GeoReport.status == RUNNING):
         return None
     last = await newest(session, site.id, GeoReport.data["url"].astext == site.production_url)
+    # The owner may have confirmed the names since these questions were taken along.
+    names = names_for(site, {"url": site.production_url, "country": country, "language": language})
     report = GeoReport(
         id=uuid.uuid4(), site_id=site.id, kind=ANSWERS, status=RUNNING, created_at=func.clock_timestamp(),
         data={
-            "url": site.production_url, "country": country, "language": language, "names": questions["names"],
+            "url": site.production_url, "country": country, "language": language, "names": names.given if names.confirmed else questions["names"],
             "questions": [{**{key: q[key] for key in ("id", "text", "query")}, "by_name": q["intent"] == NAME} for q in questions["questions"]],
             "send": list(ENGINES),  # who has still to be asked
-            "results": {}, "before": _history(last), "now": None, "round": 0, "looks": 0, "look_now": False,
+            "results": {}, "before": _history(last, site), "now": None, "round": 0, "looks": 0, "look_now": False,
             "limit": answers_price(len(questions["questions"])),
         },
     )  # fmt: skip
@@ -213,18 +275,26 @@ def _engine(report: GeoReport, name: str) -> dict[str, Any]:
     return {"id": name, "name": ENGINES[name], "state": state, "why": said, **{k: found[k] for k in ("asked_at", "seconds", "credits")}, **counted}
 
 
-def _cells(report: GeoReport) -> Iterable[dict[str, Any]]:
+def _is_known(one: dict[str, Any], data: dict[str, Any], names: Names) -> bool:
+    """If this answer of an earlier measurement can be compared with. Pass once took an address for `named` that the question had already."""
+    if one["status"] == "named" and not one.get("names") and _has_address(one["text"], data):
+        return False
+    return one.get("names", []) == _counted_by(names)
+
+
+def _cells(report: GeoReport, names: Names) -> Iterable[dict[str, Any]]:
     """One for each question and each assistant, in their order."""
     data = report.data
-    before = {_about(one): one for one in data["before"]}
+    before = {_about(one): one for one in data["before"] if _is_known(one, data, names)}
     engines = {name: _engine(report, name) for name in ENGINES}
     for question in data["questions"]:
         for name, engine in engines.items():
             found = data["results"].get(name, {"answers": []})
             answer = next((a for a in found["answers"] if a["id"] == question["id"]), None)
-            status = status_of(answer) if answer else engine["state"]
+            verdict = _verdict(answer, question["text"], data, names) if answer else Verdict(engine["state"])
+            status = verdict.status
             status = FAILED if status in ("ready", "gone") else status  # `why` tells what is behind it
-            last = before.get((data["country"], name, question["text"]))
+            last = before.get((data["country"], name, question["text"])) if verdict.is_certain else None
             # `site`: what the source counts for in `_cited`. None: it is the own site, which has a line of its own.
             sources = [
                 {**source, "site": None if is_own(source["url"], data["url"]) else site_of(source["url"], data["country"])}
@@ -233,7 +303,9 @@ def _cells(report: GeoReport) -> Iterable[dict[str, Any]]:
             yield {
                 "question": question["id"], "engine": name, "status": status, "asked_at": engine["asked_at"],
                 "why": why(answer.get("why")) if answer else engine["why"] or ("No answer came to this question" if status == FAILED else None),
-                **{key: answer[key] if answer and answer["state"] == "answered" else None for key in ("in_sources", "similar", "searched", "hidden", "more_sources", "cut")},
+                **{key: answer[key] if answer and answer["state"] == "answered" else None for key in ("in_sources", "searched", "hidden", "more_sources", "cut")},
+                "similar": verdict.similar if answer and answer["state"] == "answered" else None,
+                "names": list(verdict.names), "below": verdict.below, "repeats": verdict.repeats, "unsure": verdict.unsure,
                 "text": answer.get("text") if answer else None, "sources": sources,
                 "before": last and {"status": last["status"], "at": last["at"]},
             }  # fmt: skip
@@ -310,7 +382,8 @@ def _cited(answers: Iterable[dict[str, Any]], data: dict[str, Any], research: di
 def shown(report: GeoReport, site: Site, research: dict[str, Any] | None) -> dict[str, Any]:
     """All of it, with the texts of the answers. `research`: the latest one, `audits.latest_research`."""
     data = report.data
-    cells, results = list(_cells(report)), data["results"]
+    names = names_for(site, data)
+    cells, results = list(_cells(report, names)), data["results"]
     going = report.status == RUNNING
     # The question about the name is counted by itself: that it is known says nothing about who finds it.
     named = {q["id"] for q in data["questions"] if q.get("by_name")}
@@ -334,6 +407,7 @@ def shown(report: GeoReport, site: Site, research: dict[str, Any] | None) -> dic
             for n, q in enumerate(questions, 1)
         ],
         "engines": [_engine(report, name) for name in ENGINES],
+        "names": names.given if names.confirmed else [],
         "answers": cells,
         "total": _count(c["status"] for c in others),
         "by_name": _count(c["status"] for c in cells if c["question"] in named) if named else None,

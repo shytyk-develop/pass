@@ -12,7 +12,7 @@ from app.geo import answers, audits, export, olostep, questions, reports, window
 from app.geo.audit import Customers
 from app.models import GeoReport, User
 from app.providers import CLAUDE
-from app.schemas import GeoAnswers, GeoAnswersStart, GeoAuditStart, GeoKeyIn, GeoOut, GeoQuestionsIn, GeoTextOut
+from app.schemas import GeoAnswers, GeoAnswersStart, GeoAuditStart, GeoKeyIn, GeoNamesIn, GeoOut, GeoQuestionsIn, GeoTextOut
 from app.sites import own_site
 from app.versions import lock_site, refuse_while_restoring
 
@@ -146,6 +146,22 @@ async def change_questions(
         detail = {"code": "audit_running", "message": "Wait until the audit is done: it is asking these questions"}
         raise HTTPException(status_code=409, detail=detail)
     questions.change(site, [q.model_dump() for q in body.questions])
+    await session.commit()
+    return await window.look(session, site)
+
+
+@router.put("/names", response_model=GeoOut)
+async def confirm_names(
+    site_id: uuid.UUID,
+    body: GeoNamesIn,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """The owner says what they are called, the whole list. The latest AI answers are counted anew by it, and nobody is asked again."""
+    site = await own_site(session, site_id, user)
+    await lock_site(session, site.id)
+    await session.refresh(site)
+    questions.confirm(site, body.names)
     await session.commit()
     return await window.look(session, site)
 

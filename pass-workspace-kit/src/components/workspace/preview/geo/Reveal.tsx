@@ -10,9 +10,10 @@ export function Fit({ what, className = '', children }: { what: unknown; classNa
 
 export type Piece = { id: string; name: string; /** To know without opening it. */ hint?: ReactNode; body: ReactNode };
 
-/** Long texts wait behind buttons, and one of them is open at a time. `about`: another thing, with the same buttons. */
-export function Reveal({ pieces, start = null, about = '', className = '' }: { pieces: (Piece | false | null | undefined)[]; start?: string | null; about?: string; className?: string }) {
-  const [chosen, setChosen] = useState<string | null>(start);
+/** Long texts wait behind buttons, and one of them is open at a time. `about`: another thing, with the same buttons. `held`: which one it is, if it can be opened from elsewhere. */
+export function Reveal({ pieces, start = null, held, about = '', className = '' }: { pieces: (Piece | false | null | undefined)[]; start?: string | null; held?: [string | null, (id: string | null) => void]; about?: string; className?: string }) {
+  const own = useState<string | null>(start);
+  const [chosen, setChosen] = held ?? own;
   const all = pieces.filter((p): p is Piece => !!p);
   const open = all.find((p) => p.id === chosen);
   // It is still to be read while it folds away.

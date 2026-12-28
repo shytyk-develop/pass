@@ -10,6 +10,8 @@ export type Tone = 'good' | 'plain' | 'quiet' | 'bad' | 'wait';
 export const SAID: Record<ApiSaid, [name: string, tone: Tone]> = {
   cited: ['Cited', 'good'], named: ['Named', 'plain'], absent: ['Not mentioned', 'quiet'], not_shown: ['No overview', 'quiet'], failed: ['Failed', 'bad'], stopped: ['Stopped', 'quiet'], waiting: ['Waiting', 'wait'],
 };
+/** What is said of this one. */
+export const saidOf = (c: ApiCell): [name: string, tone: Tone] => (c.repeats ? ['Repeats your ' + c.repeats, 'quiet'] : SAID[c.status]);
 /** Short enough for a column. */
 export const SHORT: Record<string, string> = { overview: 'AI Overview', aimode: 'AI Mode', chatgpt: 'ChatGPT' };
 
@@ -22,6 +24,7 @@ export type AnswersVM = {
   /** Which sites the answers lean on. null: there is no answer yet, or the server is older and does not say. */ cited: CitedVM | null;
   /** Then and now, with their days. */ compared: { then: string; now: string; changed: string } | null;
   /** What goes on, or what has become of it. */ news: string; /** What has failed, and does not cost a second time. */ troubles: { name: string; why: string }[];
+  /** Answers that are not certain. '': none. */ unsure: string; /** The names of the site are only suggested, so an answer with one of them does not count yet. */ suggested: boolean;
   spent: string; /** Different texts: another key for what is read once. */ version: string;
   /** Asking again: the most that it may take. 0: there are no questions. */ price: number; count: number; ready: boolean; /** Not now, and why. */ hold: string;
 };
@@ -49,7 +52,7 @@ function heardOf(last: ApiAnswers) {
   const all = last.engines.map((e) => {
     const cells = last.answers.filter((c) => c.engine === e.id && asked.includes(c.question));
     const answers = cells.filter(came);
-    return { name: SHORT[e.id] ?? e.name, waits: e.state === 'waiting', of: answers.length, named: answers.filter((c) => c.status !== 'absent').length, none: cells.length > 0 && cells.every((c) => c.status === 'not_shown') };
+    return { name: SHORT[e.id] ?? e.name, waits: e.state === 'waiting', of: answers.length, named: answers.filter((c) => c.status !== 'absent').length, check: answers.filter((c) => c.repeats || c.unsure).length, none: cells.length > 0 && cells.every((c) => c.status === 'not_shown') };
   });
   const names = (some: typeof all) => list(some.map((e) => e.name));
   const heard = all.filter((e) => e.of), waits = all.filter((e) => e.waits), none = all.filter((e) => e.none), lost = all.filter((e) => !e.of && !e.waits && !e.none);
@@ -61,15 +64,16 @@ function heardOf(last: ApiAnswers) {
   return { all, heard, waits, others, names, many };
 }
 
-/** Who names the site, by those that have answered: an assistant that is still to come is no “no”. */
+/** Who names the site or its owner, by those that have answered: an assistant that is still to come is no “no”. */
 function verdictOf(last: ApiAnswers): Verdict {
   const { all, heard, others, names, many } = heardOf(last);
   const yes = heard.filter((e) => e.named), no = heard.filter((e) => !e.named);
   const not = names(no) + many(no, ' doesn’t', ' don’t');
   const number = 'n ' + yes.reduce((n, e) => n + e.named, 0) + ' of ' + plural(yes.reduce((n, e) => n + e.of, 0), 'answer');
-  const title = yes.length ? (yes.length === all.length ? 'All AI assistants' : names(yes)) + many(yes, ' names', ' name') + ' your site'
-    : no.length === all.length ? 'No AI assistant names your site' : no.length ? not + ' name your site' : '';
-  const rest = [...(yes.length && no.length ? [not] : []), ...others];
+  const title = yes.length ? (yes.length === all.length ? 'All AI assistants' : names(yes)) + many(yes, ' names', ' name') + ' you'
+    : no.length === all.length ? 'No AI assistant names you' : no.length ? not + ' name you' : '';
+  const check = heard.reduce((n, e) => n + e.check, 0);
+  const rest = [...(yes.length && no.length ? [not] : []), ...(check ? [plural(check, 'answer') + ' to check'] : []), ...others];
   return { title, sub: [...(yes.length ? ['I' + number] : []), ...rest].join('. '), said: [...(title ? [title + (yes.length ? ' i' + number : '')] : []), ...rest].map((x) => x + '.') };
 }
 
@@ -124,7 +128,7 @@ export function answersView(geo: ApiGeo, now: number, auditing: boolean): Answer
   };
   if (!last) {
     const state: RowState = expected ? 'wait' : 'skip';
-    return { ...base, row: { ...row, state, right: expected ? '' : olostep.ready ? 'Not asked yet' : olostep.problem ? 'The key doesn’t work' : 'Needs a key', asks: !!olostep.problem && !olostep.ready }, going: false, total: '', more: '', byName: '', verdict: null, questions: [], cited: null, compared: null, news: '', troubles: [], spent: '', version: '' };
+    return { ...base, row: { ...row, state, right: expected ? '' : olostep.ready ? 'Not asked yet' : olostep.problem ? 'The key doesn’t work' : 'Needs a key', asks: !!olostep.problem && !olostep.ready }, going: false, total: '', more: '', byName: '', verdict: null, questions: [], cited: null, compared: null, news: '', troubles: [], unsure: '', suggested: false, spent: '', version: '' };
   }
 
   const { total, engines } = last;
@@ -138,12 +142,16 @@ export function answersView(geo: ApiGeo, now: number, auditing: boolean): Answer
   const reasons = [...new Set(bad.map((e) => e.why ?? ''))].map((why) => ({ name: list(bad.filter((e) => e.why === why).map((e) => e.name)), why }));
   const why = last.error ?? (last.can_retry ? reasons.map((r) => r.name + ': ' + r.why).join('. ') || null : null);
   const seen = last.answers.filter((c) => c.before);
+  const named = new Set(last.questions.filter((q) => q.by_name).map((q) => q.id));
+  /** They have the name or the address only as the question has it: a person has to read them. */
+  const check = (byName: boolean) => last.answers.filter((c) => c.repeats && named.has(c.question) === byName).length;
+  const unsure = last.answers.filter((c) => c.unsure).length;
   const { compared, credits } = last;
   const today = day(Date.parse(last.asked_at), now);
   /** Twice on one day: then the time tells them apart. */
   const once = !!compared && day(Date.parse(compared.until), now) === today;
-  const named = (at: string) => day(Date.parse(at), now) + (once ? ' at ' + hm(Date.parse(at)) : '');
-  const looked = compared && [...new Set([named(compared.since), named(compared.until)])].join(' to ');
+  const dated = (at: string) => day(Date.parse(at), now) + (once ? ' at ' + hm(Date.parse(at)) : '');
+  const looked = compared && [...new Set([dated(compared.since), dated(compared.until)])].join(' to ');
   const stopped = engines.filter((e) => e.canceled !== null || e.running !== null);
   /** Olostep was to take them back, and has not said that it did. */
   const doubtful = engines.filter((e) => e.state === 'stopped' && e.why);
@@ -156,14 +164,14 @@ export function answersView(geo: ApiGeo, now: number, auditing: boolean): Answer
       retry: last.can_retry && olostep.ready ? { what: 'answers', credits: last.retry_credits } : null,
     },
     total: total.of ? short + (total.of === 1 ? ' answer' : ' answers') : going ? 'No answers yet' : 'No answers',
-    more: [total.named ? 'Named without a link in ' + total.named : '', waiting.length ? list(waiting.map((e) => SHORT[e.id] ?? e.name)) + (going ? ' still to come' : ' not read yet') : ''].filter(Boolean).join('. '),
-    byName: last.by_name?.of ? 'Found by name in ' + (last.by_name.cited + last.by_name.named) + ' of ' + plural(last.by_name.of, 'answer') : '',
+    more: [total.named ? 'Named without a link to your site in ' + total.named : '', check(false) ? check(false) + ' to check' : '', waiting.length ? list(waiting.map((e) => SHORT[e.id] ?? e.name)) + (going ? ' still to come' : ' not read yet') : ''].filter(Boolean).join('. '),
+    byName: last.by_name?.of ? 'Found by name in ' + (last.by_name.cited + last.by_name.named) + ' of ' + plural(last.by_name.of, 'answer') + (check(true) ? ', ' + check(true) + ' to check' : '') : '',
     verdict: own || going ? verdictOf(last) : null,
     // An older server has the question about the name wherever it was written.
     questions: [...last.questions].sort((a, b) => Number(a.by_name) - Number(b.by_name)).map((q) => ({ id: q.id, text: q.text, byName: q.by_name, number: q.number ?? null, cells: last.answers.filter((c) => c.question === q.id) })),
     cited: citedOf(last),
     compared: compared && {
-      then: looked + ': ' + counted(compared.before), now: named(last.asked_at) + ': ' + counted(compared.now),
+      then: looked + ': ' + counted(compared.before), now: dated(last.asked_at) + ': ' + counted(compared.now),
       changed: (compared.changed ? plural(compared.changed, 'answer') + ' changed' : 'Nothing changed') + (seen.length > compared.now.of ? '. Only answers that came both times are compared' : ''),
     },
     news: last.stopping ? 'Stopping. What Olostep has already begun may still be finished and paid for'
@@ -173,8 +181,10 @@ export function answersView(geo: ApiGeo, now: number, auditing: boolean): Answer
       : last.status === 'stopped' && stopped.length ? 'Stopped: ' + plural(sum('canceled'), 'question') + ' taken back' + (sum('running') ? ', and ' + sum('running') + ' already under way may still be paid for' : '')
       : unread ? 'What is ordered is kept. ' + (last.retry_credits ? 'Trying again reads it, and asks only those who were never asked' : 'Trying again only reads it') : '',
     troubles: last.can_retry ? [] : reasons,
+    unsure: unsure ? plural(unsure, 'answer') + (unsure === 1 ? ' is' : ' are') + ' not certain. Pass keeps the first part of an answer, and these were cut before your names were confirmed. The next check reads them whole' : '',
+    suggested: !!geo.names && !geo.names.confirmed && last.country === geo.customers.country && last.language === geo.customers.language,
     spent: credits.known || credits.unknown || !going
       ? 'Olostep took ' + plural(credits.known, 'credit') + ' of at most ' + credits.limit + (credits.unknown ? '. For ' + plural(credits.unknown, 'assistant') + ' it hasn’t said' : '') : 'Up to ' + credits.limit + ' credits at Olostep',
-    version: last.id + engines.map((e) => e.state + e.asked_at).join(),
+    version: last.id + (last.names ?? []).join() + engines.map((e) => e.state + e.asked_at).join(),
   };
 }

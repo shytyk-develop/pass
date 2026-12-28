@@ -10,6 +10,7 @@ import type { GeoReport, Question } from '@/lib/view/geo';
 import { ArrowLeft, ArrowRight, Check, Close, Spinner, Warn } from '../../icons';
 import { Editor } from './Editor';
 import { InGoogle, Places } from './Google';
+import { Names } from './Names';
 import { OlostepKey } from './Olostep';
 import { Host, INDENT, List, Said, Tile, TEXT_BUTTON } from './parts';
 import { Fit, Reveal } from './Reveal';
@@ -123,6 +124,7 @@ export function Questions({ r, report, geo, change }: { r: Research | null; repo
   const site = useWorkspace((s) => s.siteId) ?? '';
   const named = google?.searches.find((s) => s.by_name), others = google?.searches.filter((s) => !s.by_name) ?? [];
   const heard = report.answers?.byName;
+  const piece = useScreen((s) => s.piece);
   const needsKey = 'See where your site stands in Google itself, and who is above it. This needs a key of Olostep.';
   return (
     <div className={INDENT}>
@@ -130,7 +132,7 @@ export function Questions({ r, report, geo, change }: { r: Research | null; repo
       {!busy && report.credits && (report.credits.known > 0 || report.credits.unknown > 0) && !google && <p className="mt-[12px] text-[13px] leading-[20px] text-subtle">For Google, Olostep took {plural(report.credits.known, 'credit')} of at most {report.credits.limit}{report.credits.unknown > 0 && ', and has not said all'}</p>}
       {!busy && (
         <Reveal
-          className="mt-[20px]"
+          className="mt-[20px]" held={[piece, screen.choose]}
           pieces={[
             !!(r?.found_by_name || named || heard) && {
               id: 'name', name: 'Found by name', hint: named?.place ? 'Place ' + named.place.position : r?.found_by_name ? BY_NAME[r.found_by_name.status] : undefined, body: (
@@ -145,7 +147,12 @@ export function Questions({ r, report, geo, change }: { r: Research | null; repo
             r && google && { id: 'google', name: 'Google', hint: others.filter((s) => s.place).length + ' of ' + others.length, body: <Places google={google} now={report.now} /> },
             !olostep.ready && { id: 'key', name: google ? 'Olostep' : 'Google', hint: olostep.problem ? 'The key doesn’t work' : 'Needs a key', body: <OlostepKey olostep={olostep}>{needsKey}</OlostepKey> },
             olostep.ready && !google && { id: 'google', name: 'Google', hint: 'Not asked yet', body: 'The next full audit asks Google where your site stands for each question, and who is above it. Press “Check again” above' },
-            (olostep.ready || questions.length > 0) && geo.customers.known && { id: 'edit', name: 'Edit questions', hint: questions.length, body: <Editor key={site} site={site} questions={questions} hold={auditing(geo) ? 'Wait until the audit is done' : ''} /> },
+            (olostep.ready || questions.length > 0) && geo.customers.known && { id: 'edit', name: 'Edit questions', hint: questions.length, body: (
+              <div className="flex flex-col gap-[28px]">
+                {geo.names && <Names key={'names ' + site} site={site} {...geo.names} />}
+                <Editor key={site} site={site} questions={questions} hold={auditing(geo) ? 'Wait until the audit is done' : ''} />
+              </div>
+            ) },
             r && {
               id: 'about', name: 'About this search', hint: r.searches, body: (
                 <List>

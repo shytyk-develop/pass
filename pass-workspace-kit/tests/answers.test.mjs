@@ -10,7 +10,7 @@ registerHooks({
     return found.url.endsWith('.ts') ? { ...found, format: 'module-typescript' } : found;
   },
 });
-const { answersView, pagesOf } = await import('../src/lib/view/answers.ts');
+const { answersView, pagesOf, saidOf } = await import('../src/lib/view/answers.ts');
 
 const AT = '2026-01-01T10:00:00Z', NOW = Date.parse('2026-01-01T12:00:00Z');
 const ENGINES = [['overview', 'Google AI Overview'], ['aimode', 'Google AI Mode'], ['chatgpt', 'ChatGPT']];
@@ -33,7 +33,7 @@ const newer = () => {
     cited_sites: [{ host: 'guide.example', kind: 'place', answers: 3, questions: ['q1', 'q3'], engines: ['aimode', 'chatgpt'] }], cited_left_out: { hidden: 2, more: 1 },
   };
 };
-const view = (answers) => answersView({ run: null, questions: answers.questions, olostep: { ready: true, problem: null, secret: 'OLOSTEP_API_KEY', audit_credits: 30, answers_credits: 27 }, answers }, NOW, false);
+const view = (answers, geo = {}) => answersView({ run: null, customers: { country: 'NL', language: 'en' }, ...geo, questions: answers.questions, olostep: { ready: true, problem: null, secret: 'OLOSTEP_API_KEY', audit_credits: 30, answers_credits: 27 }, answers }, NOW, false);
 
 test('an older server: the row is as it was, without the sites that are cited', () => {
   const v = view(older());
@@ -78,4 +78,51 @@ test('the pages of a site come from the sources that are cited, but not for the 
   assert.deepEqual(pagesOf('guide.example', v, texts).map((p) => [p.url, p.title]), [['https://guide.example/best', 'The best'], ['https://nl.guide.example/best', ''], ['https://guide.example/one', 'One']]);
   // An older server does not say it. Then there are no pages, and nothing breaks.
   assert.deepEqual(pagesOf('guide.example', v, texts.map((c) => ({ ...c, sources: c.sources.map(({ url, title, cited }) => ({ url, title, cited })) }))), []);
+});
+
+/** As the server counts it once the owner has confirmed the names. `changes`: by question and assistant. */
+const withNames = (changes, more = {}) => {
+  const plain = newer();
+  const answers = plain.answers.map((c) => ({ ...c, names: [], below: false, repeats: null, unsure: false, ...changes[c.question + ' ' + c.engine] }));
+  return { ...plain, names: ['Jan Voorbeeld'], answers, ...more };
+};
+
+test('a confirmed name: the row says that you are named, and what is still to check', () => {
+  const v = view(withNames({
+    'q1 aimode': { status: 'named', names: ['Jan Voorbeeld'] }, 'q3 chatgpt': { unsure: true },
+    'q2 overview': { status: 'absent', repeats: 'name' }, 'q2 aimode': { status: 'absent', repeats: 'address' },
+  }, { total: { cited: 1, named: 1, of: 5 }, by_name: { cited: 1, named: 0, of: 3 } }));
+  assert.equal(v.total, 'Cited in 1 of 5 answers');
+  assert.equal(v.more, 'Named without a link to your site in 1');
+  assert.equal(v.byName, 'Found by name in 1 of 3 answers, 2 to check');
+  assert.equal(v.verdict.title, 'AI Mode and ChatGPT name you');
+  assert.match(v.verdict.sub, /1 answer to check/);
+  assert.match(v.unsure, /^1 answer is not certain\./);
+  assert.deepEqual(v.cited, view(newer()).cited); // names have nothing to do with what is cited
+  assert.deepEqual(v.questions[2].cells.map((c) => saidOf(c)[0]), ['Repeats your name', 'Repeats your address', 'Cited']);
+});
+
+test('an address that the question has already is to check, also in a question of the owner', () => {
+  const v = view(withNames({ 'q1 aimode': { status: 'absent', repeats: 'address' } }, { names: [], total: { cited: 1, named: 0, of: 5 } }));
+  assert.equal(v.more, '1 to check');
+  assert.equal(saidOf(v.questions[0].cells[1])[0], 'Repeats your address');
+});
+
+test('nobody names you', () => {
+  const none = older();
+  none.answers = none.answers.map((c) => (c.question === 'q2' || c.status !== 'cited' ? c : { ...c, status: 'absent' }));
+  assert.deepEqual(view({ ...none, total: { cited: 0, named: 0, of: 5 } }).verdict.said, ['No AI assistant names you.']);
+});
+
+test('the texts are asked for again once the names have changed', () => {
+  assert.notEqual(view(withNames({})).version, view(withNames({}, { names: ['Cafe Lumo'] })).version);
+  assert.equal(view(older()).version, view(newer()).version);
+});
+
+test('names are to be confirmed only where a server knows them, and for the same customers', () => {
+  const suggested = { names: { names: ['Jan Voorbeeld'], confirmed: false } };
+  assert.equal(view(older()).suggested, false);
+  assert.equal(view(newer(), suggested).suggested, true);
+  assert.equal(view(newer(), { names: { ...suggested.names, confirmed: true } }).suggested, false);
+  assert.equal(view(newer(), { ...suggested, customers: { country: 'BE', language: 'en' } }).suggested, false);
 });
