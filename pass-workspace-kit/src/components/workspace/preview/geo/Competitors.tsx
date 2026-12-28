@@ -40,7 +40,9 @@ function Inside({ l, r }: { l: Line; r: Research }) {
           {!l.rival.strengths.length && <li>{l.rival.opened ? 'Nothing certain was found on its pages' : 'Its pages were not opened'}</li>}
         </ul>
       )}
-      {l.places.map((p) => <p key={p.url} className="max-w-[600px] [overflow-wrap:anywhere]"><Source url={p.url}>{p.name}</Source><span className="block">{p.why}</span></p>)}
+      {l.places.map((p) => <p key={p.url} className="max-w-[600px] [overflow-wrap:anywhere]"><Source url={p.url}>{p.name}</Source><span className="block">{p.why}</span>{p.how
+        ? <span className="block text-text-2">{p.how.what.replace(/\.$/, '')} <Source url={p.how.url}>source</Source></span>
+        : <span className="block text-subtle">Not checked whether you can be listed there</span>}</p>)}
       <Asked of={r.questions.flatMap((q, i) => (q.others.includes(l.id) ? [{ key: q.key, n: i + 1, text: q.text, go: () => screen.show('questions', q.key, 'questions') }] : []))}>Named for question</Asked>
       {!l.places.length && <span><Source url={l.rival?.url ?? 'https://' + l.id}>{l.id}</Source></span>}
     </>

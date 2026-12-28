@@ -7,19 +7,86 @@ import { api, ui, useWorkspace } from '@/lib/store';
 import type { GeoReport, GeoRow } from '@/lib/view/geo';
 import { ActionButton } from '../../ActionButton';
 import { Fold, Lines, useShift } from '../../Fold';
-import { Check } from '../../icons';
+import { Check, Chevron } from '../../icons';
 import { Host, INDENT, List, Said, Source, TEXT_BUTTON } from './parts';
 import { Reveal } from './Reveal';
 
 const COLOR: Record<GeoRow['kind'], string> = { need: 'text-warn', ready: 'text-text-2', agent: 'text-muted', draft: 'text-muted', done: 'text-muted' };
 
+/** Where the keyboard goes on once the line that it was in is gone. */
+const focusOn = (line: string) => requestAnimationFrame(() => document.querySelector<HTMLElement>(`#dock-window ${line} button`)?.focus());
+
 /** What is in the way, first what waits for the person. `row`: where the list is. */
 export function Findings({ report, row }: { report: GeoReport; row: 'fix' | 'access' }) {
   const list = useShift<HTMLUListElement>(report.findings.map((r) => r.id).join());
   return (
-    <ul ref={list} className="m-0 p-0 list-none">
-      {report.findings.map((r) => <Finding key={r.id} r={r} row={row} report={report} />)}
-    </ul>
+    <>
+      <ul ref={list} className="m-0 p-0 list-none">
+        {report.findings.map((r) => <Finding key={r.id} r={r} row={row} report={report} />)}
+      </ul>
+      {report.hidden.length > 0 && <Hidden rows={report.hidden} row={row} />}
+    </>
+  );
+}
+
+/** What the owner has called not relevant. */
+function Hidden({ rows, row }: { rows: GeoRow[]; row: 'fix' | 'access' }) {
+  const [open, setOpen] = useState(false);
+  const body = useId();
+  return (
+    <div data-hidden className={'pt-[8px] ' + INDENT}>
+      <button onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={body} className={TEXT_BUTTON + ' h-[32px] flex items-center gap-[6px] !text-muted hover:!text-text tabular-nums'}>
+        Hidden: {rows.length}<Chevron size={12} className={'geo-turn flex-none ' + (open ? 'rotate-90' : '')} />
+      </button>
+      <Fold id={body} open={open} lazy live>
+        <p className="pt-[4px] text-[13px] leading-[20px] text-subtle">No agent fixes these, and the next audit leaves them out unless there is something new in them</p>
+        <ul className="m-0 pt-[8px] pb-[8px] px-0 list-none">
+          {rows.map((r) => <HiddenOne key={r.id} r={r} row={row} />)}
+        </ul>
+      </Fold>
+    </div>
+  );
+}
+
+function HiddenOne({ r, row }: { r: GeoRow; row: 'fix' | 'access' }) {
+  const { status, error, start } = useAction();
+  const back = async () => {
+    await api?.hideFinding(r.id, false);
+    screen.show(row, r.id);
+    focusOn(`[data-item="${CSS.escape(r.id)}"]`);
+  };
+  return (
+    <li className="py-[8px] flex flex-wrap items-start justify-between gap-x-[16px] gap-y-[4px] text-[13px] leading-[20px]">
+      <span className="min-w-0 basis-[160px] flex-1">
+        <span className="block text-text-2 [overflow-wrap:anywhere]">{r.title}</span>
+        {r.where && <span className={'block text-[12px] leading-[18px] text-subtle [overflow-wrap:anywhere] ' + (r.where.startsWith('On the') ? '' : 'mono')}>{r.where}</span>}
+      </span>
+      <button onClick={() => void start(back)} aria-disabled={status === 'busy' || undefined} aria-label={'Show again: ' + r.title} className={TEXT_BUTTON + ' flex-none'}>{status === 'busy' ? 'Showing…' : 'Show again'}</button>
+      {error && <p role="alert" className="w-full text-warn [overflow-wrap:anywhere]">{error}</p>}
+    </li>
+  );
+}
+
+/** It is out of the list then, and no agent gets it. */
+function NotRelevant({ r }: { r: GeoRow }) {
+  const { status, error, start } = useAction();
+  const hide = async (next: string | undefined) => {
+    await api?.hideFinding(r.id, true);
+    const { geoPicked } = useWorkspace.getState();
+    if (geoPicked?.includes(r.id)) ui.pickFindings(geoPicked.filter((id) => id !== r.id));
+    focusOn(next ? `[data-item="${CSS.escape(next)}"]` : '[data-hidden]');
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-x-[16px] gap-y-[4px] text-[13px] leading-[20px]">
+      <button
+        onClick={(e) => {
+          const line = e.currentTarget.closest('li'), near = (line?.nextElementSibling ?? line?.previousElementSibling) as HTMLElement | null | undefined;
+          void start(() => hide(near?.dataset.item));
+        }}
+        aria-disabled={status === 'busy' || undefined} aria-label={'Not relevant: ' + r.title} className={TEXT_BUTTON + ' !text-muted hover:!text-text'}
+      >{status === 'busy' ? 'Hiding…' : 'Not relevant'}</button>
+      {error && <p role="alert" className="text-warn [overflow-wrap:anywhere]">{error}</p>}
+    </div>
   );
 }
 
@@ -101,6 +168,7 @@ function Body({ r, report, row }: { r: GeoRow; report: GeoReport; row: 'fix' | '
           {r.again && !report.hold && <button onClick={() => api?.fixFindings([r.id], 'Fix: ' + r.title)} className={TEXT_BUTTON + ' !text-muted hover:!text-text'}>Start it again</button>}
         </div>
       )}
+      {r.canHide && <NotRelevant r={r} />}
     </>
   );
 }

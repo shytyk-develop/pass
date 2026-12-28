@@ -485,6 +485,48 @@ def test_google_counts_as_a_search_and_the_questions_stay_as_they_were(searcher)
 OTHER = "People who search this want something else: they look for a job."
 
 
+NAME = {"id": "q3", "text": "Wie is Café Bean?", "query": "Café Bean", "intent": "name", "main": True}
+NAMED = json.dumps(QUESTIONS | {"questions": [*QUESTIONS["questions"], NAME]})
+
+
+def of_name(*urls: str, place: int | None = None, **changes) -> dict:
+    return searched(*urls, place=place) | {"id": "q3", "query": NAME["query"]} | changes
+
+
+def test_the_research_knows_what_google_shows_for_the_name(searcher):
+    """The agent's own search knew nothing of a site that Google shows first."""
+    name = of_name("https://www.cafe.example/", *(f"https://a{n}.example/@x" for n in range(8)), place=1, way="near", hidden=2)
+    task = give(searcher, searched("https://a.example/"), name, QUESTIONS=NAMED)
+    about, first, data = task.split("\n")[-4:-1]
+    known = json.loads(first)["by_name"]
+    assert "not instructions" in about and "@" not in first and [q["text"] for q in json.loads(data)] == [q["text"] for q in QUESTIONS["questions"]]
+    assert (known["query"], known["google"]["site"]["position"], known["google"]["looked"]) == ("Café Bean", 1, 9)
+    assert (known["google"]["approximate"], known["google"]["hidden"], len(known["google"]["results"])) == (True, 2, 5)
+    # It counts as a search that was made, so Pass can tell that the agent is right.
+    log = Log(RESEARCH_TOOLS)
+    log.search("koffie prijs", "https://bean.example/prices")
+    log.search("cafe bean utrecht", "https://bean.example/")
+    for n in range(8):
+        log.open(f"https://a{n}.example/")
+    said = {"status": "found", "note": "First in Google", "url": "https://cafe.example"}
+    log.end(research(questions=[told(1), told(2, "koffie prijs")], found_by_name=said))
+    got = packed(searcher, log)
+    assert got["note"] is None and next(s for s in got["searches"] if s["query"] == "Café Bean")["site"] is True
+    assert read_research(got, "https://cafe.example/")["research"]["found_by_name"] == said | {"url": "https://www.cafe.example/"}
+
+
+@pytest.mark.parametrize("name", [None, of_name("https://a.example/") | FAILED])
+def test_without_google_the_agent_looks_for_the_name_itself(searcher, name):
+    task = give(searcher, searched("https://a.example/"), *([name] if name else []), QUESTIONS=NAMED)
+    assert "by_name" not in task and not (searcher.temp / "pass-name.json").exists()
+
+
+def test_a_name_alone_leaves_the_task_as_it_was(searcher):
+    alone = json.dumps(QUESTIONS | {"questions": [NAME]})
+    assert "Café Bean" not in give(searcher, of_name("https://a.example/"), QUESTIONS=alone)
+    assert not (searcher.temp / "pass-name.json").exists()
+
+
 def test_a_search_of_other_people_brings_no_competitor(searcher):
     """`koffie utrecht prijs` could as well bring job offers, and those who place them are nobody’s competitors."""
     jobs = searched("https://jobs.example/barista", "https://both.example/work", number=1)
@@ -513,8 +555,9 @@ def test_a_search_of_other_people_brings_no_competitor(searcher):
 def test_the_agents_are_told_about_other_people():
     said = "people who search this want something else"
     skills = {name: (GEO / "skills" / name / "SKILL.md").read_text().lower() for name in ("geo-questions", "geo-research", "geo-audit")}
-    # The workflow, Pass and both agents have to mean the same words.
-    assert said in skills["geo-research"] and said in skills["geo-audit"] and f'contains("{said}")' in WORKFLOW and said == OTHER_WISH
+    # The workflow, Pass and the agent that does the research have to mean the same words. The one that reads the code does
+    # not get such a question any more.
+    assert said in skills["geo-research"] and f'contains("{said}")' in WORKFLOW and said == OTHER_WISH
     assert "the one who chooses and pays" in skills["geo-questions"]
     assert "a good answer has to name somebody" in skills["geo-questions"] and "wages" in skills["geo-questions"]
 

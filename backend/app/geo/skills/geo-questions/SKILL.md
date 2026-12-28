@@ -40,6 +40,8 @@ one more that asks for the site itself.
 7. Give each a `query`: the same wish as people type it into Google, 1 to 5 words, in the same language, with the town or
    region where it matters. “Which repair shop in Ghent has fixed prices?” becomes `fietsreparatie Gent prijs`. No
    two questions have the same one.
+   Many towns have a namesake in another country, and Google may show that one: for “Vienna” it shows a town in the United
+   States. Then write the name as it is written there, `Wien`, or add the country: `web design Vienna Austria`.
    Write it as the one who chooses and pays, and never as somebody who looks for work, wants to learn the trade or sells
    the same. The name of a trade with a town is often what people type to find a job: `python developer Gent` brings job offers
    and nobody to hire. Write what is wanted or bought: `webapplicatie laten maken Gent`. Before you give a query, ask yourself

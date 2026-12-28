@@ -186,6 +186,13 @@
                 }
               }
             }
+          },
+          "question": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200
           }
         },
         "if": {

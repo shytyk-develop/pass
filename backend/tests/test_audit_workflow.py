@@ -47,6 +47,12 @@ def research(**changes) -> dict:
 
 
 LOCAL = {"kind": "provider", "local": True}
+
+
+def how(url: str, kind: str = "listing") -> dict:
+    return {"how": {"kind": kind, "what": "Any cafe can ask for an entry", "url": url}}
+
+
 REPORT = json.loads((GEO / "examples" / "demo-pass.json").read_text())
 
 
@@ -633,8 +639,9 @@ def test_the_numbers_come_from_the_log(searcher):
     log.end(research(summary="I made 900 searches and opened 800 pages."))
     got = packed(searcher, log)
     assert got["searches"] == [
-        {"query": "cafe utrecht", "found": 3, "site": False, "urls": []},
-        {"query": "koffie utrecht", "found": 1, "site": False, "urls": []},
+        # Of the addresses that the report does not name only those of opened pages are left.
+        {"query": "cafe utrecht", "found": 3, "site": False, "urls": ["https://a.example/1"]},
+        {"query": "koffie utrecht", "found": 1, "site": False, "urls": ["https://a.example/1"]},
         {"query": "cafe utrecht huisgebrand", "found": 0, "site": False, "urls": []},
     ]
     assert (got["queries"], got["pages"]) == (7, ["https://a.example/1", "https://c.example/"])
@@ -717,12 +724,35 @@ def test_directories_are_no_competitors(searcher):
         cafe | {"name": "On a portal", "url": "https://portal.example/1"},
         cafe | {"name": "On it too", "url": "https://portal.example/2"},
     ]
-    listed = [{"name": "Guide", "url": "https://nl.guide.example/x", "why": "It lists cafes", **LOCAL}]
+    log.open("https://guide.example/add")
+    listed = [{"name": "Guide", "url": "https://nl.guide.example/x", "why": "It lists cafes", **how("https://www.guide.example/add/")}]
     log.end(research(competitors=competitors, places_to_be_listed=listed))
     kept = packed(searcher, log)["research"]
     assert kept["competitors"] == [cafe | {"name": "Real", "url": "https://real.example/"}]
-    assert [p["name"] for p in kept["places_to_be_listed"]] == ["Guide"]
+    # The page is written as in the log.
+    assert [(p["name"], p["how"]["url"]) for p in kept["places_to_be_listed"]] == [("Guide", "https://guide.example/add")]
     assert "Competitors: 1 · taken out: 3\n" in searcher.run("Pack what was found").stdout
+
+
+@pytest.mark.parametrize("said, shown", [
+    ({}, False),  # nobody has looked
+    (how("https://guide.example/add"), True),
+    (how("https://guide.example/add", "profile"), True),
+    (how("https://guide.example/add", "job_ad"), False),
+    (how("https://guide.example/add", "other"), False),
+    (how("https://guide.example/closed"), False),
+    (how("https://guide.example/found"), False),  # only in the results of a search
+])  # fmt: skip
+def test_a_place_needs_an_opened_page_that_says_how(searcher, said, shown):
+    log = Log(RESEARCH_TOOLS)
+    log.search("cafe", "https://guide.example/found", "https://real.example/")
+    log.open("https://guide.example/add")
+    log.open("https://guide.example/closed", code=404)
+    rivals = [{"name": name, "url": f"https://{name}.example/", "strengths": []} for name in ("guide", "real")]
+    log.end(research(competitors=rivals, places_to_be_listed=[{"name": "Guide", "url": "https://guide.example/", "why": "It lists cafes"} | said]))
+    kept = packed(searcher, log)["research"]
+    assert [p["name"] for p in kept["places_to_be_listed"]] == ["Guide"] * shown
+    assert [c["name"] for c in kept["competitors"]] == ["real"]  # it is no competitor in any case
 
 
 def test_copies_in_other_languages_count_once(searcher):
@@ -744,7 +774,7 @@ def test_copies_in_other_languages_count_once(searcher):
     # Of several copies the one that was opened counts, and then the one that the agent has named.
     assert got["pages"] == ["https://halls.example/fr/"]
     assert got["searches"] == [
-        {"query": "hall", "found": 2, "site": False, "urls": [hall.format("nl-NL")]},
+        {"query": "hall", "found": 2, "site": False, "urls": [hall.format("nl-NL"), "https://halls.example/fr/"]},
         {"query": "room", "found": 1, "site": False, "urls": ["https://rooms.example/nl/room"]},
     ]
     assert [w["url"] for w in got["research"]["questions"][0]["who_answers"]] == [hall.format("nl-NL")]
@@ -795,7 +825,7 @@ def test_an_address_that_is_not_in_the_log_is_taken_out(searcher):
     assert "invented" not in json.dumps(got)
 
     searcher = Machine(searcher.temp, "research")
-    log.end(research(places_to_be_listed=[p | {"why": "It lists cafes", **LOCAL} for p in places]))
+    log.end(research(places_to_be_listed=[p | {"why": "It lists cafes", **how("http://opened.example/menu#x")} for p in places]))
     listed = packed(searcher, log)["research"]["places_to_be_listed"]
     assert [(p["name"], p["url"]) for p in listed] == homes
 
@@ -1016,6 +1046,13 @@ def test_the_research_is_material_and_no_orders(reviewer):
     assert not (reviewer.work / "started").exists()
 
 
+def test_the_reviewer_does_not_see_what_other_people_search(reviewer):
+    other = question("barista utrecht", text="Wie zoekt een barista?", missing="PEOPLE who search this want something else: a job.")
+    mine = question("koffie utrecht", missing=None)
+    data = json.loads(together(reviewer, research(questions=[other, mine])).split("\n")[4])
+    assert data["questions"] == [mine]
+
+
 def test_the_reviewer_hears_that_the_research_is_thin(reviewer):
     note = THIN.format(5, 0, 0)
     task = together(reviewer, research(), note=note)
@@ -1080,7 +1117,7 @@ def test_the_largest_research_still_fits(reviewer):
         questions=[asked | {"who_answers": [source | {"in_results": True, "opened": False}] * 5}] * 10,
         competitors=[{"name": "щ" * 120, "url": url, "strengths": [strength(url, "щ" * 200)] * 5}] * 5,
         phrases=[{"text": "щ" * 100, "seen_at": [url] * 5}] * 20,
-        places_to_be_listed=[source | {"name": "щ" * 120}] * 8,
+        places_to_be_listed=[source | {"name": "щ" * 120, "how": {"kind": "listing", "what": "щ" * 200, "url": url}}] * 8,
     )
     task = together(reviewer, found, "x" * 30_000)
     assert len(json.dumps(task, ensure_ascii=False).encode()) < 128 * 1024 - 4096

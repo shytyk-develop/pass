@@ -14,12 +14,12 @@ import zipfile
 import zlib
 from collections.abc import Callable, Sequence
 from functools import cache
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import quote
 
 from jsonschema import Draft202012Validator
 
-from app.geo.addresses import is_of
+from app.geo.addresses import asked, is_of
 from app.geo.addresses import read as read_address
 from app.geo.audit import schema
 from app.geo.claims import Live, names_in
@@ -38,6 +38,8 @@ ADDRESS = re.compile(r"https?://\S{1,1000}")
 ANSWERS = {"provider", "comparison"}
 # So begins what is `missing`, if the results of a question are for other people, such as those who look for a job.
 OTHER_WISH = "people who search this want something else"
+# What one can have at a place where the site is to be listed. A board where only employers post is none.
+CAN_LIST = {"profile", "listing"}
 
 
 class Unusable(Exception):
@@ -134,12 +136,40 @@ def _log(found: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
 
 def is_other_wish(question: dict[str, Any]) -> bool:
     """Nobody has to compete for this search: those who make it want something else than this site offers."""
-    return OTHER_WISH in (question["missing"] or "").lower()
+    return question.get("other_wish", False) or OTHER_WISH in (question["missing"] or "").lower()
+
+
+class OtherPeople(NamedTuple):
+    """What came up only for those who want something else. It is no reason to change the site."""
+
+    questions: frozenset[str] = frozenset()  # their texts and their searches, as `asked`
+    pages: frozenset[str] = frozenset()
+    sites: frozenset[str] = frozenset()
+
+    def asks(self, text: str | None) -> bool:
+        return bool(text) and asked(text) in self.questions
+
+
+def other_people(questions: Sequence[dict[str, Any]], searches: Sequence[dict[str, Any]], pages: Sequence[str]) -> OtherPeople:
+    """`questions`, `searches` and `pages`: as they are kept of the research. A page that another search has brought too
+    is not one of theirs, and neither is one that was opened without any search, unless its whole site came up only here."""
+    theirs = [q for q in questions if is_other_wish(q)]
+    own = {query for q in theirs for query in q["searches"]}
+    there = {url for search in searches if search["query"] in own for url in search["urls"]}
+    elsewhere = {url for search in searches if search["query"] not in own for url in search["urls"]}
+    sites = {read_address(url).site for url in there} - {read_address(url).site for url in elsewhere}
+    return OtherPeople(
+        frozenset(asked(text) for q in theirs for text in (q["text"], *q["searches"])),
+        frozenset(there - elsewhere | {url for url in pages if read_address(url).site in sites}),
+        frozenset(sites),
+    )
 
 
 def _without_marks(research: dict[str, Any]) -> dict[str, Any]:
     """As the agent has given it. The workflow says next to each source where it is from; Pass works that out itself."""
     try:
+        # An agent that began before Pass asked how one gets there. So nobody has looked.
+        research["places_to_be_listed"] = [place for place in research["places_to_be_listed"] if "how" in place]
         for question in research["questions"]:
             for source in question["who_answers"]:
                 source.pop("in_results", None)
@@ -158,6 +188,12 @@ def _by_name(said: dict[str, Any], searches: list[dict[str, Any]]) -> dict[str, 
     ours = any(search["site"] for search in searches)
     holds = {"found": ours, "not_found": not ours}.get(said["status"], True)
     return said if searches and holds else None
+
+
+def _can_list(place: dict[str, Any], opened: set[str]) -> bool:
+    """One can have a profile or an entry there, and a page of the same site that was opened says so."""
+    how, home = place["how"], read_address(place["url"]).site
+    return how["kind"] in CAN_LIST and how["url"] in opened and (is_of(how["url"], home) or is_of(place["url"], read_address(how["url"]).site))
 
 
 def _place(said: str | None, live: Live, language: str) -> str | None:
@@ -200,22 +236,26 @@ def read_research(
                 continue  # one question about what the site only mentions is enough
             aside = True
         taken.update(own)
+        other = is_other_wish(question)
         came_up = set().union(*(results[query] for query in own))
         fitting = ANSWERS | ({"facts"} if question["intent"] == "price" else set())
         sources = [
             {**source, "in_results": source["url"] in came_up, "opened": source["url"] in opened}
             for source in question["who_answers"]
-            if source["url"] in came_up | opened and source["kind"] in fitting and not is_other_wish(question)
+            if source["url"] in came_up | opened and source["kind"] in fitting and not other
         ]
         missing = live.honest(question["missing"], language) or None
-        question = {**question, "missing": missing}
+        # Its sentence may have had something wrong in it, and be gone.
+        question = {**question, "missing": missing, **({"other_wish": True} if other else {})}
         questions.append({**question, "searches": own, "who_answers": sources, "site_in_results": not with_site.isdisjoint(own)})
+    others = other_people(questions, searches, pages)
     competitors = [
         {**rival, "strengths": [s for s in rival["strengths"] if s["url"] in opened]}
         for rival in known(research["competitors"])
-        if not is_of(rival["url"], site)
+        if not is_of(rival["url"], site) and read_address(rival["url"]).site not in others.sites
     ]
-    phrases = [{**p, "seen_at": seen} for p in research["phrases"] if (seen := [u for u in p["seen_at"] if u in log])]
+    heard = log - others.pages
+    phrases = [{**p, "seen_at": seen} for p in research["phrases"] if (seen := [u for u in p["seen_at"] if u in heard])]
     name = research["found_by_name"]
     name = {**name, "url": name["url"] if name["url"] in log else None}
     return {
@@ -227,7 +267,7 @@ def read_research(
             "questions": questions,
             "competitors": competitors,
             "phrases": [{**p, "on_site": live.has(p["text"])} for p in phrases],  # Pass has looked, not the agent
-            "places_to_be_listed": known(research["places_to_be_listed"]),
+            "places_to_be_listed": [place for place in known(research["places_to_be_listed"]) if _can_list(place, opened)],
         },
         "searches": searches,
         "pages": pages,
@@ -279,13 +319,21 @@ async def _quoted(gh: GitHubClient, commit: str, wanted: dict[str, set[str]]) ->
     return dict(zip(ordered, await asyncio.gather(*map(read, ordered)), strict=True))
 
 
+NOBODY = OtherPeople()
+
+
 async def check_findings(
-    gh: GitHubClient, commit: str, findings: list[dict[str, Any]], sources: set[str]
+    gh: GitHubClient, commit: str, findings: list[dict[str, Any]], sources: set[str], others: OtherPeople = NOBODY
 ) -> list[dict[str, Any]]:
     """The findings that hold: every quote is in its file at this commit, and every source in the research.
 
-    A place without a quote is where something is missing, so its file may have yet to be made.
+    A place without a quote is where something is missing, so its file may have yet to be made. One that comes from a
+    question of `others` does not hold, whether it names the question or only what came up for it.
     """
+    findings = [
+        f for f in findings
+        if not others.asks(f.get("question")) and not ((said := f.get("evidence")) and all(e["url"] in others.pages for e in said))
+    ]  # fmt: skip
     wanted: dict[str, set[str]] = {}
     for place in (p for f in findings for p in f["places"]):
         if name := _path(place["file"]):
@@ -299,7 +347,7 @@ async def check_findings(
             there = files.get(name) if name else None
             if name and (place["quote"] in there if there is not None else not place["quote"]):
                 places.append({"file": name, "quote": place["quote"], "exists": there is not None})
-        evidence = [e for e in finding.get("evidence", []) if e["url"] in sources]
+        evidence = [e for e in finding.get("evidence", []) if e["url"] in sources - others.pages]
         if places and (evidence or finding["check"] != "missing_topic"):
-            kept.append({**finding, "places": places, "evidence": evidence})
+            kept.append({**{key: value for key, value in finding.items() if key != "question"}, "places": places, "evidence": evidence})
     return kept

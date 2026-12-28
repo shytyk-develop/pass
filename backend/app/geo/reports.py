@@ -18,6 +18,7 @@ from sqlalchemy import Row, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import SessionLocal
+from app.geo.hidden import DISMISSED, SEEN, is_known
 from app.geo.pages import line
 from app.geo.progress import Opened, telling
 from app.geo.scan import Scan, scan
@@ -244,6 +245,10 @@ async def _keep(session: AsyncSession, report_id: uuid.UUID, site_id: uuid.UUID,
 async def _take_over(session: AsyncSession, report: GeoReport, found: Scan) -> None:
     """Bring the findings up to date with the latest check."""
     known = await _known(session, report.site_id)
+    done = select(GeoReport.id).where(GeoReport.site_id == report.site_id, GeoReport.kind == SCAN, GeoReport.status == "done")
+    last = await session.scalar(
+        done.where(GeoReport.created_at < report.created_at).order_by(GeoReport.created_at.desc()).limit(1)
+    )
     before = {
         r.id: r.data.get("url")
         for r in await session.scalars(
@@ -257,16 +262,25 @@ async def _take_over(session: AsyncSession, report: GeoReport, found: Scan) -> N
             session.add(new)
             known[found_key] = new
         for old in [f for f in known.values() if f.check == result.check]:
+            hidden = old.status == DISMISSED
             if old.key == found_key:
-                old.status = OPEN  # also when it is back
-                old.severity, old.data = result.finding.severity, result.finding.data
+                data = result.finding.data
+                if hidden and is_known(old.check, old.data[SEEN], data):
+                    data |= {SEEN: old.data[SEEN]}
+                else:
+                    old.status = OPEN  # also when it is back
+                old.severity, old.data = result.finding.severity, data
                 old.seen_at = report.created_at
-            elif old.status != OPEN:
+            elif old.status != OPEN and not hidden:
                 continue
             elif result.status == "passed" or (result.finding and found.pages):
+                if hidden:
+                    continue  # it stays with an older report, and is still hidden if it comes back
                 old.status = FIXED  # there is nothing, or something else in its place
             elif before[old.report_id] != report.data["url"]:
                 continue  # it was seen at another address, and nobody knows about this one
+            elif hidden and old.report_id != last:
+                continue  # it was not there the last time
             # What could not be checked stays as it was seen last. So do the links of a site that is shut now.
             old.report_id, old.position = report.id, position
 
@@ -343,8 +357,8 @@ def _state(finding: GeoFinding, fixes: list[Row[Any]], kept: set[uuid.UUID]) -> 
     return State("open")
 
 
-async def latest_check(session: AsyncSession, site: Site) -> tuple[GeoReport | None, list[GeoFinding]]:
-    """The latest finished check of the site's address, and what is still to fix."""
+async def latest_check(session: AsyncSession, site: Site, status: str = OPEN) -> tuple[GeoReport | None, list[GeoFinding]]:
+    """The latest finished check of the site's address, and what is still to fix. Or, with DISMISSED, what the owner has hidden of it."""
     report = await session.scalar(
         select(GeoReport)
         .where(GeoReport.site_id == site.id, GeoReport.kind == SCAN, GeoReport.status == "done")
@@ -356,7 +370,7 @@ async def latest_check(session: AsyncSession, site: Site) -> tuple[GeoReport | N
         return None, []  # another address is another site
     findings = await session.scalars(
         select(GeoFinding)
-        .where(GeoFinding.report_id == report.id, GeoFinding.status == OPEN)
+        .where(GeoFinding.report_id == report.id, GeoFinding.status == status)
         .execution_options(populate_existing=True)
     )
     return report, sorted(findings, key=lambda f: (SEVERITIES.index(f.severity), f.position))

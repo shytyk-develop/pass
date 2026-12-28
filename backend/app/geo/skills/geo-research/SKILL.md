@@ -48,15 +48,17 @@ said it, the market. Find out on the web what these customers ask and who gets n
    planner. Pass takes out every further one. Take the words that people and other providers really use, and add local names of places and services.
 3. **Give every question a short search of its own**: 2 to 5 words, in the language of the customers. “What does it
    cost to have a bicycle repaired in Ghent?” becomes `fietsreparatie Gent prijs`. The search does not know their
-   country, so put the town, region or country into the words where it matters. Note who appears: competitors,
+   country, so put the town, region or country into the words where it matters. Many towns have a namesake in another
+   country: then write the name as it is written there, `Gent` and not `Ghent`, or add the country. Note who appears: competitors,
    directories, news, town and tourism pages, forums. If it finds nothing, search again with fewer words.
    The 15 searches also have to be enough for step 4, for repeats and for the names of competitors. If they are not,
    leave questions out: Pass takes out every question that has had no search of its own.
    **See whom the results are for.** If most of them answer another question than the customer’s, such as job offers,
    directories of something else or definitions, then `missing` begins with “People who search this want something else”, in
    exactly these English words whatever the language of the report, and one sentence says what they want. Leave
-   `who_answers` empty. Sites that come up only there are no competitors and no places to be listed, and nowhere do you
-   advise to compete for that search. In `summary`, do not count it as a question that the site loses.
+   `who_answers` empty. Sites that come up only there are no competitors, their words are no `phrases`, and nowhere do you
+   advise to compete for that search. In `summary`, do not count it as a question that the site loses. Pass takes out what
+   comes only from there.
 4. **Search the site’s name** and its address. Is it found? Does the same name belong to somebody else?
 5. **Pick 4 or 5 direct competitors**: they offer the same thing to the same people, and have a site of their own.
    Directories, booking portals, marketplaces, tourism boards, magazines and lists of tips are not competitors, however
@@ -72,8 +74,14 @@ said it, the market. Find out on the web what these customers ask and who gets n
    Then choose for each question the pages that really answer it: somebody who asks it could stop searching there. The
    rules for a permit do not answer “who organises a party in Ghent”, and neither does an article about something
    near it. If no page answers it, leave `who_answers` empty: that is a finding too.
-7. **Compare.** For each question: does the site answer it fully, partly or not at all?
-8. Give the report. If it is refused, correct what the message names and give it again.
+7. **Look where the site could be listed.** Only a place where this very site, firm or person can have a profile or an entry
+   counts. Open the page of that place which says so, such as “Add your business”, “Become a member” or its rules for
+   entries, and put into `how` what one can have there and that page. That others stand there proves nothing: an editor may
+   have chosen them. A job board where only employers post is no such place for somebody who looks for customers. Do this for the
+   3 to 5 that matter most, one page each. Every other directory goes into the list too, with the `kind` that fits: so Pass
+   knows that it is no competitor, and does not show it.
+8. **Compare.** For each question: does the site answer it fully, partly or not at all?
+9. Give the report. If it is refused, correct what the message names and give it again.
 
 ## The report
 
@@ -98,7 +106,7 @@ said it, the market. Find out on the web what these customers ask and who gets n
     { "name": "Example Cycles", "url": "https://example.org/", "strengths": [{ "text": "One table with every repair, its price and its duration", "url": "https://example.org/repairs-ghent" }] }
   ],
   "phrases": [{ "text": "fietsenmaker", "seen_at": ["https://example.org/repairs-ghent"] }],
-  "places_to_be_listed": [{ "name": "Regional tourism board", "url": "https://example.net/", "why": "Appears for three of the questions" }]
+  "places_to_be_listed": [{ "name": "Regional tourism board", "url": "https://example.net/", "why": "Appears for three of the questions", "how": { "kind": "listing", "what": "Local firms can ask for a free entry", "url": "https://example.net/add-your-business" } }]
 }
 ```
 
@@ -117,6 +125,10 @@ said it, the market. Find out on the web what these customers ask and who gets n
 - `why`: what that page says. If you have not opened it, only what the search showed.
 - `competitors.url`: the competitor’s own site. `strengths.url`: the page you opened and read it on. If none of its
   pages opened, leave `strengths` empty.
+- `how.kind`: `profile` is a page of its own that one makes there, `listing` an entry in a list that one can ask for,
+  `job_ad` a place where one can only offer work, `other` everything else and all that you are not sure of. `how.what`: what
+  exactly one can have there, and for whom. `how.url`: the page of the same site that you have opened and that says so. Pass
+  shows only `profile` and `listing` with such a page. For the others give the page that you know.
 - `found_by_name.status`: `found`, `not_found` or `other` when the name leads to somebody else.
 - At most 10 questions, 5 competitors, 20 phrases and 8 places. The most important first.
 - Text is in the language that the task names. Questions and phrases stay in the language of the customers.

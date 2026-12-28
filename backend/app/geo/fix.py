@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.geo.hidden import DISMISSED
 from app.models import GeoFinding, GeoFix, Site
 from app.reference import TASK_BYTES, size
 
@@ -70,7 +71,7 @@ async def with_findings(
     rows = await session.scalars(
         select(GeoFinding)
         .join(GeoFix)
-        .where(GeoFix.request_id == request_id)
+        .where(GeoFix.request_id == request_id, GeoFinding.status != DISMISSED)
         .order_by(GeoFinding.position, GeoFinding.id)
         .execution_options(populate_existing=True)
     )

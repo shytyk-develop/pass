@@ -88,3 +88,11 @@ def is_of(url: str, site: str) -> bool:
     """Whether the address is a page of this site, or of a part of it such as blog.example.com."""
     host = read(url).site
     return bool(site) and (host == site or host.endswith(f".{site}"))
+
+
+_WORD = re.compile(r"[^\W_]+")
+
+
+def asked(text: str) -> str:
+    """One question, whatever its capital letters, quotes and spaces: `asked` in the workflow."""
+    return " ".join(_WORD.findall(text.lower()))

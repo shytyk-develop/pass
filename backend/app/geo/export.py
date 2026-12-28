@@ -51,6 +51,7 @@ STATUS = {
 }  # fmt: skip
 KIND = {"competitor": "Competitor", "place": "Place to be listed", "other": "Other"}
 OTHER_WISH = "People want something else"
+NOT_CHECKED = "Not checked whether you can be listed there."  # an older research
 NOT_ASKED = "–"
 
 
@@ -68,6 +69,7 @@ def as_json(shown: dict[str, Any]) -> str:
         "warning": shown["warning"],
         "checks": findings(shown["scan"]),
         "review": findings(shown["review"]),
+        "hidden_by_owner": len(shown["hidden"]),
         "research": shown["research"],
         "google": shown["google"],
         "ai_answers": shown["answers"] and {key: value for key, value in shown["answers"].items() if key not in ONLY_FOR_THE_WINDOW},
@@ -117,6 +119,7 @@ def _finding(finding: dict[str, Any]) -> Iterable[str]:
 
 
 def _findings(shown: dict[str, Any]) -> Iterable[str]:
+    """Whoever is given the report has to know that the owner has hidden some, but not what they are."""
     parts = [part for part in (shown["review"], shown["scan"]) if part]
     if not parts:
         return
@@ -125,7 +128,9 @@ def _findings(shown: dict[str, Any]) -> Iterable[str]:
     findings = sorted((f for part in parts for f in part["findings"]), key=lambda f: order.index(f["severity"]))
     for finding in findings:
         yield from _finding(finding)
-    if not findings:
+    if hidden := len(shown["hidden"]):
+        yield f"Hidden by the owner: {hidden}\n"
+    elif not findings:
         yield "Nothing to fix was found.\n"
 
 
@@ -310,6 +315,12 @@ def _competitors(rivals: list[dict[str, Any]]) -> Iterable[str]:
     yield ""
 
 
+def _listing(place: dict[str, Any]) -> str:
+    how = place.get("how")
+    can = f"{_text(how['what'].rstrip('.'))}, as {_link(how['url'])} says." if how else NOT_CHECKED
+    return f"- **{_text(place['name'])}** {_link(place['url'])} {_text(place['why'].rstrip('.'))}. {can}"
+
+
 def _checks(scan: dict[str, Any]) -> Iterable[str]:
     yield f"## Checks of the live site · {scan['checked_at']:%Y-%m-%d}\n"
     yield from (
@@ -336,7 +347,7 @@ def as_markdown(shown: dict[str, Any]) -> str:
     if research:
         lines += _competitors(research["competitors"])
         if places := research["places_to_be_listed"]:
-            lines += ["## Places to be listed\n", *(f"- {_text(p['name'])} {_link(p['url'])} {_text(p['why'])}" for p in places), ""]
+            lines += ["## Places to be listed\n", *map(_listing, places), ""]
     if shown["scan"]:
         lines += _checks(shown["scan"])
     if rows:

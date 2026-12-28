@@ -218,6 +218,7 @@ export type ApiEngine = Engine & {
   getAnswers(): Promise<ApiCellText[]>;
   /** What only the owner knows, so that an agent can fix it. Throws with a reason to show. */
   answerFinding(id: string, answers: string[]): Promise<void>;
+  hideFinding(id: string, hidden: boolean): Promise<void>;
   /** Have findings fixed, always in a new request. `text` is what the chat shows. */
   fixFindings(ids: string[], text: string): void;
   /** The request on screen once more, with the findings that it was to fix. */
@@ -1287,6 +1288,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     stopAnswers: () => changeGeo(client.stopAnswers),
     getAnswers: () => client.getAnswers(get().siteId ?? ''),
     answerFinding: (id, answers) => changeGeo((siteId) => client.answerFinding(siteId, id, answers)),
+    hideFinding: (id, hidden) => changeGeo((siteId) => client.hideFinding(siteId, id, hidden)),
     fixFindings,
     runAgain: () => { const { request, fixing } = get(); if (request) submit(request.text, fixing); },
     tick: () => {

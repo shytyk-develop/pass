@@ -41,7 +41,7 @@ def report(questions: int = 3, findings: list[dict] | None = None, sites: int = 
     search = {"query": "word", "state": "found", "why": None, "approximate": False, "looked": 9, "hidden": 0, "place": None, "above": ["bean.example"]}
     results = [{"position": n, "url": url, "title": text, "snippet": text} for n, url in enumerate(SITES[:10], 1)]
     return {
-        "address": "https://cafe.example/", "warning": None,
+        "address": "https://cafe.example/", "warning": None, "hidden": [],
         "scan": {
             "checked_at": datetime(2026, 1, 2, tzinfo=timezone.utc), "address": "https://cafe.example/", "pages": 4, "opened": [], "bots": {}, "findings": [],
             "checks": [{"check": name, "status": "passed", "note": ""} for name in NAMES],

@@ -23,6 +23,7 @@ from app.geo import by_name
 from app.geo.addresses import read as read_address
 from app.geo.audit import Customers
 from app.geo.audit_result import is_other_wish
+from app.geo.hidden import DISMISSED, SEEN, is_known
 from app.geo.olostep import GOOGLE_CREDITS, MAX_QUESTIONS, answers_price, key, spent, why
 from app.geo.questions import saved
 from app.geo.source import FOREIGN
@@ -255,10 +256,11 @@ _SAME: tuple[Callable[[dict[str, Any], dict[str, Any]], bool], ...] = (
 )
 
 
-def recognised(findings: Sequence[dict[str, Any]], known: dict[str, dict[str, Any]]) -> list[str]:
-    """The key of each finding: a known one, or a new one. `known`: key → what it was."""
+def recognised(findings: Sequence[dict[str, Any]], known: dict[str, dict[str, Any]], hidden: Collection[str] = ()) -> list[str]:
+    """The key of each finding: a known one, or a new one. `known`: key → what it was. `hidden`: those of them that no
+    finding gets. By their order alone another problem would be taken for one that the owner has hidden."""
     free: dict[str, list[str]] = {}
-    for key in sorted(known):
+    for key in sorted(known.keys() - set(hidden)):
         free.setdefault(key.rpartition("-")[0], []).append(key)
     keys: dict[int, str] = {}
     for same in _SAME:
@@ -274,28 +276,76 @@ def recognised(findings: Sequence[dict[str, Any]], known: dict[str, dict[str, An
     return [keys[number] for number in range(len(findings))]
 
 
+async def hidden_findings(session: AsyncSession, report: GeoReport) -> list[tuple[uuid.UUID, str, dict[str, Any]]]:
+    """What the owner has hidden of the audits of this address, the newest first: the id, the check and the data."""
+    rows = await session.execute(
+        select(GeoFinding.id, GeoFinding.check, GeoFinding.data)
+        .join(GeoReport)
+        .where(
+            GeoReport.site_id == report.site_id, GeoReport.kind == AUDIT, GeoFinding.status == DISMISSED,
+            GeoReport.data["url"].astext == report.data["url"],
+        )
+        .order_by(GeoFinding.seen_at.desc(), GeoFinding.position, GeoFinding.id)
+    )  # fmt: skip
+    return [tuple(row) for row in rows]
+
+
 async def keep_findings(
-    session: AsyncSession, report: GeoReport, findings: Sequence[dict[str, Any]], read_at: datetime
+    session: AsyncSession, report: GeoReport, findings: Sequence[dict[str, Any]], read_at: datetime,
+    still: dict[uuid.UUID, list[dict[str, Any]]] | None = None,
 ) -> None:
-    """Call it with the site locked, before the commit. `read_at`: what has gone live since then, the agent did not see."""
-    rows = await session.scalars(
-        select(GeoFinding).join(GeoReport).where(GeoReport.site_id == report.site_id, GeoReport.kind == AUDIT)
+    """Call it with the site locked, before the commit. `read_at`: what has gone live since then, the agent did not see.
+
+    `still`: the hidden findings that were looked for in the code, with the places where they still are. The agent was told
+    not to report them, so its silence says nothing.
+    """
+    still = still or {}
+    rows = await session.execute(
+        select(GeoFinding, GeoReport.data["url"].astext)
+        .join(GeoReport)
+        .where(GeoReport.site_id == report.site_id, GeoReport.kind == AUDIT)
+        .execution_options(populate_existing=True)
     )
-    known = {finding.key: finding for finding in rows}
+    known, address = {}, {}
+    for finding, url in rows:
+        known[finding.key], address[finding.key] = finding, url
+    hidden = {key: row for key, row in known.items() if row.status == DISMISSED}
     for finding in known.values():
-        if finding.report_id == report.id:
+        if finding.report_id == report.id and finding.status != DISMISSED:
             finding.status = GONE
-    keys = recognised(findings, {key: row.data for key, row in known.items()})
-    for position, (key, found) in enumerate(zip(keys, findings, strict=True)):
+
+    def keep(row: GeoFinding, position: int, found: dict[str, Any], **more: Any) -> None:
+        if row.data is not None and row.data["ask"] != found["ask"]:
+            row.answers = None  # they were to other questions
+        row.report_id, row.position, row.seen_at = report.id, position, read_at
+        row.severity = found["severity"]
+        row.data = {key: value for key, value in found.items() if key not in ("check", "severity")} | more
+
+    shown, again = [], set()
+    for position, found in enumerate(findings):
+        same = (key for key, row in hidden.items() if row.check == found["check"] and is_known(row.check, row.data[SEEN], found))
+        if key := next(same, None):
+            keep(hidden[key], position, found, **{SEEN: hidden[key].data[SEEN]})
+            again.add(key)
+        else:
+            shown.append((position, found))
+    keys = recognised([found for _, found in shown], {key: row.data for key, row in known.items()}, hidden)
+    for key, (position, found) in zip(keys, shown, strict=True):
         row = known.get(key)
         if row is None:
             row = GeoFinding(id=uuid.uuid4(), key=key, check=found["check"])
             session.add(row)
-        elif row.data["ask"] != found["ask"]:
-            row.answers = None  # they were to other questions
-        row.report_id, row.position, row.seen_at, row.status = report.id, position, read_at, OPEN
-        row.severity = found["severity"]
-        row.data = {key: value for key, value in found.items() if key not in ("check", "severity")}
+        keep(row, position, found)
+        row.status = OPEN
+    for key, row in hidden.items():
+        if key in again or address[key] != report.data["url"]:
+            continue
+        places = still.get(row.id)
+        if places:
+            row.data, row.seen_at = {**row.data, "places": places}, read_at
+        elif places is not None:
+            continue  # its words are gone. It stays with an older report, and is still hidden if they come back
+        row.report_id = report.id  # also one that was hidden while the agent was at work
 
 
 async def answer(session: AsyncSession, site: Site, finding_id: uuid.UUID, answers: list[str]) -> None:
@@ -316,7 +366,7 @@ async def answer(session: AsyncSession, site: Site, finding_id: uuid.UUID, answe
 # --- What the window shows ----------------------------------------------------------------
 
 
-async def _undone(session: AsyncSession, site: Site, report: GeoReport) -> list[GeoFinding]:
+async def _undone(session: AsyncSession, site: Site, report: GeoReport, status: str) -> list[GeoFinding]:
     """What was fixed when the agent read the code, and is not any more: the site went back to an earlier version."""
     read_at = datetime.fromisoformat(report.data["read_at"])
     merged = await merged_requests(session, site.id)
@@ -331,7 +381,7 @@ async def _undone(session: AsyncSession, site: Site, report: GeoReport) -> list[
             GeoReport.kind == AUDIT,
             GeoReport.id != report.id,
             GeoReport.data["url"].astext == site.production_url,
-            GeoFinding.status == OPEN,
+            GeoFinding.status == status,
             GeoFinding.id.in_(select(GeoFix.finding_id).where(GeoFix.request_id.in_(gone))),
         )
         .execution_options(populate_existing=True)
@@ -351,8 +401,9 @@ async def is_foreign(session: AsyncSession, site: Site) -> bool:
     return last is not None and last.data["foreign"]
 
 
-async def latest_review(session: AsyncSession, site: Site) -> tuple[GeoReport | None, list[GeoFinding]]:
-    """The latest report on the code, and what is still to fix of it. None about the code of another site."""
+async def latest_review(session: AsyncSession, site: Site, status: str = OPEN) -> tuple[GeoReport | None, list[GeoFinding]]:
+    """The latest report on the code, and what is still to fix of it. None about the code of another site. Or, with DISMISSED,
+    what the owner has hidden of it."""
     if await is_foreign(session, site):
         return None, []
     report = await newest(
@@ -362,10 +413,10 @@ async def latest_review(session: AsyncSession, site: Site) -> tuple[GeoReport | 
         return None, []
     rows = await session.scalars(
         select(GeoFinding)
-        .where(GeoFinding.report_id == report.id, GeoFinding.status == OPEN)
+        .where(GeoFinding.report_id == report.id, GeoFinding.status == status)
         .execution_options(populate_existing=True)
     )
-    return report, [*rows, *await _undone(session, site, report)]
+    return report, [*rows, *await _undone(session, site, report, status)]
 
 
 def file_link(site: Site, commit: str | None, place: dict[str, Any]) -> str | None:

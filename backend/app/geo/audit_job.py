@@ -41,7 +41,7 @@ from app.claude_run import (
 from app.db import SessionLocal
 from app.geo import answers, reports
 from app.geo.audit import fit, olostep_inputs, research_task, review_task, schemas, without_repeats
-from app.geo.audit_result import ARCHIVE_BYTES, WRONG, Unusable, check_findings, read_report, read_research, unpack
+from app.geo.audit_result import ARCHIVE_BYTES, NOBODY, WRONG, Unusable, check_findings, other_people, read_report, read_research, unpack
 from app.geo.audits import (
     CHECKS,
     DONE,
@@ -57,11 +57,13 @@ from app.geo.audits import (
     WAITING,
     begin_again,
     customers_of,
+    hidden_findings,
     keep_findings,
     on_github,
     step,
 )
 from app.geo.claims import REPORT_LANGUAGES, Live, names_in
+from app.geo.hidden import for_the_agent
 from app.geo.olostep import KEY, KEY_PROBLEM, WHY, known_google, read_google
 from app.geo.pages import PageText
 from app.geo.questions import keep, read_questions
@@ -230,11 +232,11 @@ def _wants(report: GeoReport, name: str) -> bool:
     return step(report, name)["state"] in (WAITING, RUNNING)
 
 
-def _inputs(report: GeoReport, auth: str) -> dict[str, str]:
+def _inputs(report: GeoReport, auth: str, hidden: list[dict[str, Any]]) -> dict[str, str]:
     data = report.data
     given = data.get("given") or {"address": data["address"], "pages": [], "checks": []}  # only Google is asked once more
     write_in, facts = REPORT_LANGUAGES[data.get("write_in", "en")], _live(report).facts if "given" in data else {}
-    review = review_task(given["address"], given["checks"], write_in, facts) if _wants(report, REVIEW) else NO_REVIEW
+    review = review_task(given["address"], given["checks"], write_in, facts, hidden) if _wants(report, REVIEW) else NO_REVIEW
     extra = any(_wants(report, name) for name in EXTRA)
     forms = schemas(questions=_wants(report, QUESTIONS))
     about = (given["address"], [PageText(**page) for page in given["pages"]], customers_of(report), write_in, facts)
@@ -267,9 +269,11 @@ def _inputs(report: GeoReport, auth: str) -> dict[str, str]:
 
 async def _dispatch(session: AsyncSession, gh: GitHubClient, report: GeoReport, base: str, auth: str) -> dict | None:
     """Ask GitHub to start the run; again, while it does not see the workflow file yet."""
+    hidden = for_the_agent((check, data) for _, check, data in await hidden_findings(session, report))
+    await session.commit()  # do not keep a database connection while asking GitHub
     for attempt in range(1, SEE_FILE_TRIES + 1):
         try:
-            return await start_workflow(gh, base, _inputs(report, auth))
+            return await start_workflow(gh, base, _inputs(report, auth, hidden))
         except NotSeenYet:
             if attempt == SEE_FILE_TRIES:
                 raise
@@ -474,20 +478,32 @@ async def _take(
     data = report.data
     given = step(report, RESEARCH)["state"] == DONE
     sources = {url for s in data["searches"] for url in s["urls"]} | set(data["pages"]) if given else set()
-    findings = await check_findings(gh, commit, answer["findings"], sources)
+    others = other_people(data["research"]["questions"], data["searches"], data["pages"]) if given else NOBODY
+    findings = await check_findings(gh, commit, answer["findings"], sources, others)
     live, language = await asyncio.to_thread(_live, report), data.get("write_in", "en")
     findings = [right for f in findings if (right := live.holds(f, language))]
+    still = await _still_there(session, gh, report, commit)
     await lock_site(session, report.site_id)
     read_at = datetime.fromisoformat(started_at) if started_at else report.dispatched_at or _now()
-    await keep_findings(session, report, findings, read_at)
+    await keep_findings(session, report, findings, read_at, still)
     report.commit_sha = commit
     kept = {
         "summary": live.honest(answer["summary"], language),
         "understood": live.understood(answer["understood"]),
-        "questions_to_test": answer["questions_to_test"],
+        "questions_to_test": [text for text in answer["questions_to_test"] if not others.asks(text)],
     }
     left_out = len(answer["findings"]) - len(findings)
     await _save(session, report, report=kept | made, read_at=read_at.isoformat(), left_out=left_out)
+
+
+async def _still_there(session: AsyncSession, gh: GitHubClient, report: GeoReport, commit: str) -> dict[uuid.UUID, list[dict[str, Any]]]:
+    """Where the hidden findings are in this code. An empty list: their words are gone."""
+    hidden = await hidden_findings(session, report)
+    await session.commit()  # do not keep a database connection while asking GitHub
+    # Only their places are looked at, so it does not matter what they are about.
+    places = [{"id": id, "check": "", "places": data["places"]} for id, _, data in hidden]
+    there = {f["id"]: f["places"] for f in await check_findings(gh, commit, places, set())}
+    return {id: there.get(id, []) for id, _, _ in hidden}
 
 
 ASKS_GOOGLE = "Ask Google"  # the step of the workflow that has the key

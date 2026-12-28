@@ -30,6 +30,8 @@ CUSTOMERS = {"country": "NL", "language": "en", "market": "Small firms in the to
 FILES_OF_SITE = {"index.html": "<h1>Café</h1>\n<p>We are   the best\n in town</p>", "pages/prices.html": "<h1>Prices</h1>"}
 
 BEAN, MILL, LIST = "https://bean.example/lunch", "https://mill.example/", "https://list.example/cafes"
+ADD = "https://list.example/add"  # the page that says how one gets into the list
+HOW = {"kind": "listing", "what": "Any café can ask for an entry", "url": ADD}
 RESULTS = [BEAN, MILL, LIST]
 
 
@@ -62,7 +64,7 @@ def research(**changes) -> dict:
                 {"name": "Mill", "url": "https://mill.example/", "strengths": []},
             ],
             "phrases": [{"text": "team lunch", "seen_at": [BEAN], "on_site": False}],
-            "places_to_be_listed": [{"name": "List", "url": "https://list.example/", "why": "Lists cafés"}],
+            "places_to_be_listed": [{"name": "List", "url": "https://list.example/", "why": "Lists cafés", "how": HOW}],
         },
         "searches": [
             {"query": "team lunch town", "found": 4, "site": True, "urls": RESULTS},
@@ -70,7 +72,7 @@ def research(**changes) -> dict:
             {"query": "cafe example", "found": 9, "site": True, "urls": [URL + "/"]},
             {"query": "unicorn", "found": 0, "site": False, "urls": []},
         ],
-        "pages": [BEAN],
+        "pages": [BEAN, ADD],
         "queries": 5,
         "note": None,
     } | changes  # fmt: skip
@@ -181,7 +183,7 @@ async def test_everything_goes_well(client, github, db, jobs, ready):
     assert got["customers"] == CUSTOMERS | {"known": True, "report_language": "en"}
 
     found = got["research"]
-    assert (found["searches"], found["queries"], found["pages"], len(found["competitors"])) == (4, 5, 1, 2)
+    assert (found["searches"], found["queries"], found["pages"], len(found["competitors"])) == (4, 5, 2, 2)
     assert [(q["site_in_results"], q["who_answers"][0]["in_results"], q["who_answers"][0]["opened"]) for q in found["questions"]] == [
         (True, True, True), (False, True, False),
     ]  # fmt: skip
@@ -315,7 +317,7 @@ async def test_sources_that_are_not_in_the_log(client, github, jobs, ready):
     ]
     inside["competitors"][1]["strengths"] = [{"text": "Never opened", "url": MILL}]
     inside["phrases"].append({"text": "invented", "seen_at": [bad], "on_site": False})
-    inside["places_to_be_listed"].append({"name": "Nowhere", "url": bad, "why": "x"})
+    inside["places_to_be_listed"].append({"name": "Nowhere", "url": bad, "why": "x", "how": HOW | {"url": bad}})
     inside["found_by_name"]["url"] = bad
     github.answers[RESEARCH] = told
     github.answers[REVIEW] = lambda: github.reviewed(
@@ -330,6 +332,109 @@ async def test_sources_that_are_not_in_the_log(client, github, jobs, ready):
     assert found["found_by_name"]["url"] is None and len(found["phrases"]) == len(found["places_to_be_listed"]) == 1
     assert set(of(got)) == {"vague_claims", "questions"} and got["review"]["left_out"] == 1
     assert [e["url"] for e in of(got)["questions"]["evidence"]] == [BEAN]
+
+
+JOBS, OTHER = "https://jobs.example/cook", "People who search this want something else: they look for a job."
+
+
+def with_other_people(**changes) -> dict:
+    """The second question brings job offers, and one page that the first one has brought too."""
+    told = research()
+    told["research"]["questions"].append(question("Who needs a cook?", "cook town", missing=OTHER, who_answers=[]))
+    told["searches"].append({"query": "cook town", "found": 9, "site": False, "urls": [JOBS, MILL]})
+    told["pages"] += [JOBS, "https://jobs.example/baker"]
+    told["research"] |= changes
+    return told
+
+
+def because(*urls: str) -> list[dict]:
+    return [{"url": url, "note": "x"} for url in urls]
+
+
+@pytest.mark.parametrize("changes, kept", [
+    ({"question": "Who needs a cook?"}, None),
+    ({"question": "who needs a  COOK"}, None),
+    ({"question": "cook town"}, None),  # its search
+    ({"question": "Where can a team have lunch?"}, []),
+    ({"question": "Nobody has asked this"}, []),
+    ({"question": None}, []),
+    ({}, []),  # an agent that began before Pass asked
+    ({"question": None, "evidence": because(JOBS)}, None),
+    ({"question": None, "evidence": because(JOBS, "https://jobs.example/baker")}, None),  # opened, and of the same site
+    ({"question": None, "evidence": because(JOBS, BEAN)}, [BEAN]),
+    ({"question": None, "evidence": because(MILL)}, [MILL]),  # it came up for a real question too
+    ({"question": "Who needs a cook?", "evidence": because(BEAN)}, None),
+    ({"check": "missing_topic", "question": None, "evidence": because(JOBS)}, None),
+    ({"check": "missing_topic", "question": None, "evidence": because(MILL, JOBS)}, [MILL]),
+])  # fmt: skip
+async def test_no_finding_from_a_search_of_other_people(client, github, jobs, ready, changes, kept):
+    """The agent that reads the code was told so. Pass does not rely on it."""
+    github.answers[RESEARCH] = with_other_people()
+    one = finding() | {"check": "questions"} | changes
+    github.answers[REVIEW] = lambda: github.reviewed(one, ASKS)
+    got = await audit(client, jobs, ready)
+    shown = of(got).get(one["check"])
+    assert (shown and [e["url"] for e in shown["evidence"]]) == kept and got["review"]["left_out"] == (kept is None)
+    assert "pricing" in of(got)
+
+
+async def test_what_other_people_search_is_nowhere_else(client, github, jobs, ready):
+    rivals = [{"name": name, "url": f"https://{name}.example/", "strengths": []} for name in ("bean", "mill", "jobs")]
+    said = [{"text": "vacancy", "seen_at": [JOBS]}, {"text": "lunch", "seen_at": [JOBS, MILL]}]
+    entry = {"name": "Jobs", "url": "https://jobs.example/", "why": "Cooks are looked for there", "how": HOW | {"kind": "profile", "url": "https://jobs.example/baker"}}
+    github.answers[RESEARCH] = with_other_people(competitors=rivals, phrases=said, places_to_be_listed=[entry])
+    whole = report(finding(), questions_to_test=["Who needs a cook?", "Where is lunch good?"])
+    github.answers[REVIEW] = lambda: github.reviewed(finding()) | {"report": whole}
+    got = await audit(client, jobs, ready)
+    found = got["research"]
+    assert [c["name"] for c in found["competitors"]] == ["bean", "mill"]
+    assert [(p["text"], p["seen_at"]) for p in found["phrases"]] == [("lunch", [MILL])]
+    assert [p["name"] for p in found["places_to_be_listed"]] == ["Jobs"]  # one can have a profile there all the same
+    assert got["review"]["questions_to_test"] == ["Where is lunch good?"]
+    assert [q["other_wish"] for q in found["questions"]] == [False, False, True]
+
+
+async def test_a_question_stays_marked_without_its_sentence(client, github, jobs, ready):
+    """Pass takes out what is wrong about the site, and with it the words that say whom the results are for."""
+    told = with_other_people()
+    told["research"]["questions"][-1]["missing"] = OTHER.removesuffix(".") + ", and the site names no place."
+    github.answers[RESEARCH] = told
+    github.answers[REVIEW] = lambda: github.reviewed(finding(question="Who needs a cook?"), ASKS)
+    got = await audit(client, jobs, ready)
+    assert got["research"]["questions"][-1]["other_wish"] is True and set(of(got)) == {"pricing"}
+
+
+@pytest.mark.parametrize("place, how, shown", [
+    ("https://list.example/", HOW, True),
+    ("https://list.example/", HOW | {"kind": "profile"}, True),
+    ("https://list.example/", HOW | {"kind": "job_ad"}, False),
+    ("https://list.example/", HOW | {"kind": "other"}, False),
+    ("https://list.example/", HOW | {"url": LIST}, False),  # it came up, and nobody has opened it
+    ("https://list.example/", HOW | {"url": "https://list.example/never"}, False),
+    ("https://mill.example/", HOW, False),  # what another site says of itself
+    ("https://list.example/", None, False),  # an agent that began before Pass asked
+])  # fmt: skip
+async def test_only_places_where_one_can_be_listed(client, github, jobs, ready, place, how, shown):
+    told = research()
+    told["research"]["places_to_be_listed"] = [{"name": "List", "url": place, "why": "Lists cafés"} | ({"how": how} if how else {})]
+    github.answers[RESEARCH] = told
+    got = (await audit(client, jobs, ready))["research"]["places_to_be_listed"]
+    assert [p["how"] for p in got] == [how] * shown
+    file = (await client.get(f"/sites/{ready}/geo/report.md")).text
+    assert ("Any café can ask for an entry, as <https://list.example/add> says." in file) is shown
+    assert ("## Places to be listed" in file) is shown
+
+
+async def test_an_older_report_says_that_nobody_has_looked(client, github, db, jobs, ready):
+    await audit(client, jobs, ready)
+    row = await db.scalar(select(GeoReport).where(GeoReport.data.has_key("research")))
+    old = {"name": "List", "url": "https://list.example/", "why": "Lists cafés."}
+    row.data = row.data | {"research": row.data["research"] | {"places_to_be_listed": [old]}}
+    await db.commit()
+    [place] = (await geo(client, ready))["research"]["places_to_be_listed"]
+    assert place == old | {"how": None}
+    file = (await client.get(f"/sites/{ready}/geo/report.md")).text
+    assert "- **List** <https://list.example/> Lists cafés. Not checked whether you can be listed there.\n" in file
 
 
 async def test_invented_quotes(client, github, jobs, ready):

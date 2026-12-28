@@ -58,7 +58,7 @@ function inside(r: RowVM, report: GeoReport, geo: ApiGeo, change: () => void): R
   const { research, busy } = report;
   switch (r.id) {
     case 'site': return report.review || report.pages.length || busy ? <SiteFacts report={report} /> : null;
-    case 'access': return report.checks.length && !report.shut ? <Access report={report} /> : report.loose.length ? <Findings report={report} row="access" /> : null;
+    case 'access': return report.checks.length && !report.shut ? <Access report={report} /> : !report.audited && (report.loose.length || report.hidden.length) ? <Findings report={report} row="access" /> : null;
     case 'questions': return research || !busy ? <Questions r={research || null} report={report} geo={geo} change={change} /> : r.state === 'run' ? (
       <div className="flex flex-col gap-[16px]">
         {report.stages.length > 0 && <Stages of={report.stages} />}
@@ -68,7 +68,7 @@ function inside(r: RowVM, report: GeoReport, geo: ApiGeo, change: () => void): R
     case 'answers': return report.answers && <Answers v={report.answers} olostep={geo.olostep} now={report.now} />;
     case 'competitors': return research && <Competitors r={research} busy={busy} />;
     case 'code': return report.review || report.foreign || report.link || busy ? <Code report={report} /> : null;
-    case 'fix': return report.findings.length ? <Findings report={report} row="fix" /> : null;
+    case 'fix': return report.findings.length || report.hidden.length ? <Findings report={report} row="fix" /> : null;
   }
 }
 

@@ -33,8 +33,9 @@ correctly. Report it as JSON. Do not fix anything.
 3. Write down for yourself, from the site alone: who is behind it, what it offers, for whom, where, for what
    price, how to get it. Whatever you cannot answer is a likely finding.
 4. If there is research, go through its questions first. Where the site answers “no” or “partly”, check that in the
-   source and make a finding for what is really missing. If `missing` says “People who search this want something else”, that
-   search is not worth a page: make no finding from it, and do not advise to compete for it.
+   source and make a finding for what is really missing, with the `text` of that question in `question`. Searches where
+   people want something else, such as a job, are not in it any more. If one is mentioned all the same, make no finding
+   from it and do not advise to compete for it. Pass takes out what comes only from there.
 5. Go through the checks below. Take the `check` value from this list only.
 6. Merge findings with one cause: ten pages with the same problem are one finding with several places.
 7. Keep the 12 that matter most. Fewer is fine. A good site can have none.
@@ -99,7 +100,8 @@ If a finding is partly `agent` and partly `needs_facts`, call it `needs_facts`.
       "fix": "Say what was measured, against what, and link the source.",
       "fixable_by": "needs_facts",
       "ask": ["Faster than what, and how was it measured?"],
-      "evidence": []
+      "evidence": [],
+      "question": null
     }
   ],
   "questions_to_test": ["Three to five questions a real customer would ask an assistant before choosing this"]
@@ -111,6 +113,7 @@ If a finding is partly `agent` and partly `needs_facts`, call it `needs_facts`.
 - `quote`: at most 200 characters, copied exactly.
 - `evidence`: addresses from the research that show why it matters, at most 3, each with a note of up to 200
   characters. Required for `missing_topic`, otherwise it may be empty.
+- `question`: the question of the research that the finding comes from, exactly as it stands there, or null.
 - `understood`: only what the site itself says. Placeholder text counts as null.
 - `ask`: empty unless `fixable_by` is `needs_facts`.
 - Write in the language that the task names. Quotes stay in the language of the site.

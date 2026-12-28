@@ -9,9 +9,11 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.geo import answers, audits, by_name, olostep
+from app.geo.hidden import DISMISSED, hide, unhide
 from app.geo.questions import NAME, saved, shown_names
-from app.geo.reports import SEVERITIES, State, find_states, latest_check, newest_check
+from app.geo.reports import OPEN, SEVERITIES, State, find_states, latest_check, newest_check
 from app.models import GeoFinding, GeoFix, GeoReport, Site
+from app.versions import lock_site
 
 
 def _fixable(finding: GeoFinding) -> bool:
@@ -61,9 +63,10 @@ async def look(session: AsyncSession, site: Site) -> dict[str, Any]:
     newest = await newest_check(session, site.id)
     scan, checked = await latest_check(session, site)
     review, reviewed = await audits.latest_review(session, site)
-    commits = await audits.commits_of(session, reviewed)
+    (_, live), (_, in_code) = await latest_check(session, site, DISMISSED), await audits.latest_review(session, site, DISMISSED)
+    commits = await audits.commits_of(session, [*reviewed, *in_code])
     audit = await audits.look(session, site)
-    states = await find_states(session, site.id, [*checked, *reviewed])
+    states = await find_states(session, site.id, [*checked, *reviewed, *live, *in_code])
     running = bool(newest and newest.GeoReport.status == "running" and not newest.lost)
     held = bool(audit["run"] and audit["run"]["status"] == audits.RUNNING)
     error = None
@@ -72,6 +75,9 @@ async def look(session: AsyncSession, site: Site) -> dict[str, Any]:
 
     def order(finding: GeoFinding) -> tuple[int, int]:
         return SEVERITIES.index(finding.severity), finding.position
+
+    def linked(finding: GeoFinding) -> list[dict[str, Any]]:
+        return [{**p, "url": audits.file_link(site, commits[finding.report_id], p)} for p in finding.data["places"]]
 
     return {
         "address": site.production_url,
@@ -95,15 +101,39 @@ async def look(session: AsyncSession, site: Site) -> dict[str, Any]:
             "summary": _summary(review, audit),
             "commit": review.commit_sha,
             "left_out": review.data["left_out"],
-            "findings": [
-                _shown(
-                    f, states[f.id],
-                    [{**p, "url": audits.file_link(site, commits[f.report_id], p)} for p in f.data["places"]], held,
-                )
-                for f in sorted(reviewed, key=order)
-            ],
+            "findings": [_shown(f, states[f.id], linked(f), held) for f in sorted(reviewed, key=order)],
         },
+        # Nobody fixes these, whatever becomes of them.
+        "hidden": [
+            _shown(f, states[f.id], f.data["places"] if f in live else linked(f), True) for f in sorted([*in_code, *live], key=order)
+        ],
     }  # fmt: skip
+
+
+# --- What is not relevant -----------------------------------------------------------------
+
+
+async def set_hidden(session: AsyncSession, site: Site, finding_id: uuid.UUID, hidden: bool) -> None:
+    """The owner says that a finding is not relevant, or wants it back. Doing so twice, or in two windows, changes nothing."""
+    await refuse_foreign(session, site, [finding_id])
+    await lock_site(session, site.id)  # it may be sent to an agent, or found again, in this very moment
+    rows = [
+        row for status in (OPEN, DISMISSED)
+        for _, some in (await latest_check(session, site, status), await audits.latest_review(session, site, status)) for row in some
+    ]  # fmt: skip
+    finding = next((row for row in rows if row.id == finding_id), None)
+    if finding is None:
+        message = "The site was checked again since then, and this is not in the list any more"
+        raise HTTPException(status_code=409, detail={"code": "findings_changed", "message": message})
+    if hidden and finding.status == OPEN:
+        state = (await find_states(session, site.id, [finding]))[finding.id]
+        if state.name != "open":
+            message = f"“{finding.data['title']}” is in a request already. Finish with that first"
+            raise HTTPException(status_code=409, detail={"code": "findings_taken", "message": message})
+        finding.status, finding.data = DISMISSED, hide(finding.data)
+    elif not hidden and finding.status == DISMISSED:
+        finding.status, finding.data = OPEN, unhide(finding.data)
+    await session.commit()
 
 
 # --- Sending findings to an agent ---------------------------------------------------------
@@ -125,6 +155,11 @@ async def claim(session: AsyncSession, site: Site, request_id: uuid.UUID, ids: l
     _, checked = await latest_check(session, site)
     _, reviewed = await audits.latest_review(session, site)
     chosen = [f for f in [*checked, *reviewed] if f.id in set(ids)]
+    # Ticked before it was hidden, or in another window.
+    of_site = select(GeoFinding).join(GeoReport).where(GeoReport.site_id == site.id, GeoFinding.id.in_(ids), GeoFinding.status == DISMISSED)
+    if away := await session.scalar(of_site.limit(1)):
+        message = f"“{away.data['title']}” is hidden as not relevant. Choose from the new list"
+        raise HTTPException(status_code=409, detail={"code": "findings_changed", "message": message})
     if len(chosen) != len(set(ids)) or not all(_fixable(f) for f in chosen):
         message = "The site was checked again since then. Choose from the new list"
         raise HTTPException(status_code=409, detail={"code": "findings_changed", "message": message})
