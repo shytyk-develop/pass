@@ -110,7 +110,7 @@ async def test_first_check(client, db, jobs, site, web):  # noqa: F811
     assert await geo(client, site) == {
         "address": URL, "running": False, "opening": [], "left": 0, "error": None, "scan": None, "run": None, "research": None, "review": None,
         "customers": {"country": "", "language": "", "market": "", "known": False, "report_language": "en"}, "warning": None,
-        "google": None, "answers": None, "questions": [], "names": None,
+        "google": None, "answers": None, "questions": [], "names": None, "hidden": [],
         "olostep": {"ready": False, "problem": None, "secret": "OLOSTEP_API_KEY", "audit_credits": 100, "answers_credits": 0},
     }  # fmt: skip
     assert not jobs  # looking checks nothing

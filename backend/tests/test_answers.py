@@ -813,8 +813,9 @@ async def test_words_of_strangers_stay_text(client, github, jobs, asked):  # noq
     got = (await geo(client, asked))["answers"]
     assert first["similar"] and got["total"] == {"cited": 0, "named": 1, "of": 6}  # a hint counts for nothing, and neither does a lie
     file = (await client.get(f"/sites/{asked}/geo/report.md")).text
-    assert "<script" not in file.replace("\\<script", "") and "\n> \\- one" in file and "\n> \\# \\[x\\](https\\:" in file
-    assert "https://evil.example" not in file and "similar name" in file
+    # What they wrote is only in the JSON. The file for reading says what came of it.
+    assert "alert" not in file and "//evil.example" not in file and "www" not in file and f"| 1 | {LUNCH} | Not mentioned, similar name |" in file
+    assert "Similar name: it is in the answer" in file
 
 
 # --- Questions of the owner ---------------------------------------------------------------
@@ -905,7 +906,8 @@ async def test_being_known_by_name_is_counted_apart(client, github, jobs, asked)
     assert got["total"] == {"cited": 0, "named": 1, "of": 6} and got["by_name"] == {"cited": 1, "named": 0, "of": 3}
     assert got["compared"]["now"] == got["total"] and [q["by_name"] for q in got["questions"]] == [False, False, True]
     file = (await client.get(f"/sites/{asked}/geo/report.md")).text
-    assert "Cited in 0 of 6 answers" in file and "Found by name, counted apart: cited in 1 of 3, named in 0, 1 to check." in file and "### By name: Who is" in file
+    assert "AI answers: cited in 0 of 6, named" in file and "AI answers by its name, counted apart: cited in 1 of 3, named in 0, 1 to check." in file
+    assert "|  | By name: Who is cafe.example.dev? | Cited | Not mentioned | Repeats your address |" in file
 
 
 # --- Which sites the answers cite ---------------------------------------------------------
@@ -1095,7 +1097,7 @@ async def test_the_numbers_of_the_questions(client, github, db, jobs, asked):  #
     got = await measure(client, github, jobs, asked, chatgpt=[said(q1), said(price, sources=[link("https://mill.example/")])])
     assert [(q["number"], q["text"], q["by_name"]) for q in got["questions"]] == [(1, LUNCH, False), (2, PRICE, False), (None, "Who is cafe.example.dev?", True)]
     text = (await client.get(f"/sites/{asked}/geo/report.md")).text
-    assert text.index(f"### 1. {LUNCH}") < text.index(f"### 2. {PRICE}") < text.index("### By name: Who is") and "| mill.example | Other | 1 of 2 | 2 |" in text
+    assert text.index(f"| 1 | {LUNCH} |") < text.index(f"| 2 | {PRICE} |") < text.index("|  | By name: Who is") and "| mill.example | Other | 1 of 2 | 2 |" in text
 
 
 async def test_an_older_report_opens(client, github, db, jobs, asked):  # noqa: F811
@@ -1157,7 +1159,7 @@ async def test_a_person_that_the_answer_links_to_elsewhere(client, github, db, j
     whole = (await client.get(f"/sites/{asked}/geo/answers")).json()
     assert next(c for c in whole if c["question"] == "q1" and c["engine"] == "aimode")["status"] == "named"
     file = (await client.get(f"/sites/{asked}/geo/report.md")).text
-    assert "**Google AI Mode: Named** · as Jan Voorbeeld" in file and "confirmed: Jan Voorbeeld." in file and "named without a link to the site in 1." in file
+    assert "| Named as Jan Voorbeeld |" in file and "confirmed: Jan Voorbeeld." in file and "named without a link to the site in 1." in file
 
     # And back again: the owner says that this is somebody else. Then it is no hint either.
     got = (await confirm(client, asked, "Café Lumo")).json()["answers"]
@@ -1220,7 +1222,7 @@ async def test_a_title_is_not_the_answer(client, github, jobs, asked):  # noqa: 
         said(q1, sources=[link(PROFILE, title="Jan Voorbeeld")]), said(q2, names=[], similar=True, hidden=1),
     ])  # fmt: skip
     assert got["total"] == {"cited": 0, "named": 0, "of": 2} and [cell(got, q)["similar"] for q in ("q1", "q2")] == [False, True]
-    assert "A source without an address has your name or a similar one." in (await client.get(f"/sites/{asked}/geo/report.md")).text
+    assert "or in the title of a source without an address. Check whether it is you." in (await client.get(f"/sites/{asked}/geo/report.md")).text
 
 
 async def test_a_name_that_the_question_has_already(client, github, jobs, asked):  # noqa: F811
@@ -1239,8 +1241,9 @@ async def test_a_name_that_the_question_has_already(client, github, jobs, asked)
     assert [(c["status"], c["repeats"], c["names"]) for c in cells] == [("absent", "name", []), ("named", None, ["Café Lumo"]), ("absent", None, [])]
     assert got["by_name"] == {"cited": 0, "named": 1, "of": 3} and got["total"] == {"cited": 0, "named": 0, "of": 3}
     file = (await client.get(f"/sites/{asked}/geo/report.md")).text
-    assert "Found by name, counted apart: cited in 0 of 3, named in 1, 1 to check." in file and "**Google AI Overview: Repeats your name**" in file
-    assert "The question already has your name. Read the answer to see whether it knows you." in file
+    assert "by its name, counted apart: cited in 0 of 3, named in 1, 1 to check." in file
+    assert "|  | By name: Who is Jan Voorbeeld? | Repeats your name | Named as Café Lumo | Not mentioned |" in file
+    assert "Repeats your name: the question already has it. Read the answer to see whether it knows you." in file
 
 
 @pytest.mark.parametrize("question, has_it", [
@@ -1256,8 +1259,8 @@ async def test_an_address_that_the_question_has_already(client, github, jobs, as
     assert [(c["status"], c["repeats"]) for c in cells] == [("cited", None), ("absent", "address") if has_it else ("named", None), ("absent", None)]
     assert got["total"] == {"cited": 1, "named": 0 if has_it else 1, "of": 3} and not any(c["unsure"] or c["similar"] for c in cells)
     file = (await client.get(f"/sites/{asked}/geo/report.md")).text
-    assert ("named without a link to the site in 0, 1 to check." in file) == ("**Google AI Mode: Repeats your address**" in file) == has_it
-    assert ("The question already has your address. Read the answer to see whether it knows you." in file) == has_it
+    assert ("named without a link to the site in 0, 1 to check." in file) == ("| Repeats your address |" in file) == has_it
+    assert ("Repeats your address: the question already has it. Read the answer to see whether it knows you." in file) == has_it
 
 
 async def test_an_answer_with_the_address_of_the_question_and_a_name(client, github, db, jobs, asked):  # noqa: F811
@@ -1333,7 +1336,7 @@ async def test_an_answer_that_was_cut(client, github, jobs, asked, answer, statu
     now = cell(got)
     assert (now["status"], now["names"], now["unsure"], now["below"]) == (status, names, unsure, status == "named")
     file = (await client.get(f"/sites/{asked}/geo/report.md")).text
-    assert ("Not certain: 1." in file and "Not mentioned** · not certain" in file) == unsure
+    assert ("- Not certain: only the first part" in file) == ("| Not mentioned, not certain" in file) == unsure
 
 
 @pytest.mark.parametrize("names, status, found", [
@@ -1475,7 +1478,7 @@ async def test_download_without_results(client, github, jobs, asked):  # noqa: F
     github.answers[GOOGLE] = googled(search(1) | {"state": "nothing", "looked": 0, "hidden": 0, "site": None, "above": [], "results": []})
     await audit(client, jobs, asked)
     file = (await client.get(f"/sites/{asked}/geo/report.md")).text
-    assert "Google had no results for it" in file and "first 0 results" not in file
+    assert f"| 1 | {LUNCH} | No results |" in file and "first 0" not in file
 
 
 async def test_download(client, github, jobs, asked):  # noqa: F811
@@ -1486,10 +1489,12 @@ async def test_download(client, github, jobs, asked):  # noqa: F811
     await look_again(client, asked)
     await jobs.pop()
     file = (await client.get(f"/sites/{asked}/geo/report.md")).text
-    for part in ("## Google", "The site is at place 4: <https://cafe.example.dev/menu>", "not among the first 9 results", "approximate",
-                 "## AI answers", "Cited in 1 of 6 answers", "proves nothing", "**ChatGPT: Cited** (was: Cited, 20", "Credits taken at Olostep: 27. The limit was 27",
-                 "- Cited: <https://cafe.example.dev/menu> Menu"):  # fmt: skip
+    for part in ("| # | Question | Google | Google AI Overview | Google AI Mode | ChatGPT |", f"| 1 | {LUNCH} | Place 4 | Not mentioned | Not mentioned | Cited |",
+                 f"| 2 | {PRICE} | Not in the first 9, 1 unknown, approximate |", "Google: the site came up for 1 of 2 questions.", "AI answers: cited in 1 of 6,",
+                 "proves nothing", "- Unknown: a result without an address", "- Approximate: "):  # fmt: skip
         assert part in file, part
+    # These are only in the JSON.
+    assert "An answer to" not in file and "bean.example/lunch" not in file.split("## Questions of customers")[1].split("## Competitors")[0]
     assert "these are not the local results" not in file
     whole = (await client.get(f"/sites/{asked}/geo/report.json")).json()
     assert whole["google"]["searches"][0]["place"]["position"] == 4 and whole["ai_answers"]["answers"][2]["text"] == f"An answer to {LUNCH}"

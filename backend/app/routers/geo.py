@@ -12,7 +12,7 @@ from app.geo import answers, audits, export, olostep, questions, reports, window
 from app.geo.audit import Customers
 from app.models import GeoReport, User
 from app.providers import CLAUDE
-from app.schemas import GeoAnswers, GeoAnswersStart, GeoAuditStart, GeoKeyIn, GeoNamesIn, GeoOut, GeoQuestionsIn, GeoTextOut
+from app.schemas import GeoAnswers, GeoAnswersStart, GeoAuditStart, GeoHidden, GeoKeyIn, GeoNamesIn, GeoOut, GeoQuestionsIn, GeoTextOut
 from app.sites import own_site
 from app.versions import lock_site, refuse_while_restoring
 
@@ -246,6 +246,21 @@ async def answer_finding(
     """What only the owner knows: one text for each question of the finding, and at least one that is not empty."""
     site = await own_site(session, site_id, user)
     await audits.answer(session, site, finding_id, body.answers)
+    return await window.look(session, site)
+
+
+@router.put("/findings/{finding_id}/hidden", response_model=GeoOut)
+async def hide_finding(
+    site_id: uuid.UUID,
+    finding_id: uuid.UUID,
+    body: GeoHidden,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """The owner says that it is not relevant: no agent gets it, and later checks and audits leave it hidden. Or wants it back.
+    409 if it is in a request, or not in the list any more."""
+    site = await own_site(session, site_id, user)
+    await window.set_hidden(session, site, finding_id, body.hidden)
     return await window.look(session, site)
 
 

@@ -123,7 +123,7 @@ export function Access({ report }: { report: GeoReport }) {
   const { checks, bots, busy } = report;
   return (
     <>
-      {report.loose.length > 0 && <div className="pb-[20px]"><Findings report={report} row="access" /></div>}
+      {!report.audited && (report.loose.length > 0 || report.hidden.length > 0) && <div className="pb-[20px]"><Findings report={report} row="access" /></div>}
       <div className={INDENT}>
         <div className="flex flex-col @min-[520px]/dock:flex-row gap-[20px] @min-[520px]/dock:gap-[32px] @min-[520px]/dock:items-center">
           <Ring states={checks.map((c) => (!c.seen ? 'none' : c.status === 'passed' ? 'ok' : 'warn'))} />

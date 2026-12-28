@@ -334,6 +334,10 @@ class GeoAuditStart(Choice, GeoCustomers):
 Answer = Annotated[str, Field(max_length=500), AfterValidator(line)]
 
 
+class GeoHidden(BaseModel):
+    hidden: bool
+
+
 class GeoAnswers(BaseModel):
     answers: list[Answer] = Field(min_length=1, max_length=5)
 
@@ -417,6 +421,7 @@ class GeoNameOut(BaseModel):
     status: Literal["found", "not_found", "other"]
     note: str
     url: str | None
+    source: str  # who says so: “google” if it was asked for the name, or else the provider whose agent has looked
 
 
 class GeoSourceOut(BaseModel):
@@ -466,10 +471,17 @@ class GeoPhraseOut(BaseModel):
     on_site: bool  # Pass has looked in the whole text of the site
 
 
+class GeoListingHowOut(BaseModel):
+    kind: Literal["profile", "listing"]
+    what: str
+    url: str  # the page that says so, and that was opened
+
+
 class GeoListingOut(BaseModel):
     name: str
     url: str
     why: str
+    how: GeoListingHowOut | None = None  # what one can have there. None: an older research, which did not look
 
 
 class GeoResearchOut(BaseModel):
@@ -713,6 +725,7 @@ class GeoOut(BaseModel):
     questions: list[GeoAskedOut]  # of these customers; empty: nobody has written any yet
     names: GeoNamesOut | None  # of these customers too; None: nobody has said yet who they are
     answers: GeoAnswersOut | None
+    hidden: list[GeoFindingOut]  # what the owner has called not relevant, as far as it is still there
 
 
 class UserOut(BaseModel):

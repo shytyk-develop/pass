@@ -13,6 +13,7 @@ const color = (s: Search) => (s.place ? 'text-ok' : s.state === 'failed' ? 'text
 /** Where the site stands for one question, and who is above it. */
 export function InGoogle({ s, when }: { s: Search; /** For whoever sees it apart from the others. */ when?: string }) {
   const others = s.place ? 'Above you' : 'Instead';
+  const unknown = !!s.hidden && !s.place;
   return (
     <div className="flex flex-col gap-[8px] text-[13px] leading-[20px]">
       <p className="flex flex-wrap items-baseline gap-x-[8px]">
@@ -28,8 +29,8 @@ export function InGoogle({ s, when }: { s: Search; /** For whoever sees it apart
           {s.above.length > ABOVE && <span className="text-subtle">+{s.above.length - ABOVE}</span>}
         </p>
       )}
-      {(s.approximate || !!s.hidden) && (
-        <p className="text-subtle">{[s.approximate && 'Approximate: Olostep couldn’t search from your customers’ country', !!s.hidden && s.hidden + (s.hidden === 1 ? ' result' : ' results') + ' had no address, so your site may be among them'].filter(Boolean).join('. ')}</p>
+      {(s.approximate || unknown) && (
+        <p className="text-subtle">{[s.approximate && 'Approximate: Olostep couldn’t search from your customers’ country', unknown && s.hidden + (s.hidden === 1 ? ' result' : ' results') + ' had no address, so your site may be among them'].filter(Boolean).join('. ')}</p>
       )}
     </div>
   );

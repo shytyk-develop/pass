@@ -151,6 +151,7 @@ export type ApiGeo = {
   /** What these customers would ask. Empty: nobody has written any yet. */ questions: ApiQuestion[];
   /** What the site goes by. Not `confirmed`: an agent suggests it, and it counts for nothing. null: there are no customers yet. An older server does not say. */ names?: { names: string[]; confirmed: boolean } | null;
   /** The latest look at what AI assistants answer. */ answers: ApiAnswers | null;
+  /** What the owner has called not relevant. An older server knows nothing of it. */ hidden?: ApiGeoFinding[];
 };
 /** `query`: what is searched for in Google. */
 export type ApiQuestion = { id: string; text: string; query: string; /** It asks for the site by its name, and is counted apart. */ by_name: boolean };
@@ -217,7 +218,7 @@ export type ApiGeoResearch = {
   /** Who was asked: ids of providers, and `google` for Google's own results. */ sources: string[];
   made_at: string; run_url: string | null; country: string; language: string; market_said: string; summary: string;
   market: { offer: string | null; customers: string | null; place: string | null; language: string };
-  /** Null: the log of the searches does not bear out what was said. */ found_by_name: { status: 'found' | 'not_found' | 'other'; note: string; url: string | null } | null;
+  /** Null: the log of the searches does not bear out what was said. */ found_by_name: { status: 'found' | 'not_found' | 'other'; note: string; url: string | null; /** `google`, or the provider whose agent has looked. An older server does not say. */ source?: string } | null;
   questions: {
     text: string; intent: string; searches: string[]; site_answers: 'yes' | 'partly' | 'no'; missing: string | null; /** The site itself came up. */ site_in_results: boolean;
     /** People who search this want something else than the site offers. */ other_wish: boolean;
@@ -229,7 +230,10 @@ export type ApiGeoResearch = {
   site_in_results: number;
   competitors: { name: string; url: string; strengths: { text: string; url: string }[]; opened: boolean }[];
   phrases: { text: string; seen_at: string[]; on_site: boolean }[];
-  places_to_be_listed: { name: string; url: string; why: string }[];
+  places_to_be_listed: {
+    name: string; url: string; why: string;
+    /** What one can have there, and the page that says so. An older research or server does not say. */ how?: { kind: 'profile' | 'listing'; what: string; url: string } | null;
+  }[];
   searches: number; queries: number; pages: number;
   /** What the workflow itself has to say about how much was done. */
   note: string | null;
@@ -294,5 +298,7 @@ export const client = {
   retryAnswers: (siteId: string, credits: number) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/answers/retry', { method: 'POST', body: JSON.stringify({ credits }) }),
   stopAnswers: (siteId: string) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/answers/stop', { method: 'POST' }),
   answerFinding: (siteId: string, id: string, answers: string[]) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/findings/' + encodeURIComponent(id) + '/answers', { method: 'PUT', body: JSON.stringify({ answers }) }),
+  /** It is not relevant, or it is after all. */
+  hideFinding: (siteId: string, id: string, hidden: boolean) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/findings/' + encodeURIComponent(id) + '/hidden', { method: 'PUT', body: JSON.stringify({ hidden }) }),
   getChanges: (id: string) => call<ApiFileChange[]>('/requests/' + encodeURIComponent(id) + '/changes'),
 };

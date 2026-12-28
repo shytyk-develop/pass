@@ -288,8 +288,9 @@ class GeoFinding(Base):
     # title, places, why, fix, fixable_by, ask and evidence, as in app/geo/report.schema.json. A place that a
     # scan has found has a `url` instead of a `file`.
     data: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
-    # open, fixed or dismissed. That it is in a draft is not kept here: it follows from the requests that
-    # fix it, so it can't get stuck.
+    # open; fixed; gone: another try of the same audit does not find it; dismissed: the owner has called it not
+    # relevant, and `data` has in `seen` what they saw, app/geo/hidden.py. That it is in a draft is not kept
+    # here: it follows from the requests that fix it, so it can't get stuck.
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="open", server_default="open"
     )

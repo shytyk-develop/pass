@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.geo.addresses import is_of
+from app.geo.addresses import asked, is_of
 from app.geo.addresses import read as read_address
 from app.geo.audit_result import WRONG_FILE, Unusable, checked
 from app.models import Site, SiteKey
@@ -209,9 +209,3 @@ def known_google(google: dict[str, Any] | None) -> dict[str, Any]:
     return {"known": {"batches": batches, "google": results}}
 
 
-WORD = re.compile(r"[^\W_]+")
-
-
-def asked(text: str) -> str:
-    """One question, whatever its capital letters, quotes and spaces: `asked` in the workflow."""
-    return " ".join(WORD.findall(text.lower()))

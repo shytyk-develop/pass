@@ -295,7 +295,8 @@
         "required": [
           "name",
           "url",
-          "why"
+          "why",
+          "how"
         ],
         "properties": {
           "name": {
@@ -312,6 +313,35 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 200
+          },
+          "how": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "what",
+              "url"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "profile",
+                  "listing",
+                  "job_ad",
+                  "other"
+                ]
+              },
+              "what": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "url": {
+                "type": "string",
+                "pattern": "^https?://",
+                "maxLength": 1000
+              }
+            }
           }
         }
       }

@@ -6,6 +6,7 @@ import { ago, plural } from '../format';
 import { CLAUDE, keyWord, missing, providerOf, siteKey, sourceName } from '../models';
 import { current, filesOf, hostOf, isPast, isReading, ownOf, readable, ROWS, stepOf, type Act, type RowId } from './acts';
 import { answersView, type Verdict } from './answers';
+import { byName } from './by-name';
 import { checkName } from './checks';
 import type { Derived } from './derive';
 
@@ -48,6 +49,7 @@ export type GeoRow = {
   sources: { url: string; note: string }[];
   /** It can be ticked, or could be if there were not enough already. */ canPick: boolean; picked: boolean; full: boolean;
   /** It is in a draft, and can be given to an agent once more. */ again: boolean;
+  /** The owner can call it not relevant. */ canHide: boolean;
 };
 
 /** What has become of it, as far as it is not open any more. */
@@ -216,17 +218,18 @@ export function geoView(s: WorkspaceState, d: Derived, acts: Act[], shown: numbe
   const every = [...(review?.findings ?? []), ...(scan?.findings ?? [])];
   const free = every.filter((f) => f.can_fix && f.state === 'open');
   const chosen = (s.geoPicked ? free.filter((f) => s.geoPicked?.includes(f.id)) : free).slice(0, MAX_PICKED);
-  const rows = every.map((f): GeoRow & { weight: number } => {
+  const rowOf = (f: ApiGeoFinding): GeoRow & { weight: number } => {
     const [kind, status] = kindOf(f);
     const places = f.places.map((p) => ({ at: p.file ?? place(p.url ?? '', scan?.address ?? ''), url: p.url, quote: p.quote }));
     const more = places.length > 1 ? ' +' + (places.length - 1) : '';
     return {
       id: f.id, title: f.title, kind, status, level: SEVERITY[f.severity], where: !places[0] ? '' : (f.places[0].file ?? 'On the live site') + more, request: f.request_id,
       why: f.why, fix: f.fix, yours: f.fixable_by === 'owner', ask: f.ask, answers: f.answers, places, sources: f.evidence,
-      canPick: f.can_fix && f.state === 'open', picked: chosen.includes(f), full: chosen.length === MAX_PICKED && !chosen.includes(f), again: f.can_fix && f.state === 'draft',
+      canPick: f.can_fix && f.state === 'open', picked: chosen.includes(f), full: chosen.length === MAX_PICKED && !chosen.includes(f), again: f.can_fix && f.state === 'draft', canHide: !!geo.hidden && !busy && f.state === 'open',
       weight: KINDS.indexOf(kind) * 10 + WEIGHT.indexOf(f.severity),
     };
-  }).sort((a, b) => a.weight - b.weight);
+  };
+  const rows = every.map(rowOf).sort((a, b) => a.weight - b.weight);
   const findings = busy ? rows.slice(0, told('fix')) : rows;
   const need = findings.filter((r) => r.kind === 'need').length, ready = findings.filter((r) => r.kind === 'ready').length;
 
@@ -368,6 +371,7 @@ export function geoView(s: WorkspaceState, d: Derived, acts: Act[], shown: numbe
       /** The row that is open while nobody has chosen one. */ auto: active ?? (rows.length && audited ? 'fix' as const : audited ? null : 'access' as const),
       scheme, findings,
       /** Of a check alone: there is no row for them. */ loose: audited || busy ? [] : findings,
+      /** Not relevant, as the owner says. */ hidden: busy ? [] : (geo.hidden ?? []).map(rowOf),
       acts: acts.slice(0, shown), pages: opened, shut,
       checks: checked.map((c, i) => ({ ...c, name: checkName(c.check, c.status === 'passed'), seen: active !== 'access' || !playing || i < told('access') })),
       bots: scan?.bots.map((b) => ({ name: b.name, use: USE[b.use], allowed: b.allowed })) ?? [],
@@ -379,7 +383,7 @@ export function geoView(s: WorkspaceState, d: Derived, acts: Act[], shown: numbe
       /** For the audit itself. */ credits: run?.credits ?? null, now: s.now,
       /** The code is not that of the site. */ foreign: !!geo.warning,
       research: research && {
-        ...research, questions, named, answers: seen.length, competitors: active === 'competitors' && playing ? research.competitors.slice(0, told('competitors')) : research.competitors,
+        ...research, byName: byName(google, research), questions, named, answers: seen.length, competitors: active === 'competitors' && playing ? research.competitors.slice(0, told('competitors')) : research.competitors,
         who: describe({ country: research.country, language: research.language, market: research.market_said }), names: sources.map(nameOf),
       },
       /** Where to look the work up. */ link: run ? run.run_url : research?.run_url ?? review?.run_url ?? null,

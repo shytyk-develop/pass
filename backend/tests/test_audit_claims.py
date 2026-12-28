@@ -224,8 +224,6 @@ async def test_no_local_answer(client, github, jobs, ready):  # noqa: F811
     github.answers[RESEARCH] = told
     got = await audit(client, jobs, ready)
     assert [[w["local"] for w in q["who_answers"]] for q in got["research"]["questions"]] == [[False], []]
-    file = (await client.get(f"/sites/{ready}/geo/report.md")).text
-    assert "No local answer was found. These pages are from elsewhere." in file and "\nNo local answer was found.\n" in file
 
 
 async def test_a_search_of_other_people_is_no_loss(client, github, jobs, ready):  # noqa: F811
@@ -236,8 +234,9 @@ async def test_a_search_of_other_people_is_no_loss(client, github, jobs, ready):
     first = got["research"]["questions"][0]
     assert first["who_answers"] == [] and first["missing"].startswith("People who search this want something else")
     file = (await client.get(f"/sites/{ready}/geo/report.md")).text
-    part = file.split(f"### {first['text']}\n")[1].split("###")[0]
-    assert "they look for a job." in part and "local answer" not in part and "The site" not in part
+    row = next(line for line in file.split("\n") if first["text"] in line)
+    assert row.startswith(f"| 1 | {first['text']} · **People want something else** |") and "Not being there is no loss." in file
+    assert "questions. For 1 of them people want something else." in file
 
 
 # --- 4. One page in several languages -----------------------------------------------------
@@ -288,7 +287,7 @@ async def test_whether_the_code_is_that_of_the_site(github, db, ready):  # noqa:
 async def test_no_findings_about_the_code_of_another_site(client, github, jobs, ready, web):  # noqa: F811
     before = await audit(client, jobs, ready)
     assert before["review"]["findings"] and before["warning"] is None
-    old = of(before)["vague_claims"]["id"]
+    old, old_title = (of(before)["vague_claims"][key] for key in ("id", "title"))
     shop(web, PAGES | {"/": "\n".join(f"A sentence of quite another site, number {n}." for n in range(9))})
     github.plans = [["Research in_progress", "Research success", "Code review skipped", "end"]]
     got = await audit(client, jobs, ready)
@@ -297,7 +296,7 @@ async def test_no_findings_about_the_code_of_another_site(client, github, jobs, 
     assert github.audits[-1]["task"] == "none" and not github.artifacts
     assert (await send(client, ready, "Fix 1 GEO finding", finding_ids=[old])).status_code == 409
     file = (await client.get(f"/sites/{ready}/geo/report.md")).text
-    assert "look like the source of this site" in file and "What is missing on the site" not in file
+    assert "look like the source of this site" in file and old_title not in file
 
 
 # --- 6 and 7. The words of the report -----------------------------------------------------
