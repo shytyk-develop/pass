@@ -12,6 +12,7 @@ from app import jobs as app_jobs
 from app.agent_setup import WORKFLOW
 from app.geo import answers as measured
 from app.geo import answers_job, audit_job
+from app.geo.questions import keep, saved
 from app.models import GeoReport, Site
 from tests.audit_github import ENGINES, GOOGLE, QUESTIONS, RESEARCH, REVIEW, AuditGitHub, asks, said
 from tests.conftest import alembic, create_database, database_url
@@ -23,12 +24,13 @@ from tests.test_sites import ORIGIN, connect, switch_user, two_people  # noqa: F
 pytestmark = pytest.mark.anyio
 
 FILE = ".github/workflows/pass-agent.yml"
-LUNCH, PRICE = "Where can a team have lunch?", "What does a lunch cost?"
+LUNCH, PRICE, WHO = "Where can a team have lunch?", "What does a lunch cost?", "Who is Cafe?"
 WRITTEN = {
     "version": 1, "names": ["Cafe"],
     "questions": [
         {"id": "q1", "text": LUNCH, "query": "team lunch town", "intent": "place", "main": True},
         {"id": "q2", "text": PRICE, "query": "lunch price town", "intent": "price", "main": True},
+        {"id": "q3", "text": WHO, "query": "Cafe", "intent": "name", "main": True},
     ],
 }  # fmt: skip
 
@@ -49,7 +51,7 @@ def lost(number: int, why: str = "olostep_slow") -> dict:
 
 def googled(*searches: dict, **batch) -> dict:
     batch = {"state": "ready", "why": None, "batch": "g-1", "asked_at": "2026-01-01T10:00:00Z", "credits": 2, "seconds": 3} | batch
-    found = list(searches) or [search(1, site={"position": 4, "url": "https://cafe.example.dev/menu"}), search(2, way="near")]
+    found = list(searches) or [search(1, site={"position": 4, "url": "https://cafe.example.dev/menu"}), search(2, way="near"), search(3)]
     return {"version": 1, "country": "NL", "language": "en", "site": "cafe.example.dev", "made_at": "2026-01-01T10:00:09Z", "batch": batch, "near": None, "searches": found}
 
 
@@ -96,7 +98,7 @@ async def audit(client, jobs, site_id: str, **changes) -> dict:  # noqa: F811
     return await geo(client, site_id)
 
 
-async def look_again(client, site_id: str, credits: int = 18):
+async def look_again(client, site_id: str, credits: int = 27):
     return await client.post(f"/sites/{site_id}/geo/answers", json={"credits": credits}, headers=ORIGIN)
 
 
@@ -111,7 +113,7 @@ async def write(client, site_id: str, *questions: tuple):
 
 @pytest.fixture
 async def asked(client, keyed) -> str:
-    """And with two questions."""
+    """And with two questions, and the one about the name."""
     await client.put(f"/sites/{keyed}/geo/questions", json={"questions": []}, headers=ORIGIN)
     from app.db import SessionLocal
 
@@ -140,27 +142,27 @@ async def test_an_audit_with_a_key(client, github, db, jobs, keyed):  # noqa: F8
     assert [(s["id"], s["state"]) for s in got["run"]["steps"]] == [
         ("checks", "done"), ("questions", "done"), ("google", "done"), ("research", "done"), ("review", "done"),
     ]  # fmt: skip
-    assert got["run"]["credits"] == {"limit": 2, "known": 2, "unknown": 0}
+    assert got["run"]["credits"] == {"limit": 3, "known": 2, "unknown": 0}
     assert (got["answers"]["status"], set(table(got).values()), github.ordered) == ("running", {"waiting"}, [])
     (told,) = github.audits
     assert told["questions"] == "" and told["questions_task"] and json.loads(told["olostep"]) == {"country": "NL", "language": "en"}
     assert set(json.loads(told["schemas"])) == {"research", "report", "questions"}
 
-    first, second = got["google"]["searches"]
+    first, second, name = got["google"]["searches"]
     assert (first["text"], first["place"], first["above"]) == (LUNCH, {"position": 4, "url": "https://cafe.example.dev/menu"}, ["bean.example"])
     assert (second["place"], second["approximate"], second["looked"], second["hidden"]) == (None, True, 9, 1)
     assert got["research"]["sources"] == ["claude", "google"]
     assert [q["answers"][0]["source"] for q in got["research"]["questions"]] == ["google", "google"]
     # They are kept with the site.
-    assert [(q["text"], q["query"]) for q in got["questions"]] == [(LUNCH, "team lunch town"), (PRICE, "lunch price town")]
-    assert got["olostep"] | {"secret": ""} == {"ready": True, "problem": None, "secret": "", "audit_credits": 20, "answers_credits": 18}
+    assert [(q["text"], q["query"]) for q in got["questions"]] == [(LUNCH, "team lunch town"), (PRICE, "lunch price town"), (WHO, "Cafe")]
+    assert got["olostep"] | {"secret": ""} == {"ready": True, "problem": None, "secret": "", "audit_credits": 30, "answers_credits": 27}
 
     github.engines = {"chatgpt": [{"answers": [said(WRITTEN["questions"][0], "cited"), said(WRITTEN["questions"][1], "named")]}]}
     await jobs.pop()
     got = await geo(client, keyed)
     assert got["answers"]["status"] == "done" and github.ordered == list(ENGINES)
     assert got["answers"]["total"] == {"cited": 1, "named": 1, "of": 6}
-    assert got["answers"]["credits"] == {"limit": 18, "known": 18, "unknown": 0}
+    assert got["answers"]["credits"] == {"limit": 27, "known": 27, "unknown": 0}
     assert {a["name"] for a in github.artifacts.values()} == set()
     # The texts are not in what is asked every few seconds.
     assert "An answer to" not in json.dumps(got) and "results" not in got["google"]["searches"][0]
@@ -170,7 +172,7 @@ async def test_an_audit_with_a_key(client, github, db, jobs, keyed):  # noqa: F8
     # The next audit does not write them again, and says what it takes.
     got = await audit(client, jobs, keyed)
     assert [s["id"] for s in got["run"]["steps"]] == ["checks", "google", "research", "review"]
-    assert [q["text"] for q in json.loads(github.audits[-1]["questions"])["questions"]] == [LUNCH, PRICE]
+    assert [q["text"] for q in json.loads(github.audits[-1]["questions"])["questions"]] == [LUNCH, PRICE, WHO]
     assert github.audits[-1]["questions_task"] == ""
 
 
@@ -541,9 +543,9 @@ async def test_if_nobody_knows_whether_it_has_started_the_person_decides(client,
     await jobs.pop()
     got = (await geo(client, asked))["answers"]
     assert got["status"] == "failed" and "second time" in got["error"] and github.asked == []
-    assert (got["can_retry"], got["retry_credits"]) == (True, 18)
+    assert (got["can_retry"], got["retry_credits"]) == (True, 27)
     assert (await try_again(client, asked)).json()["detail"]["code"] == "price_changed"  # nobody pays without having seen it
-    assert (await try_again(client, asked, 18)).status_code == 202
+    assert (await try_again(client, asked, 27)).status_code == 202
     await jobs.pop()
     assert (await geo(client, asked))["answers"]["status"] == "done" and github.ordered == list(ENGINES)
 
@@ -564,7 +566,7 @@ async def test_a_run_that_has_begun_after_all_is_taken(client, github, jobs, ask
     for module in ("app.auth", "app.github"):
         monkeypatch.setattr(f"{module}._http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(github), follow_redirects=True))
     monkeypatch.setattr(answers_job, "POLL_INTERVAL", 0)
-    await try_again(client, asked, 18)
+    await try_again(client, asked, 27)
     await jobs.pop()
     assert (await geo(client, asked))["answers"]["status"] == "done"
     assert len(github.asked) == 1 and github.ordered == list(ENGINES)
@@ -591,12 +593,12 @@ async def test_a_changed_workflow_file_stops_it(client, github, jobs, asked):  #
     await look_again(client, asked)
     await jobs.pop()
     got = (await geo(client, asked))["answers"]
-    assert got["status"] == "failed" and "differs from Pass" in got["error"] and got["retry_credits"] == 18 and github.asked == []
+    assert got["status"] == "failed" and "differs from Pass" in got["error"] and got["retry_credits"] == 27 and github.asked == []
 
 
 async def test_what_is_gone_or_unsure_is_not_ordered_again(client, github, jobs, asked):  # noqa: F811
-    q1, q2 = WRITTEN["questions"]
-    gone = {"state": "gone", "why": "olostep_gone", "answers": [{"id": q["id"], "text_asked": q["text"], "state": "gone", "why": "olostep_gone"} for q in (q1, q2)]}
+    q1, q2, _ = WRITTEN["questions"]
+    gone = {"state": "gone", "why": "olostep_gone", "answers": [{"id": q["id"], "text_asked": q["text"], "state": "gone", "why": "olostep_gone"} for q in WRITTEN["questions"]]}
     github.engines = {
         "overview": [{"answers": [{"id": "q1", "text_asked": LUNCH, "state": "not_shown"}, {"id": "q2", "text_asked": PRICE, "state": "failed", "why": "olostep_form"}]}],
         "aimode": [gone],
@@ -605,13 +607,13 @@ async def test_what_is_gone_or_unsure_is_not_ordered_again(client, github, jobs,
     await look_again(client, asked)
     await jobs.pop()
     got = (await geo(client, asked))["answers"]
-    assert table({"answers": got}) == {
+    assert {key: status for key, status in table({"answers": got}).items() if key[0] != "q3"} == {
         ("q1", "overview"): "not_shown", ("q2", "overview"): "failed", ("q1", "aimode"): "failed", ("q2", "aimode"): "failed",
         ("q1", "chatgpt"): "failed", ("q2", "chatgpt"): "failed",
     }  # fmt: skip
     why = {(c["question"], c["engine"]): c["why"] for c in got["answers"]}
     assert "deleted" in why["q1", "aimode"] and "paid for already" in why["q1", "chatgpt"] and why["q1", "overview"] is None
-    assert got["total"] == {"cited": 0, "named": 0, "of": 0} and got["credits"] == {"limit": 18, "known": 12, "unknown": 1}
+    assert got["total"] == {"cited": 0, "named": 0, "of": 0} and got["credits"] == {"limit": 27, "known": 18, "unknown": 1}
     assert not got["can_retry"] and (await try_again(client, asked, 100)).json()["detail"]["code"] == "nothing_to_retry"
 
 
@@ -621,8 +623,8 @@ async def test_one_that_was_never_asked_can_be_asked_alone(client, github, jobs,
     await look_again(client, asked)
     await jobs.pop()
     got = (await geo(client, asked))["answers"]
-    assert (got["can_retry"], got["retry_credits"]) == (True, 6) and "enough credits" in got["engines"][2]["why"]
-    await try_again(client, asked, 6)
+    assert (got["can_retry"], got["retry_credits"]) == (True, 9) and "enough credits" in got["engines"][2]["why"]
+    await try_again(client, asked, 9)
     await jobs.pop()
     assert github.asked[-1]["engines"] == ["chatgpt"] and sorted(github.ordered) == ["aimode", "chatgpt", "chatgpt", "overview"]
     assert (await geo(client, asked))["answers"]["total"]["of"] == 6
@@ -648,7 +650,7 @@ async def test_a_job_without_a_file(client, github, jobs, asked):  # noqa: F811
     await look_again(client, asked)
     await jobs.pop()
     got = (await geo(client, asked))["answers"]
-    assert [e["state"] for e in got["engines"]] == ["failed", "failed", "ready"] and got["retry_credits"] == 6  # only AI Mode
+    assert [e["state"] for e in got["engines"]] == ["failed", "failed", "ready"] and got["retry_credits"] == 9  # only AI Mode
     assert "paid for already" in got["engines"][0]["why"] and got["credits"]["unknown"] == 1
 
 
@@ -675,7 +677,64 @@ async def test_github_never_says_what_became_of_a_job(client, github, jobs, aske
     got = (await geo(client, asked))["answers"]
     assert got["total"]["of"] == 4
     # Never begun: it can be asked. Begun: nobody knows, so it is not paid for again.
-    assert (got["can_retry"], got["retry_credits"]) == ((False, 0) if last else (True, 6))
+    assert (got["can_retry"], got["retry_credits"]) == ((False, 0) if last else (True, 9))
+
+
+def not_yet(github, part: str, times: int = 2):  # noqa: F811
+    """GitHub knows the run already, and says 404 to this part of it so many times."""
+    real, left = github._run_api, [times]
+
+    def late(request, path, body):
+        if path.endswith(part) and path.startswith("actions/") and left[0] and request.method != "POST":
+            left[0] -= 1
+            return httpx.Response(404, json={"message": "Not Found"})
+        return real(request, path, body)
+
+    github._run_api = late
+    return left
+
+
+@pytest.mark.parametrize("part", ["/jobs", "/900", "/901", "/artifacts", "/zip"])
+async def test_github_is_a_little_behind(client, github, jobs, asked, part, clock):  # noqa: F811
+    """The run is there, and its jobs or its files are not yet. That is no end, and no reason to begin and to pay again."""
+    left = not_yet(github, part)
+    got = await audit(client, jobs, asked)
+    assert got["run"]["status"] == "done" and len(github.audits) == 1 and not github.reruns
+    left[0] = 2
+    await jobs.pop()
+    got = await geo(client, asked)
+    assert got["answers"]["status"] == "done" and got["answers"]["total"]["of"] == 6
+    assert len(github.asked) == 1 and github.ordered == list(ENGINES)
+
+
+async def test_the_jobs_never_show_up(client, github, jobs, asked, clock):  # noqa: F811
+    """Then it ends after a while, and what may be ordered is not ordered again."""
+    not_yet(github, "/jobs", 10_000)
+    await look_again(client, asked)
+    await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    assert got["status"] == "failed" and "doesn’t show its jobs yet" in got["error"]
+    assert clock.ahead >= timedelta(minutes=10) and len(github.asked) == 1
+
+
+@pytest.mark.parametrize(("conclusion", "again"), [("success", False), ("startup_failure", True)])
+async def test_a_run_that_is_over_without_a_job(client, github, jobs, asked, conclusion, again):  # noqa: F811
+    real = github._run_api
+
+    def empty(request, path, body):
+        answer = real(request, path, body)
+        if path.endswith("/jobs"):
+            return httpx.Response(200, json={"jobs": []})
+        if path == "actions/runs/900" and request.method == "GET":
+            return httpx.Response(200, json=json.loads(answer.content) | {"status": "completed", "conclusion": conclusion})
+        return answer
+
+    github._run_api = empty
+    github.engines = {name: [None] for name in ENGINES}
+    await look_again(client, asked)
+    await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    assert (got["can_retry"], got["retry_credits"]) == (again, 27 if again else 0)
 
 
 async def test_the_run_was_deleted_on_github(client, github, jobs, asked):  # noqa: F811
@@ -767,25 +826,26 @@ async def test_the_owner_changes_the_questions(client, github, db, jobs, keyed):
     await jobs.pop()
     got = (await write(client, keyed, (PRICE, "lunch price town", "q2"), ("  Do you  cater? ", "catering  town"))).json()
     assert got["questions"] == [
-        {"id": "q1", "text": PRICE, "query": "lunch price town"}, {"id": "q2", "text": "Do you cater?", "query": "catering town"},
+        {"id": "q1", "text": PRICE, "query": "lunch price town", "by_name": False}, {"id": "q2", "text": "Do you cater?", "query": "catering town", "by_name": False},
+        {"id": "q3", "text": WHO, "query": "Cafe", "by_name": True},
     ]  # fmt: skip
     kept = (await db.scalar(select(Site.geo_questions)))[0]
-    assert [q["intent"] for q in kept["questions"]] == ["price", "need"] and kept["names"] == ["Cafe"]
-    assert got["olostep"]["answers_credits"] == 18
+    assert [q["intent"] for q in kept["questions"]] == ["price", "need", "name"] and kept["names"] == ["Cafe"]
+    assert got["olostep"]["answers_credits"] == 27
 
     # Those of other customers are other questions, and going back finds these again.
     github.answers[QUESTIONS] = WRITTEN
     github.answers[GOOGLE] = googled() | {"country": "BE"}
     got = await audit(client, jobs, keyed, country="BE")
-    assert [q["text"] for q in got["questions"]] == [LUNCH, PRICE] and got["run"]["steps"][1]["id"] == "questions"
+    assert [q["text"] for q in got["questions"]] == [LUNCH, PRICE, WHO] and got["run"]["steps"][1]["id"] == "questions"
     await jobs.pop()
     github.answers[GOOGLE] = googled()
     got = await audit(client, jobs, keyed)
-    assert [q["text"] for q in got["questions"]] == [PRICE, "Do you cater?"]
+    assert [q["text"] for q in got["questions"]] == [PRICE, "Do you cater?", WHO]
 
 
 @pytest.mark.parametrize(("questions", "said_so"), [
-    ([(f"Question {n}?", f"word {n}") for n in range(11)], "At most 10"),
+    ([(f"Question {n}?", f"word {n}") for n in range(11)], "At most 9"),
     ([("", "a")], "Question 1 needs a text"), ([("A?", "a"), ("???", "b")], "Question 2 needs a text"), ([("x" * 201, "a")], "up to 200"),
     ([("A?", "")], "short search"), ([("A?", "one two three four five six")], "up to 5 words"), ([("A?", "x" * 81)], "short search"),
     ([("A b?", "a"), ("a  B", "b")], "are the same"), ([("A?", "Tea"), ("B?", "tea")], "are the same"),
@@ -793,7 +853,7 @@ async def test_the_owner_changes_the_questions(client, github, db, jobs, keyed):
 async def test_questions_that_cannot_be_asked(client, asked, questions, said_so):
     refused = await write(client, asked, *questions)
     assert refused.status_code == 422 and said_so in refused.json()["detail"]["message"]
-    assert len((await geo(client, asked))["questions"]) == 2
+    assert len((await geo(client, asked))["questions"]) == 3
 
 
 async def test_no_change_while_an_audit_asks_them(client, github, jobs, asked):  # noqa: F811
@@ -802,11 +862,56 @@ async def test_no_change_while_an_audit_asks_them(client, github, jobs, asked): 
     assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "audit_running")
 
 
+@pytest.mark.parametrize(("language", "names", "text", "query"), [
+    ("en", ["Cafe"], "Who is Cafe?", "Cafe"), ("nl", ["???", "Het Kleine Café"], "Wie is Het Kleine Café?", "Het Kleine Café"),
+    ("ja", [], "Who is cafe.example.dev?", "cafe.example.dev"), ("de", ["Eins zwei drei vier fünf sechs"], "Wer ist Eins zwei drei vier fünf sechs?", "Eins zwei drei vier fünf"),
+])  # fmt: skip
+def test_there_is_always_one_question_by_name(language, names, text, query):
+    """Also in a list from before there were any."""
+    site = Site(production_url="https://www.cafe.example.dev/", country="NL", language=language)
+    old = [q for q in WRITTEN["questions"] if q["intent"] != "name"]
+    keep(site, names, old)
+    assert saved(site)["questions"] == [*old, {"id": "q3", "text": text, "query": query, "intent": "name", "main": True}]
+    # Whoever has written it already does not get it twice. And ten questions stay as they are: there is no room.
+    keep(site, names, [*old, old[0] | {"id": "q3", "text": text.upper(), "query": "x"}])
+    assert [q["intent"] for q in saved(site)["questions"]] == ["place", "price", "name"]
+    keep(site, names, [old[0] | {"text": f"Question {n}", "query": f"word {n}"} for n in range(10)])
+    assert len(saved(site)["questions"]) == 10
+
+
+async def test_the_question_by_name_can_be_changed_but_not_left_out(client, asked):
+    first, second, name = (await geo(client, asked))["questions"]
+    assert name["by_name"] and not first["by_name"]
+    got = (await write(client, asked, ("What is Cafe?", "cafe town", name["id"]), (LUNCH, "team lunch town", first["id"]))).json()
+    assert [(q["text"], q["by_name"]) for q in got["questions"]] == [(LUNCH, False), ("What is Cafe?", True)]
+    got = (await write(client, asked, (LUNCH, "team lunch town", "q1"))).json()
+    assert [(q["text"], q["by_name"]) for q in got["questions"]] == [(LUNCH, False), ("Who is cafe.example.dev?", True)]
+    assert (await write(client, asked, *((f"Question {n}?", f"word {n}") for n in range(9)))).status_code == 200
+    assert len((await geo(client, asked))["questions"]) == 10
+    # Without the others it does not stand there alone.
+    assert (await write(client, asked, ("Who?", "who", "q10"))).json()["questions"] == []
+
+
+async def test_being_known_by_name_is_counted_apart(client, github, jobs, asked):  # noqa: F811
+    q1, q2, _ = WRITTEN["questions"]
+    who = {"id": "q3", "text": "Who is cafe.example.dev?"}
+    github.engines = {"overview": [{"answers": [said(q1), said(q2), said(who, "cited")]}] * 2, "chatgpt": [{"answers": [said(q1, "named"), said(q2), said(who, "named")]}] * 2}
+    await look_again(client, asked)
+    await jobs.pop()
+    await look_again(client, asked)
+    await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    assert got["total"] == {"cited": 0, "named": 1, "of": 6} and got["by_name"] == {"cited": 1, "named": 1, "of": 3}
+    assert got["compared"]["now"] == got["total"] and [q["by_name"] for q in got["questions"]] == [False, False, True]
+    file = (await client.get(f"/sites/{asked}/geo/report.md")).text
+    assert "Cited in 0 of 6 answers" in file and "Found by name, counted apart: cited in 1 of 3, named in 1." in file and "### By name: Who is" in file
+
+
 # --- Then and now -------------------------------------------------------------------------
 
 
 async def test_then_and_now(client, github, db, jobs, asked):  # noqa: F811
-    q1, q2 = WRITTEN["questions"]
+    q1, q2, _ = WRITTEN["questions"]
     github.engines = {
         "overview": [{"answers": [said(q1, "cited"), {"id": "q2", "text_asked": PRICE, "state": "not_shown"}]}, {"answers": [said(q1), said(q2, "cited")]}],
         "aimode": [{"answers": [said(q1, "named"), said(q2)]}, {"state": "failed", "why": "olostep_failed", "answers": []}],
@@ -830,7 +935,7 @@ async def test_then_and_now(client, github, db, jobs, asked):  # noqa: F811
     await look_again(client, asked)
     await jobs.pop()
     got = (await geo(client, asked))["answers"]
-    before = {(c["question"], c["engine"]): c["before"] and c["before"]["status"] for c in got["answers"]}
+    before = {(c["question"], c["engine"]): c["before"] and c["before"]["status"] for c in got["answers"] if c["question"] != "q3"}
     assert before == {
         ("q1", "overview"): "absent", ("q1", "aimode"): "named", ("q1", "chatgpt"): "absent",
         ("q2", "overview"): None, ("q2", "aimode"): None, ("q2", "chatgpt"): None,
@@ -846,7 +951,7 @@ async def test_then_and_now(client, github, db, jobs, asked):  # noqa: F811
 
 
 async def test_the_price_that_was_seen_is_the_most_that_is_paid(client, github, jobs, asked):  # noqa: F811
-    refused = await look_again(client, asked, credits=9)
+    refused = await look_again(client, asked, credits=18)
     assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "price_changed") and not jobs
     await write(client, asked)
     refused = await look_again(client, asked)
@@ -861,7 +966,7 @@ async def test_download_without_results(client, github, jobs, asked):  # noqa: F
 
 
 async def test_download(client, github, jobs, asked):  # noqa: F811
-    q1, q2 = WRITTEN["questions"]
+    q1, q2, _ = WRITTEN["questions"]
     github.engines = {"chatgpt": [{"answers": [said(q1, "cited"), said(q2)]}] * 2}
     await audit(client, jobs, asked)
     await jobs.pop()
@@ -869,7 +974,7 @@ async def test_download(client, github, jobs, asked):  # noqa: F811
     await jobs.pop()
     file = (await client.get(f"/sites/{asked}/geo/report.md")).text
     for part in ("## Google", "The site is at place 4: <https://cafe.example.dev/menu>", "not among the first 9 results", "approximate",
-                 "## AI answers", "Cited in 1 of 6 answers", "proves nothing", "**ChatGPT: Cited** (was: Cited, 20", "Credits taken at Olostep: 18. The limit was 18",
+                 "## AI answers", "Cited in 1 of 6 answers", "proves nothing", "**ChatGPT: Cited** (was: Cited, 20", "Credits taken at Olostep: 27. The limit was 27",
                  "- Cited: <https://cafe.example.dev/menu> Menu"):  # fmt: skip
         assert part in file, part
     assert "these are not the local results" not in file

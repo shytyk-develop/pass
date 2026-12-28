@@ -10,6 +10,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 import httpx
@@ -313,13 +314,28 @@ def _telling(jobs: list[dict[str, Any]]) -> dict[str, Any] | None:
     return next(asked, None) or next((j for j in jobs if j["conclusion"] == "failure"), None)
 
 
+LOG_TRIES = 3
+
+
+async def when_there(ask: Callable[[], Awaitable[Any]], pause: Callable[[], Awaitable[None]]) -> Any:
+    """The jobs and the log of a run that has just ended may take a moment to show up. What they say is worth the wait:
+    without it nobody knows that a key was refused."""
+    for attempt in range(1, LOG_TRIES + 1):
+        try:
+            return await ask()
+        except GitHubError as exc:
+            if exc.status != 404 or attempt == LOG_TRIES:
+                raise
+        await pause()
+
+
 async def why_failed(
-    gh: GitHubClient, result: dict[str, Any], run: AgentRun, auth: str
+    gh: GitHubClient, result: dict[str, Any], run: AgentRun, auth: str, pause: Callable[[], Awaitable[None]]
 ) -> RunFailed:
     """The reason of a finished run that did not succeed, as far as GitHub knows it."""
     conclusion = result["conclusion"]
     try:
-        jobs = await gh.list_run_jobs(result["id"])
+        jobs = await when_there(lambda: gh.list_run_jobs(result["id"]), pause)
         if conclusion == "timed_out" or (
             conclusion == "cancelled"
             and any(duration(job) >= TIME_LIMIT - TIME_LIMIT_SLACK for job in jobs)
@@ -332,7 +348,7 @@ async def why_failed(
             return RunFailed("The run was cancelled on GitHub")
         job = _telling(jobs)
         reason = (
-            reason_in(await gh.job_log(job["id"]), run, auth) if job else explain("", run, auth)
+            reason_in(await when_there(lambda: gh.job_log(job["id"]), pause), run, auth) if job else explain("", run, auth)
         )
         return RunFailed(reason.text, reason.key_problem)
     except (GitHubError, AuthError, httpx.HTTPError) as exc:

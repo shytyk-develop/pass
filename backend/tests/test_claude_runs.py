@@ -345,6 +345,25 @@ async def test_cancelled_and_too_long(client, github, jobs, site, conclusion, mi
     assert data["status"] == "failed" and words in data["events"][-1]["text"]
 
 
+@pytest.mark.parametrize("part", ["actions/runs/", "/jobs", "/logs"])
+async def test_github_is_a_little_behind(client, github, jobs, site, part):
+    """It has begun the run, or ended it, and does not show all of it yet. The reason is worth a moment."""
+    github.run_states, github.log = ["in_progress", "failure"], f"{STAMP}pass-reason: secret_found"
+    real, left = github._run_api, [2]
+
+    def late(request, path, body):
+        if (path.startswith(part) and path.count("/") == 2 or path.endswith(part)) and left[0] and request.method == "GET":
+            left[0] -= 1
+            return httpx.Response(404, json={"message": "Not Found"})
+        return real(request, path, body)
+
+    github._run_api = late
+    request_id = await send(client, site)
+    await jobs.pop()
+    assert "contained a secret" in (await look(client, request_id))["events"][-1]["text"]
+    assert len(github.dispatches) == 1 and left == [0]
+
+
 async def test_unreadable_log_is_no_reason(client, github, jobs, site):
     github.run_states, github.log_status = ["failure"], 410
     request_id = await send(client, site)

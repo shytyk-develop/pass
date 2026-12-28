@@ -10,6 +10,7 @@ from app.agent_setup import VERSIONS, WORKFLOW, fingerprint
 from app.geo.audit import Customers, olostep_inputs, research_task, review_task, schema, schemas
 from app.geo.audit_result import OTHER_WISH, read_research
 from app.geo.pages import PageText
+from app.geo.questions import read_questions
 from app.providers import CLAUDE as PROVIDER
 from app.reference import TASK_BYTES, size
 from tests import fake_claude
@@ -264,7 +265,9 @@ def test_the_real_claude_code_gives_it_no_tool(writer, tmp_path):
     writer.leave(log)
     done = writer.run("Pack the questions")
     assert done.returncode == 0, done.stdout + done.stderr
-    assert json.loads((writer.temp / "questions.json").read_text())["questions"] == [{"id": "q1"} | answer["questions"][0]]
+    assert json.loads((writer.temp / "questions.json").read_text())["questions"] == [
+        {"id": "q1"} | answer["questions"][0], {"id": "q2"} | answer["by_name"] | {"intent": "name", "main": True},
+    ]  # fmt: skip
 
 
 def test_each_question_once(writer):
@@ -282,6 +285,28 @@ def test_each_question_once(writer):
     kept = json.loads((writer.temp / "questions.json").read_text())
     assert [(k["id"], k["text"]) for k in kept["questions"]] == [("q1", "Where?"), ("q2", "Weddings?"), ("q3", "How much?")]
     assert kept["names"] == ["Bean"]
+
+
+def test_the_question_by_name_comes_last_and_only_once(writer):
+    some = [{"text": f"Question {n}?", "query": f"word {n}", "intent": "need", "main": True} for n in range(8)]
+    same = {"text": "who is BEAN", "query": "bean cafe", "intent": "need", "main": True}
+    log = Log(["StructuredOutput"])
+    log.end({"version": 1, "names": ["Bean"], "by_name": {"text": "Who is Bean?", "query": "Bean"}, "questions": [same, *some, *[q | {"text": q["text"] + " b", "query": q["query"] + " b"} for q in some]]})
+    writer.leave(log)
+    assert writer.run("Pack the questions").returncode == 0
+    kept = json.loads((writer.temp / "questions.json").read_text())
+    assert len(kept["questions"]) == 10 and "by_name" not in kept
+    assert kept["questions"][-1] == {"id": "q10", "text": "Who is Bean?", "query": "Bean", "intent": "name", "main": True}
+    assert [q["intent"] for q in kept["questions"]].count("name") == 1 and same["query"] not in json.dumps(kept)
+    assert read_questions(kept) == kept
+
+
+def test_the_research_does_not_get_the_question_by_name(searcher):
+    name = {"id": "q3", "text": "Who is Bean?", "query": "Bean", "intent": "name", "main": True}
+    task = give(searcher, QUESTIONS=json.dumps(QUESTIONS | {"questions": [*QUESTIONS["questions"], name]}))
+    assert QUESTIONS["questions"][1]["text"] in task and "Who is Bean?" not in task
+    # It is not one that the site’s customers ask, so alone it is nothing to go by.
+    assert "<questions-" not in give(searcher, QUESTIONS=json.dumps(QUESTIONS | {"questions": [name]}))
 
 
 @pytest.mark.parametrize("tools, questions, reason", [(["StructuredOutput"], [], "no_questions"), (["StructuredOutput", "Read"], [{}], "wrong_tools")])
@@ -491,6 +516,7 @@ def test_the_agents_are_told_about_other_people():
     # The workflow, Pass and both agents have to mean the same words.
     assert said in skills["geo-research"] and said in skills["geo-audit"] and f'contains("{said}")' in WORKFLOW and said == OTHER_WISH
     assert "the one who chooses and pays" in skills["geo-questions"]
+    assert "a good answer has to name somebody" in skills["geo-questions"] and "wages" in skills["geo-questions"]
 
 
 def test_a_thin_research_with_google_says_so(searcher):

@@ -140,7 +140,7 @@ def read_google(found: dict[str, Any], questions: Sequence[dict[str, Any]], addr
             continue
         if (place := one.pop("site", None)) and not is_own(place["url"], address):
             place = None
-        searches.append({**one, "text": question["text"], **({} if one["state"] == "failed" else {"place": place})})
+        searches.append({**one, "text": question["text"], "by_name": question.get("intent") == "name", **({} if one["state"] == "failed" else {"place": place})})
     return {
         "made_at": when(found["made_at"]) or datetime.now(timezone.utc).isoformat(), "country": country, "language": language,
         "batches": {way: _batch(found[way]) for way in ("batch", "near") if found[way]}, "searches": searches,

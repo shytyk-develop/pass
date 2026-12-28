@@ -7,7 +7,8 @@ description: Writes the questions that customers of a site ask before they choos
 
 You get the public text of a site, its address, the country and language of its customers and, if the owner has said it,
 the market. Write what these customers would ask Google or an AI assistant before they choose somebody. A program then asks
-exactly these questions, and shows whether this site is named.
+exactly these questions, and shows whether this site is named. So only questions whose answer names somebody are of use, and
+one more that asks for the site itself.
 
 ## Limits
 
@@ -21,22 +22,32 @@ exactly these questions, and shows whether this site is named.
 1. Find the main offer: what the home page, its title and the menu put first, and for whom and where.
    `customers.market` is the owner’s own word on it and comes before what the site says more widely. What appears once,
    as one example among others, is not the main offer.
-2. Write up to 10 questions, the most important first. 8 good ones are better than 10. By need, by place, by price, by
+2. Write up to 9 questions, the most important first. 7 good ones are better than 9. By need, by place, by price, by
    comparison, by occasion: not five wordings of one question.
-3. Ask as a customer who has never heard of this site. Without its name, its address, or a word that only this site uses.
-   A question that names the site would only show that it knows itself.
-4. In the language of the customers, in whole sentences as people say them, up to 200 characters. If the place matters, it
+3. **A good answer has to name somebody.** Before you give a question, answer it in your head: if a full and helpful
+   answer needs no site, no firm and no person, leave the question out. So nothing about wages or careers, no “which is better,
+   A or B” about materials, tools or methods, no definitions, no “how does it work” and no “how do I do it myself”.
+   “What does a bicycle mechanic earn?”, “Is a chain or a belt better?” and “What is a gear hub?” name nobody. “Who repairs a
+   belt drive in Ghent?” does. A comparison compares those who offer it: “Which bicycle repair shops in Ghent are good?”. Ask
+   for a price in the same way, with the place and with whom: “Which repair shop in Ghent has fixed prices?” is better
+   than “What does a new chain cost?”.
+4. Ask as a customer who has never heard of this site. Without its name, its address, or a word that only this site uses.
+   That is what `by_name` is for.
+5. In the language of the customers, in whole sentences as people say them, up to 200 characters. If the place matters, it
    is in the question: an assistant does not know where the customer is.
-5. Every question is about the main offer. At most one may be about something that the site only mentions, and it has
+6. Every question is about the main offer. At most one may be about something that the site only mentions, and it has
    `main: false`.
-6. Give each a `query`: the same wish as people type it into Google, 1 to 5 words, in the same language, with the town or
-   region where it matters. “What does it cost to have a bicycle repaired in Ghent?” becomes `fietsreparatie Gent prijs`. No
+7. Give each a `query`: the same wish as people type it into Google, 1 to 5 words, in the same language, with the town or
+   region where it matters. “Which repair shop in Ghent has fixed prices?” becomes `fietsreparatie Gent prijs`. No
    two questions have the same one.
    Write it as the one who chooses and pays, and never as somebody who looks for work, wants to learn the trade or sells
    the same. The name of a trade with a town is often what people type to find a job: `python developer Gent` brings job offers
    and nobody to hire. Write what is wanted or bought: `webapplicatie laten maken Gent`. Before you give a query, ask yourself
    which pages it would bring. If those are job offers, courses or definitions, write another one.
-7. If the text does not say what the site offers, give an empty list. Do not guess.
+8. `by_name` is always there, and it is only one: “Who is …?” about a person or a firm, “What is …?” about a product, a place or
+   an event, with the name as the site itself writes it and in the language of the customers. No word about what it
+   offers or where it is: the answer should show whether it is known. Its `query` is the name alone, up to 5 words.
+9. If the text does not say what the site offers, give an empty list of `questions`. Do not guess.
 
 ## The list
 
@@ -44,8 +55,9 @@ exactly these questions, and shows whether this site is named.
 {
   "version": 1,
   "names": ["Example Cycles"],
+  "by_name": { "text": "Wie is Example Cycles?", "query": "Example Cycles" },
   "questions": [
-    { "text": "Wat kost het om een fiets te laten repareren in Gent?", "query": "fietsreparatie Gent prijs", "intent": "price", "main": true }
+    { "text": "Welke fietsenmaker in Gent heeft vaste prijzen?", "query": "fietsreparatie Gent prijs", "intent": "price", "main": true }
   ]
 }
 ```

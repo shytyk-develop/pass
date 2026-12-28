@@ -561,20 +561,23 @@ jobs:
           LONGEST: "470"
         run: bash -ec "$TELL_WHY"
 
-      # Each question and each search once, and one question at most about what the site only mentions.
+      # Each question and each search once, and one question at most about what the site only mentions. The one that asks for
+      # the site by its name comes last and is marked: it is counted apart from the others.
       - name: Pack the questions
         id: pack
         env:
           TOOLS: StructuredOutput
         run: |
           bash -ec "$READ_ANSWER"
-          jq -c "$RULES"'
-            (reduce .questions[] as $q ({texts: [], queries: [], aside: false, kept: []};
+          jq -nc --slurpfile answer "$RUNNER_TEMP/pass-answer.json" "$RULES"'
+            ($answer[0].by_name | objects | select((.text | asked) != "" and (.query | asked) != "") | . + {intent: "name", main: true}) // null | . as $name
+            | $answer[0]
+            | (reduce .questions[] as $q ({texts: [$name.text // "" | asked], queries: [$name.query // "" | asked], aside: false, kept: []};
               ($q.text | asked) as $text | ($q.query | asked) as $query
               | if $text == "" or $query == "" or IN($text; .texts[]) or IN($query; .queries[]) or (.aside and ($q.main | not)) then .
                 else .texts += [$text] | .queries += [$query] | .aside = (.aside or ($q.main | not)) | .kept += [$q] end)) as $all
-            | {version: 1, names, questions: [$all.kept[:10] | to_entries[] | {id: "q\(.key + 1)"} + .value]}
-          ' "$RUNNER_TEMP/pass-answer.json" > "$RUNNER_TEMP/questions.json"
+            | {version: 1, names, questions: (if $all.kept == [] then [] else [$all.kept[:9] + [$name | objects] | to_entries[] | {id: "q\(.key + 1)"} + .value] end)}
+          ' > "$RUNNER_TEMP/questions.json"
           jq -r '"Questions: \(.questions | length)"' "$RUNNER_TEMP/questions.json"
           if jq -e '.questions == []' "$RUNNER_TEMP/questions.json" > /dev/null; then echo "pass-reason: no_questions"; exit 1; fi
           bash -ec "$CHECK_ANSWER" check "$RUNNER_TEMP/questions.json"
@@ -1942,7 +1945,7 @@ jobs:
           fi
           usable "$google" || google=/dev/null
           jq -c --slurpfile google "$google" '
-            [.questions[:10][] | . as $q | ([$google[0].searches[]? | select(.id == $q.id and .state == "found")] | first) as $found
+            [.questions[:10][] | select(.intent != "name") | . as $q | ([$google[0].searches[]? | select(.id == $q.id and .state == "found")] | first) as $found
               | {text: $q.text[:200], query: $q.query[:80], intent: ($q.intent // "need"), main: ($q.main != false),
                  google: ($found | if . then {looked, hidden: (.hidden // 0), approximate: (.way == "near"), site, results} else null end)}]
           ' "$asked" > "$given" || true

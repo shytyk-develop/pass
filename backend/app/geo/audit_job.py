@@ -36,6 +36,7 @@ from app.claude_run import (
     explain,
     find_run,
     start_workflow,
+    when_there,
 )
 from app.db import SessionLocal
 from app.geo import answers, reports
@@ -75,11 +76,16 @@ from app.worker import (
     FIND_RUN_TRIES,
     FORCE_CANCEL_AFTER,
     GITHUB_SILENCE,
+    NEW_RUN,
     RETRYABLE,
     SEE_FILE_TRIES,
     Stopped,
     error_text,
     is_final,
+    artifact_of,
+    cancel_run,
+    jobs_of,
+    run_of,
 )
 
 logger = logging.getLogger("pass.audit")
@@ -358,7 +364,7 @@ async def _repeat(session: AsyncSession, gh: GitHubClient, report: GeoReport, si
         return False  # the run would go on with the other key, and somebody would pay who no longer wants to
     try:
         if redo:
-            jobs = await gh.list_run_jobs(report.run_id)
+            jobs = await jobs_of(gh, report.run_id)
             await gh.rerun_job(next(j["id"] for j in jobs if j["name"] == JOBS[redo]))
         else:
             await gh.rerun(report.run_id, failed_only=any(step(report, name)["state"] == DONE for name in on_github(report)))
@@ -403,7 +409,7 @@ async def _why(gh: GitHubClient, job: dict[str, Any], report: GeoReport, name: s
             return Reason(ABOUT_AUDITS["timeout"])
         return Reason("The run was cancelled on GitHub")
     try:
-        log = await gh.job_log(job["id"])
+        log = await when_there(lambda: gh.job_log(job["id"]), _pause)
     except (GitHubError, AuthError, httpx.HTTPError) as exc:
         logger.warning("Audit %s: can't read why it failed: %r", report.id, exc)
         return explain("", report, auth)
@@ -424,10 +430,9 @@ async def _why(gh: GitHubClient, job: dict[str, Any], report: GeoReport, name: s
 async def _file(gh: GitHubClient, report: GeoReport, name: str) -> dict[str, Any] | None:
     """What the job has left. None: GitHub does not have it yet."""
     artifact, inside = FILES[name]
-    found = next((a for a in await gh.list_artifacts(report.run_id) if a["name"] == artifact and not a["expired"]), None)
-    if found is None:
+    found, archive = await artifact_of(gh, report.run_id, artifact, ARCHIVE_BYTES)
+    if not found:
         return None
-    archive = await gh.download_artifact(found["id"], ARCHIVE_BYTES)
     if archive is None:
         raise Unusable(ABOUT_AUDITS["too_large"])
     return await asyncio.to_thread(unpack, archive, inside)
@@ -585,19 +590,16 @@ async def _follow(session: AsyncSession, gh: GitHubClient, report: GeoReport, si
         await session.refresh(report, ["stop_requested_at"])
         await session.commit()
         stop = report.stop_requested_at
+        new = report.dispatched_at is not None and _now() - report.dispatched_at < NEW_RUN
         try:
             if stop and (not cancelled or _now() - stop > FORCE_CANCEL_AFTER):
-                try:
-                    await gh.cancel_run(report.run_id, force=cancelled)
-                except GitHubError as exc:
-                    if exc.status != 409:  # 409: it is over already
-                        raise
+                await cancel_run(gh, report.run_id, cancelled, new)
                 cancelled = True
-            run = await gh.get_run(report.run_id)
-            jobs = await gh.list_run_jobs(report.run_id)
+            run = await run_of(gh, report.run_id, new)
+            jobs = await jobs_of(gh, report.run_id)
             complete = await _note(session, gh, report, site, jobs, tries)
             await _ask_assistants(session, report, site, start)
-            if run["status"] == "completed" and any(j["status"] != "completed" for j in jobs if j["name"] in JOBS.values()):
+            if run["status"] == "completed" and (not jobs or any(j["status"] != "completed" for j in jobs if j["name"] in JOBS.values())):
                 # The list of the jobs is a little behind.
                 tries["jobs"] = tries.get("jobs", 0) + 1
                 complete = complete and tries["jobs"] >= FILE_TRIES

@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.geo import answers, audits, olostep
-from app.geo.questions import saved
+from app.geo.questions import NAME, saved
 from app.geo.reports import SEVERITIES, State, find_states, latest_check, newest_check
 from app.models import GeoFinding, GeoFix, GeoReport, Site
 
@@ -43,7 +43,7 @@ async def _asked(session: AsyncSession, site: Site) -> dict[str, Any]:
             "ready": key.ready, "problem": key.problem, "secret": olostep.SECRET,
             "audit_credits": olostep.audit_price(count or olostep.MAX_QUESTIONS), "answers_credits": olostep.answers_price(count),
         },
-        "questions": [{k: q[k] for k in ("id", "text", "query")} for q in questions["questions"]] if questions else [],
+        "questions": [{**{k: q[k] for k in ("id", "text", "query")}, "by_name": q["intent"] == NAME} for q in questions["questions"]] if questions else [],
         "answers": last and answers.shown(last, site),
     }  # fmt: skip
 

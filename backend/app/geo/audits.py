@@ -470,6 +470,7 @@ def google_out(report: GeoReport) -> dict[str, Any]:
         "searches": [
             {
                 "text": s["text"], "query": s["query"], "state": s["state"], "why": why(s["why"]), "approximate": s["way"] == "near",
+                "by_name": s.get("by_name", False),
                 **{key: s.get(key) for key in ("looked", "hidden", "place")}, "above": s.get("above", []), "results": s.get("results", []),
             }
             for s in google["searches"]

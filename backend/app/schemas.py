@@ -493,6 +493,7 @@ class GeoAskedOut(BaseModel):
     id: str
     text: str
     query: str  # for Google
+    by_name: bool  # it asks for the site by its name
 
 
 class GeoOlostepOut(BaseModel):
@@ -512,6 +513,7 @@ class GeoPlaceInGoogle(BaseModel):
 class GeoSearchOut(BaseModel):
     text: str  # the question
     query: str  # what was searched for
+    by_name: bool  # it asks for the site by its name
     state: Literal["found", "nothing", "failed"]
     why: str | None
     approximate: bool  # not from the customers’ country
@@ -604,6 +606,14 @@ class GeoComparedOut(BaseModel):
     until: datetime
 
 
+class GeoAskedThenOut(BaseModel):
+    """A question as it was asked."""
+
+    id: str
+    text: str
+    by_name: bool  # it asks for the site by its name
+
+
 class GeoAnswersOut(BaseModel):
     """The latest look at what AI assistants answer."""
 
@@ -616,10 +626,11 @@ class GeoAnswersOut(BaseModel):
     country: str
     language: str
     run_url: str | None
-    questions: list[dict[str, str]]  # id and text, as they were asked
+    questions: list[GeoAskedThenOut]
     engines: list[GeoEngineOut]
     answers: list[GeoCellOut]
-    total: GeoCountOut
+    total: GeoCountOut  # without the question about the name
+    by_name: GeoCountOut | None  # and this is that one alone; None: it was not asked
     compared: GeoComparedOut | None
     credits: GeoCreditsOut
     can_retry: bool

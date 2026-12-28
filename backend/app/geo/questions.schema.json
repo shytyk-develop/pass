@@ -6,6 +6,7 @@
   "required": [
     "version",
     "names",
+    "by_name",
     "questions"
   ],
   "properties": {
@@ -22,9 +23,32 @@
         "maxLength": 80
       }
     },
+    "by_name": {
+      "description": "The one question that asks for the site by its name",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "query"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "What people type into Google: 1 to 5 words",
+          "pattern": "^\\S+(\\s\\S+){0,4}$"
+        }
+      }
+    },
     "questions": {
       "type": "array",
-      "maxItems": 10,
+      "maxItems": 9,
       "items": {
         "type": "object",
         "additionalProperties": false,

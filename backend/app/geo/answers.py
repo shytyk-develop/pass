@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.geo.audits import not_so_fast
 from app.geo.olostep import ENGINES, OPEN, answers_price, spent, why
-from app.geo.questions import saved
+from app.geo.questions import NAME, saved
 from app.models import GeoReport, Site
 from app.versions import lock_site
 
@@ -78,7 +78,7 @@ async def begin(session: AsyncSession, site: Site, questions: dict[str, Any], co
         id=uuid.uuid4(), site_id=site.id, kind=ANSWERS, status=RUNNING, created_at=func.clock_timestamp(),
         data={
             "url": site.production_url, "country": country, "language": language, "names": questions["names"],
-            "questions": [{key: q[key] for key in ("id", "text", "query")} for q in questions["questions"]],
+            "questions": [{**{key: q[key] for key in ("id", "text", "query")}, "by_name": q["intent"] == NAME} for q in questions["questions"]],
             "send": list(ENGINES),  # who has still to be asked
             "results": {}, "before": _history(last), "now": None, "round": 0, "looks": 0, "look_now": False,
             "limit": answers_price(len(questions["questions"])),
@@ -254,6 +254,9 @@ def shown(report: GeoReport, site: Site) -> dict[str, Any]:
     data = report.data
     cells, results = list(_cells(report)), data["results"]
     going = report.status == RUNNING
+    # The question about the name is counted by itself: that it is known says nothing about who finds it.
+    named = {q["id"] for q in data["questions"] if q.get("by_name")}
+    others = [c for c in cells if c["question"] not in named]
     due = next_look(report) if going and data["now"] is None and not data["send"] and not data["look_now"] else None
     return {
         "id": report.id,
@@ -265,11 +268,12 @@ def shown(report: GeoReport, site: Site) -> dict[str, Any]:
         "country": data["country"],
         "language": data["language"],
         "run_url": report.run_url,
-        "questions": [{key: q[key] for key in ("id", "text")} for q in data["questions"]],
+        "questions": [{"id": q["id"], "text": q["text"], "by_name": q["id"] in named} for q in data["questions"]],
         "engines": [_engine(report, name) for name in ENGINES],
         "answers": cells,
-        "total": _count(c["status"] for c in cells),
-        "compared": _compared(cells),
+        "total": _count(c["status"] for c in others),
+        "by_name": _count(c["status"] for c in cells if c["question"] in named) if named else None,
+        "compared": _compared(others),
         "credits": {"limit": data["limit"], **spent(results.values())},
         "can_retry": can_retry(report, site),
         "retry_credits": retry_price(report) if can_retry(report, site) else 0,

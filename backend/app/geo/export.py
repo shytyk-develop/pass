@@ -108,7 +108,7 @@ def _google(google: dict[str, Any]) -> Iterable[str]:
     yield f"## Google · {google['made_at'][:10]}\n"
     yield f"{FROM_GOOGLE} Country: {_text(google['country'])}, language: {_text(google['language'])}. {_credits(google['credits'])}\n"
     for search in google["searches"]:
-        yield f"### {_text(search['text'])}\n"
+        yield f"### {BY_NAME if search['by_name'] else ''}{_text(search['text'])}\n"
         yield f"Searched for: {_text(search['query'])}\n"
         if search["state"] == "failed":
             yield f"It could not be looked up: {_text(search['why'])}.\n"
@@ -135,6 +135,9 @@ STATUS = {
 }  # fmt: skip
 
 
+BY_NAME = "By name: "
+
+
 def _counted(count: dict[str, int]) -> str:
     return f"cited in {count['cited']} of {count['of']}, named in {count['named']}"
 
@@ -143,13 +146,15 @@ def _ai_answers(answers: dict[str, Any]) -> Iterable[str]:
     yield f"## AI answers · {answers['asked_at'][:10]}\n"
     total = answers["total"]
     yield f"Cited in {total['cited']} of {total['of']} answers, named without a link in {total['named']}. {CHANGE}\n"
+    if name := answers["by_name"]:
+        yield f"Found by name, counted apart: {_counted(name)}.\n"
     if then := answers["compared"]:
         days = " to ".join(dict.fromkeys((then["since"][:10], then["until"][:10])))
         yield f"Of the {then['now']['of']} answers that are there both times: {_counted(then['before'])} on {days}, {_counted(then['now'])} now.\n"
     yield f"Country: {_text(answers['country'])}, language: {_text(answers['language'])}. {_credits(answers['credits'], answers['credits']['limit'])}\n"
     names = {engine["id"]: engine["name"] for engine in answers["engines"]}
     for question in answers["questions"]:
-        yield f"### {_text(question['text'])}\n"
+        yield f"### {BY_NAME if question['by_name'] else ''}{_text(question['text'])}\n"
         for cell in (c for c in answers["answers"] if c["question"] == question["id"]):
             before = cell["before"]
             was = f" (was: {STATUS[before['status']]}, {before['at'][:10]})" if before else ""

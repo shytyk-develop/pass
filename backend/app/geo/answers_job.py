@@ -23,14 +23,28 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent_setup import SetupBlocked, forget_key, update_file
 from app.auth import AuthError
-from app.claude_run import REASON, NotSeenYet, RunFailed, find_run, start_workflow
+from app.claude_run import REASON, NotSeenYet, RunFailed, find_run, start_workflow, when_there
 from app.db import SessionLocal
 from app.geo.answers import DONE, FAILED, LOOK_AT, STOPPED, asked_last, next_look, open_engines
 from app.geo.audit_result import ARCHIVE_BYTES, Unusable, lines, unpack
 from app.geo.olostep import KEY, KEY_PROBLEM, WHY, read_answers
 from app.github import GitHubClient, GitHubError, client_for
 from app.models import GeoReport, Site
-from app.worker import DISPATCH_TRIES, FIND_RUN_TRIES, GITHUB_SILENCE, RETRYABLE, SEE_FILE_TRIES, Stopped, error_text, is_final
+from app.worker import (
+    DISPATCH_TRIES,
+    FIND_RUN_TRIES,
+    GITHUB_SILENCE,
+    NEW_RUN,
+    RETRYABLE,
+    SEE_FILE_TRIES,
+    Stopped,
+    artifact_of,
+    cancel_run,
+    error_text,
+    is_final,
+    jobs_of,
+    run_of,
+)
 
 logger = logging.getLogger("pass.answers")
 
@@ -41,6 +55,7 @@ FILE_TRIES = 6
 FORCE_CANCEL_AFTER = timedelta(minutes=5)
 SEND, COLLECT, CANCEL = "send", "collect", "cancel"
 LOST_SIGHT = "unknown"  # not a word of GitHub: its run is over, and it does not say what became of this job
+NEVER_BEGAN = ("startup_failure", "cancelled")
 ASKS = "Ask the assistants"  # the step of the workflow that has the key
 LATE = "Olostep wasn’t ready after 40 minutes. The answers are ordered, so trying again later only reads them"
 LOST = "GitHub didn’t say whether it has started, so Pass doesn’t start it a second time by itself. Look in the Actions tab there, then try again"
@@ -219,7 +234,7 @@ def _title(engine: str) -> str:
 async def _reason(gh: GitHubClient, job: dict[str, Any]) -> str | None:
     """The script's own word for why there is nothing, from the log of the job."""
     try:
-        said = [word for word, _ in REASON.findall(await gh.job_log(job["id"]))]
+        said = [word for word, _ in REASON.findall(await when_there(lambda: gh.job_log(job["id"]), lambda: _pause(POLL_INTERVAL)))]
     except (GitHubError, AuthError, httpx.HTTPError) as exc:
         logger.warning("Can't read why job %s failed: %r", job["id"], exc)
         return None
@@ -252,14 +267,13 @@ async def _without_file(gh: GitHubClient, report: GeoReport, engine: str, job: d
 async def _take(session: AsyncSession, gh: GitHubClient, report: GeoReport, engine: str, job: dict[str, Any], tries: dict[str, int]) -> bool:
     """What the job of one assistant has brought, for the window at once. False: its file has yet to show up."""
     data = report.data
-    found = next((a for a in await gh.list_artifacts(report.run_id) if a["name"] == f"pass-answers-{engine}" and not a["expired"]), None)
-    if found is None and (_has_asked(job) or job["conclusion"] == "success"):
+    found, archive = await artifact_of(gh, report.run_id, f"pass-answers-{engine}", ARCHIVE_BYTES)
+    if not found and (_has_asked(job) or job["conclusion"] == "success"):
         tries[engine] = tries.get(engine, 0) + 1
         if tries[engine] < FILE_TRIES:
             return False
     result = None
     if found:
-        archive = await gh.download_artifact(found["id"], ARCHIVE_BYTES)
         try:
             if archive is None:
                 raise Unusable("It is too large")
@@ -288,16 +302,13 @@ async def _follow(session: AsyncSession, gh: GitHubClient, report: GeoReport) ->
     while True:
         stop = await _stopping(session, report) and report.stop_requested_at
         now = report.data["now"]
+        new = report.dispatched_at is not None and _now() - report.dispatched_at < NEW_RUN
         try:
             if stop and now["action"] != CANCEL and (not cancelled or _now() - stop > FORCE_CANCEL_AFTER):
-                try:
-                    await gh.cancel_run(report.run_id, force=cancelled)
-                except GitHubError as exc:
-                    if exc.status != 409:  # 409: it is over already
-                        raise
+                await cancel_run(gh, report.run_id, cancelled, new)
                 cancelled = True
             try:
-                run = await gh.get_run(report.run_id)
+                run = await run_of(gh, report.run_id, new)
             except GitHubError as exc:
                 if exc.status != 404 or not now["again"]:
                     raise
@@ -306,7 +317,7 @@ async def _follow(session: AsyncSession, gh: GitHubClient, report: GeoReport) ->
                 for engine in [e for e in now["engines"] if e not in now["taken"]]:
                     await _put(session, report, engine, await _without_file(gh, report, engine, gone))
                 return
-            jobs = {job["name"]: job for job in await gh.list_run_jobs(report.run_id)}
+            jobs = {job["name"]: job for job in await jobs_of(gh, report.run_id)}
             complete = True
             for engine in now["engines"]:
                 if engine in report.data["now"]["taken"]:
@@ -314,11 +325,12 @@ async def _follow(session: AsyncSession, gh: GitHubClient, report: GeoReport) ->
                 job = jobs.get(_title(engine))
                 if job and job["status"] == "completed":
                     complete = await _take(session, gh, report, engine, job, tries) and complete
-                elif run["status"] == "completed" and jobs:
+                elif run["status"] == "completed":
                     # The list of the jobs is a little behind. If it stays so, something may have been ordered all the same.
+                    # Only a run that GitHub could not even begin has no jobs at all.
                     late = f"job of {engine}"
                     tries[late] = tries.get(late, 0) + 1
-                    began = job is None or job["status"] != "queued"
+                    began = job["status"] != "queued" if job else bool(jobs) or run.get("conclusion") not in NEVER_BEGAN
                     ended = {**(job or {}), "conclusion": LOST_SIGHT if began else "cancelled"}
                     complete = tries[late] >= FILE_TRIES and await _take(session, gh, report, engine, ended, tries) and complete
             silent_since = None
