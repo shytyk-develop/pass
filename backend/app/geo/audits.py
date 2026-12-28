@@ -478,10 +478,12 @@ def google_out(report: GeoReport) -> dict[str, Any]:
     }  # fmt: skip
 
 
-async def latest_research(session: AsyncSession, site: Site) -> GeoReport | None:
-    return await newest(
+async def latest_research(session: AsyncSession, site: Site) -> dict[str, Any] | None:
+    """As it is shown."""
+    report = await newest(
         session, site.id, GeoReport.data.has_key("research"), GeoReport.data["url"].astext == site.production_url
     )
+    return research_out(report) if report else None
 
 
 async def latest_google(session: AsyncSession, site: Site) -> GeoReport | None:
@@ -492,12 +494,11 @@ async def look(session: AsyncSession, site: Site) -> dict[str, Any]:
     """Everything about audits but the findings, which app/geo/window.py puts together with those of the checks."""
     last = await newest(session, site.id)
     shown = last is not None and (last.status == RUNNING or last.data["url"] == site.production_url)
-    research = await latest_research(session, site)
     google = await latest_google(session, site)
     return {
         "customers": await _customers(session, site),
         "warning": FOREIGN if await is_foreign(session, site) else None,
         "run": _run(last, site) if last and shown else None,
-        "research": research_out(research) if research else None,
+        "research": await latest_research(session, site),
         "google": google_out(google) if google else None,
     }

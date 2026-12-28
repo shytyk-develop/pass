@@ -577,6 +577,7 @@ class GeoSeenOut(BaseModel):
     url: str
     title: str
     cited: bool
+    site: str | None  # its `host` in GeoAnswersOut.cited_sites, if it is cited; None: the own site
 
 
 class GeoTextOut(GeoCellOut):
@@ -612,6 +613,24 @@ class GeoAskedThenOut(BaseModel):
     id: str
     text: str
     by_name: bool  # it asks for the site by its name
+    number: int | None  # from 1, the same in the report as a file; None: it asks for the name
+
+
+class GeoCitedSiteOut(BaseModel):
+    """A site that AI answers cite. Its pages are in GET /geo/answers with the sources, and in the report as a file."""
+
+    host: str
+    kind: Literal["competitor", "place", "other"]  # as in the research for the same customers; other: it does not say
+    answers: int  # in how many of `GeoAnswersOut.total.of`
+    questions: list[str]
+    engines: list[str]
+
+
+class GeoLeftOutOut(BaseModel):
+    """Sources that are not in the list, cited or not."""
+
+    hidden: int  # Google did not tell their address
+    more: int  # there was no room for them
 
 
 class GeoAnswersOut(BaseModel):
@@ -632,6 +651,8 @@ class GeoAnswersOut(BaseModel):
     total: GeoCountOut  # without the question about the name
     by_name: GeoCountOut | None  # and this is that one alone; None: it was not asked
     compared: GeoComparedOut | None
+    cited_sites: list[GeoCitedSiteOut]  # but for the own one, of which `total.cited` says how often
+    cited_left_out: GeoLeftOutOut
     credits: GeoCreditsOut
     can_retry: bool
     retry_credits: int  # what that may take at most; 0: it only reads

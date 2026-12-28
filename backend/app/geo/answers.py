@@ -7,8 +7,9 @@ The work itself is in app/geo/answers_job.py.
 """
 from __future__ import annotations
 
+import re
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -16,8 +17,9 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.geo.addresses import is_of, is_page_on_platform
 from app.geo.audits import not_so_fast
-from app.geo.olostep import ENGINES, OPEN, answers_price, spent, why
+from app.geo.olostep import ENGINES, OPEN, answers_price, is_own, site_of, spent, why
 from app.geo.questions import NAME, saved
 from app.models import GeoReport, Site
 from app.versions import lock_site
@@ -30,6 +32,7 @@ LOOK_AT = tuple(timedelta(minutes=n) for n in (7, 10, 15, 40))
 ANSWERED = ("cited", "named", "absent")
 SETTLED = (*ANSWERED, "not_shown")
 MAX_BEFORE = 400
+MAX_PAGES = 5  # of one site that the answers cite: as in the window
 # Another try would end in the same way.
 NOT_AGAIN = ("olostep_country",)
 
@@ -222,11 +225,16 @@ def _cells(report: GeoReport) -> Iterable[dict[str, Any]]:
             status = status_of(answer) if answer else engine["state"]
             status = FAILED if status in ("ready", "gone") else status  # `why` tells what is behind it
             last = before.get((data["country"], name, question["text"]))
+            # `site`: what the source counts for in `_cited`. None: it is the own site, which has a line of its own.
+            sources = [
+                {**source, "site": None if is_own(source["url"], data["url"]) else site_of(source["url"], data["country"])}
+                for source in (answer.get("sources", []) if answer else [])
+            ]
             yield {
                 "question": question["id"], "engine": name, "status": status, "asked_at": engine["asked_at"],
                 "why": why(answer.get("why")) if answer else engine["why"] or ("No answer came to this question" if status == FAILED else None),
                 **{key: answer[key] if answer and answer["state"] == "answered" else None for key in ("in_sources", "similar", "searched", "hidden", "more_sources", "cut")},
-                "text": answer.get("text") if answer else None, "sources": answer.get("sources", []) if answer else [],
+                "text": answer.get("text") if answer else None, "sources": sources,
                 "before": last and {"status": last["status"], "at": last["at"]},
             }  # fmt: skip
 
@@ -249,14 +257,66 @@ def _compared(cells: list[dict[str, Any]]) -> dict[str, Any] | None:
     }  # fmt: skip
 
 
-def shown(report: GeoReport, site: Site) -> dict[str, Any]:
-    """All of it, with the texts of the answers."""
+def _kind_of(research: dict[str, Any] | None, data: dict[str, Any]) -> Callable[[str], str]:
+    """What the research says about a site. It knows nothing about the sites of customers from elsewhere."""
+    if research is None or any(research[key] != data[key] for key in ("country", "language")):
+        return lambda host: "other"
+    # A competitor that has only a page on a platform does not make a competitor of the platform.
+    rivals = [c["url"] for c in research["competitors"] if not is_page_on_platform(c["url"])]
+    places = [p["url"] for p in research["places_to_be_listed"]]
+    known = {"competitor": {site_of(url, data["country"]) for url in rivals}, "place": {site_of(url, data["country"]) for url in places}}
+
+    def kind(host: str) -> str:
+        return next((kind for kind, sites in known.items() if any(is_of(f"https://{host}/", site) for site in sites)), "other")
+
+    return kind
+
+
+# What two addresses of one page may differ in. `pagesOf` in the window goes by the same.
+SAME_PAGE = re.compile(r"^https?://(?:www\.)?|/$", re.I)
+
+
+def _cited(answers: Iterable[dict[str, Any]], data: dict[str, Any], research: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The sites that these answers cite, but for the own one: `total` says how often that is. An answer counts once for
+    a site, however many of its pages it cites. Those that come up most are first, and of two that do as often, the one
+    that came first."""
+    sites: dict[str, dict[str, Any]] = {}
+    for answer in answers:
+        cell = (answer["question"], answer["engine"])
+        for source in answer["sources"]:
+            if not source["cited"] or not source["site"]:
+                continue
+            site = sites.setdefault(source["site"], {"cells": {}, "pages": {}})
+            page = site["pages"].setdefault(SAME_PAGE.sub("", source["url"]), {"url": source["url"], "title": "", "cells": {}})
+            page["title"] = page["title"] or source["title"]
+            site["cells"][cell] = page["cells"][cell] = True
+    kind = _kind_of(research, data)
+
+    def most_first(some: Iterable[Any]) -> list[Any]:
+        return sorted(some, key=lambda one: -len(one["cells"]))
+
+    return [
+        {
+            "host": site["host"], "kind": kind(site["host"]), "answers": len(site["cells"]),
+            "questions": list(dict.fromkeys(question for question, _ in site["cells"])),
+            "engines": [name for name in ENGINES if any(engine == name for _, engine in site["cells"])],
+            "pages": [{"url": page["url"], "title": page["title"]} for page in most_first(site["pages"].values())[:MAX_PAGES]],
+        }
+        for site in most_first({"host": host, **site} for host, site in sites.items())
+    ]  # fmt: skip
+
+
+def shown(report: GeoReport, site: Site, research: dict[str, Any] | None) -> dict[str, Any]:
+    """All of it, with the texts of the answers. `research`: the latest one, `audits.latest_research`."""
     data = report.data
     cells, results = list(_cells(report)), data["results"]
     going = report.status == RUNNING
     # The question about the name is counted by itself: that it is known says nothing about who finds it.
     named = {q["id"] for q in data["questions"] if q.get("by_name")}
     others = [c for c in cells if c["question"] not in named]
+    counted = [c for c in others if c["status"] in ANSWERED]
+    # The others have a number, the same in the window and in the file, and that one comes last.
+    questions = sorted(data["questions"], key=lambda q: q["id"] in named)
     due = next_look(report) if going and data["now"] is None and not data["send"] and not data["look_now"] else None
     return {
         "id": report.id,
@@ -268,12 +328,18 @@ def shown(report: GeoReport, site: Site) -> dict[str, Any]:
         "country": data["country"],
         "language": data["language"],
         "run_url": report.run_url,
-        "questions": [{"id": q["id"], "text": q["text"], "by_name": q["id"] in named} for q in data["questions"]],
+        "questions": [
+            {"id": q["id"], "text": q["text"], "by_name": q["id"] in named, "number": None if q["id"] in named else n}
+            for n, q in enumerate(questions, 1)
+        ],
         "engines": [_engine(report, name) for name in ENGINES],
         "answers": cells,
         "total": _count(c["status"] for c in others),
         "by_name": _count(c["status"] for c in cells if c["question"] in named) if named else None,
         "compared": _compared(others),
+        "cited_sites": _cited(counted, data, research),
+        # Sources that are not in the list, cited or not: without an address, and those that there was no room for.
+        "cited_left_out": {"hidden": sum(c["hidden"] or 0 for c in counted), "more": sum(c["more_sources"] or 0 for c in counted)},
         "credits": {"limit": data["limit"], **spent(results.values())},
         "can_retry": can_retry(report, site),
         "retry_credits": retry_price(report) if can_retry(report, site) else 0,

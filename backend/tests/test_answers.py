@@ -907,6 +907,162 @@ async def test_being_known_by_name_is_counted_apart(client, github, jobs, asked)
     assert "Cited in 0 of 6 answers" in file and "Found by name, counted apart: cited in 1 of 3, named in 1." in file and "### By name: Who is" in file
 
 
+# --- Which sites the answers cite ---------------------------------------------------------
+
+
+def link(url: str, cited: bool = True, title: str = "") -> dict:
+    return {"url": url, "title": title, "cited": cited}
+
+
+async def measure(client, github, jobs, site_id: str, **engines: list[dict]) -> dict:  # noqa: F811
+    """The assistants answer this. Of one that is not named here nothing comes."""
+    lost = {"state": "failed", "why": "olostep_failed", "answers": []}
+    github.engines = {name: [{"answers": engines[name]} if name in engines else lost] for name in ("overview", "aimode", "chatgpt")}
+    assert (await look_again(client, site_id)).status_code == 202
+    await jobs.pop()
+    return (await geo(client, site_id))["answers"]
+
+
+def cited(got: dict) -> dict[str, int]:
+    return {s["host"]: s["answers"] for s in got["cited_sites"]}
+
+
+async def test_an_answer_counts_once_for_a_site(client, github, jobs, asked):  # noqa: F811
+    q1, q2, _ = WRITTEN["questions"]
+    got = await measure(
+        client, github, jobs, asked,
+        overview=[
+            said(q1, sources=[link("https://guide.example/best"), link("https://www.guide.example/lunch"), link("https://mill.example/")]),
+            {"id": "q2", "text_asked": PRICE, "state": "not_shown"},
+        ],
+        chatgpt=[
+            said(q1, sources=[link("http://WWW.guide.example/best/"), link("https://seen.example/", cited=False), link("https://blog.guide.example/")]),
+            said(q2, "cited", sources=[link("https://cafe.example.dev/menu"), link("https://www.guide.example/best"), link("https://mill.example/", cited=False)]),
+        ],
+    )  # fmt: skip
+    # “No overview” and what has failed are no answers. A page that was only looked at is not cited, and the own site has a line of its own.
+    assert got["total"] == {"cited": 1, "named": 0, "of": 3}
+    assert cited(got) == {"guide.example": 3, "mill.example": 1, "blog.guide.example": 1}
+    first = got["cited_sites"][0]
+    assert first == {"host": "guide.example", "kind": "other", "answers": 3, "questions": ["q1", "q2"], "engines": ["overview", "chatgpt"]}
+    assert got["cited_left_out"] == {"hidden": 0, "more": 0}
+
+
+async def test_the_question_by_name_cites_nothing(client, github, jobs, asked):  # noqa: F811
+    q1, *_ = WRITTEN["questions"]
+    who = {"id": "q3", "text": "Who is cafe.example.dev?"}
+    got = await measure(client, github, jobs, asked, chatgpt=[said(q1), said(who, "cited", sources=[link("https://cafe.example.dev/"), link("https://social.example/cafe")], hidden=4)])
+    assert cited(got) == {"guide.example": 1} and got["total"] == {"cited": 0, "named": 0, "of": 1} and got["cited_left_out"]["hidden"] == 0
+
+
+async def test_nothing_is_cited(client, github, jobs, asked):  # noqa: F811
+    q1, q2, _ = WRITTEN["questions"]
+    got = await measure(client, github, jobs, asked, chatgpt=[said(q1, sources=[]), said(q2, sources=[link("https://seen.example/", cited=False)])])
+    assert got["cited_sites"] == [] and got["total"]["of"] == 2
+    file = (await client.get(f"/sites/{asked}/geo/report.md")).text
+    assert "These answers cite no sites.\n" in file and "| Site |" not in file
+    # Nobody has answered: then there is nothing to say about it.
+    got = await measure(client, github, jobs, asked)
+    assert got["cited_sites"] == [] and "Sites AI cites" not in (await client.get(f"/sites/{asked}/geo/report.md")).text
+
+
+async def test_what_is_left_out_is_said(client, github, jobs, asked):  # noqa: F811
+    q1, q2, _ = WRITTEN["questions"]
+    got = await measure(client, github, jobs, asked, overview=[said(q1, hidden=3), said(q2, sources=[], hidden=1, more_sources=5)], aimode=[said(q1, more_sources=2)])
+    assert got["cited_left_out"] == {"hidden": 4, "more": 7}
+    file = (await client.get(f"/sites/{asked}/geo/report.md")).text
+    assert "not in this list, cited or not: 4 without an address, 7 that did not fit." in file
+    assert "Counted by Google AI Overview, Google AI Mode. No answers from ChatGPT." in file
+
+
+BEANS = [link("https://bean.example/lunch"), link("https://shop.bean.example/"), link("https://notbean.example/"), link("https://list.example/town"), link("https://guide.example/")]
+
+
+async def test_what_the_research_knows_about_a_site(client, github, db, jobs, asked):  # noqa: F811
+    q1, *_ = WRITTEN["questions"]
+    await audit(client, jobs, asked, olostep=False)
+    kinds = {"bean.example": "competitor", "shop.bean.example": "competitor", "notbean.example": "other", "list.example": "place", "guide.example": "other"}
+    got = await measure(client, github, jobs, asked, chatgpt=[said(q1, sources=BEANS)])
+    assert {s["host"]: s["kind"] for s in got["cited_sites"]} == kinds
+    # The answers word for word come from the same place, and so does the file.
+    whole = (await client.get(f"/sites/{asked}/geo/answers")).json()
+    assert [s["url"] for s in next(c for c in whole if c["engine"] == "chatgpt")["sources"]] == [s["url"] for s in BEANS]
+    file = (await client.get(f"/sites/{asked}/geo/report.json")).json()
+    assert {s["host"]: s["kind"] for s in file["ai_answers"]["cited_sites"]} == kinds
+
+    # Customers in another country, or of another language: the research was not about them.
+    for other in ({"country": "BE"}, {"country": "NL", "language": "de"}):
+        await db.execute(update(Site).values(**other))
+        await db.commit()
+        await write(client, asked, (LUNCH, "team lunch town"))
+        got = await measure(client, github, jobs, asked, chatgpt=[said(q1, sources=BEANS)])
+        assert len(got["cited_sites"]) == 5 and {s["kind"] for s in got["cited_sites"]} == {"other"}, other
+
+
+@pytest.mark.parametrize("address, kinds", [
+    ("https://www.facebook.com/invented.bean", {"facebook.com": "other"}),
+    ("https://www.instagram.com/invented.bean/", {"instagram.com": "other"}),
+    ("https://nl.linkedin.com/company/invented-bean", {"nl.linkedin.com": "other", "linkedin.com": "other"}),
+    # A name of its own there is the competitor's, and the page that was found need not be the home page.
+    ("https://invented-bean.tumblr.com/about", {"invented-bean.tumblr.com": "competitor", "tumblr.com": "other"}),
+    ("https://bean.example/nl/lunch", {"bean.example": "competitor"}),
+])  # fmt: skip
+async def test_a_page_on_a_platform_makes_no_competitor_of_it(client, github, jobs, asked, address, kinds):  # noqa: F811
+    told = github.answers[RESEARCH]
+    told["research"]["competitors"] = [{"name": "Bean", "url": address, "strengths": []}]
+    told["searches"][0]["urls"] = [*told["searches"][0]["urls"], address]
+    assert [c["url"] for c in (await audit(client, jobs, asked, olostep=False))["research"]["competitors"]] == [address]
+    q1, *_ = WRITTEN["questions"]
+    got = await measure(client, github, jobs, asked, chatgpt=[said(q1, sources=[link(address), *(link(f"https://{host}/somebody/else") for host in kinds)])])
+    assert {s["host"]: s["kind"] for s in got["cited_sites"]} == kinds
+
+
+async def test_the_pages_are_in_the_file(client, github, jobs, asked):  # noqa: F811
+    q1, q2, _ = WRITTEN["questions"]
+    many = [link(f"https://guide.example/{n}", title=f"Page {n}") for n in range(7)]
+    got = await measure(client, github, jobs, asked, chatgpt=[said(q1, sources=many), said(q2, sources=[link("http://www.guide.example/6/", title="Other"), link("https://a|b.example/")])])
+    assert "pages" not in got["cited_sites"][0]  # GET /geo is asked every few seconds
+    file = (await client.get(f"/sites/{asked}/geo/report.json")).json()["ai_answers"]
+    # Five of seven, and first the one that two answers cite.
+    assert [p["title"] for p in file["cited_sites"][0]["pages"]] == ["Page 6", "Page 0", "Page 1", "Page 2", "Page 3"]
+    assert file["cited_sites"][0]["pages"][0] == {"url": "https://guide.example/6", "title": "Page 6"}
+    text = (await client.get(f"/sites/{asked}/geo/report.md")).text
+    assert "| This site |  | 0 of 2 |  |\n| guide.example | Other | 2 of 2 | 1, 2 |\n| a\\|b.example | Other | 1 of 2 | 2 |\n" in text
+
+
+async def test_ten_sites_in_the_file_for_reading(client, github, jobs, asked):  # noqa: F811
+    q1, *_ = WRITTEN["questions"]
+    got = await measure(client, github, jobs, asked, chatgpt=[said(q1, "cited", sources=[link("https://cafe.example.dev/"), *(link(f"https://s{n}.example/") for n in range(12))])])
+    assert len(got["cited_sites"]) == 12
+    text = (await client.get(f"/sites/{asked}/geo/report.md")).text
+    assert "| This site |  | 1 of 1 | 1 |" in text and "| s9.example |" in text and "s10.example |" not in text and "2 more are in the JSON file." in text
+
+
+async def test_the_numbers_of_the_questions(client, github, db, jobs, asked):  # noqa: F811
+    """The owner has asked for the name in the middle of the list."""
+    q1, *_ = WRITTEN["questions"]
+    await write(client, asked, (LUNCH, "team lunch town"), ("Who is cafe.example.dev?", "cafe.example.dev"), (PRICE, "lunch price town"))
+    price = {"id": "q3", "text": PRICE}
+    got = await measure(client, github, jobs, asked, chatgpt=[said(q1), said(price, sources=[link("https://mill.example/")])])
+    assert [(q["number"], q["text"], q["by_name"]) for q in got["questions"]] == [(1, LUNCH, False), (2, PRICE, False), (None, "Who is cafe.example.dev?", True)]
+    text = (await client.get(f"/sites/{asked}/geo/report.md")).text
+    assert text.index(f"### 1. {LUNCH}") < text.index(f"### 2. {PRICE}") < text.index("### By name: Who is") and "| mill.example | Other | 1 of 2 | 2 |" in text
+
+
+async def test_an_older_report_opens(client, github, db, jobs, asked):  # noqa: F811
+    q1, q2, _ = WRITTEN["questions"]
+    await measure(client, github, jobs, asked, chatgpt=[said(q1), said(q2)])
+    report = await db.scalar(select(GeoReport).where(GeoReport.kind == measured.ANSWERS))
+    assert not {"cited_sites", "cited_left_out"} & set(report.data)  # nothing of it is kept, so older ones have it too
+    old = [{key: q[key] for key in ("id", "text", "query")} for q in report.data["questions"][:2]]
+    await db.execute(update(GeoReport).where(GeoReport.id == report.id).values(data={**report.data, "questions": old}))
+    await db.commit()
+    got = (await geo(client, asked))["answers"]
+    assert got["by_name"] is None and cited(got) == {"guide.example": 2} and [q["number"] for q in got["questions"]] == [1, 2]
+    for kind in ("md", "json"):
+        assert (await client.get(f"/sites/{asked}/geo/report.{kind}")).status_code == 200
+
+
 # --- Then and now -------------------------------------------------------------------------
 
 

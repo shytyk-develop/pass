@@ -67,6 +67,23 @@ def same_language(code: str) -> str:
     return "nb" if code in ("no", "nn") else code
 
 
+# Social networks and other platforms, where many have a page. Such a page is somebody's, but the platform is not.
+_PLATFORMS = re.compile(
+    r"(?:[\w-]+\.)*(?:facebook|fb|instagram|threads|linkedin|xing|x|twitter|tiktok|youtube|vimeo|snapchat|reddit|whatsapp|vk|github"
+    r"|behance|dribbble|soundcloud|apple|booking|upwork|fiverr)\.com|(?:[\w-]+\.)*(?:threads\.net|youtu\.be|t\.me|wa\.me|ok\.ru|goo\.gl)"
+    # These have another ending in many countries.
+    r"|(?:[\w-]+\.)*(?:google|pinterest|tripadvisor|trustpilot|yelp|airbnb|amazon|ebay|eventbrite)\.(?:com?\.)?[a-z]{2,3}"
+    # Here a name in front makes a site of its own: bean.tumblr.com.
+    r"|(?:tumblr|medium|substack|etsy)\.com|linktr\.ee"
+)
+
+
+def is_page_on_platform(url: str) -> bool:
+    """Whether this is only somebody's page on a site of many, such as a profile. The home page of a platform is the platform."""
+    found = read(url)
+    return found.page != found.site and bool(_PLATFORMS.fullmatch(found.site))
+
+
 def is_of(url: str, site: str) -> bool:
     """Whether the address is a page of this site, or of a part of it such as blog.example.com."""
     host = read(url).site
