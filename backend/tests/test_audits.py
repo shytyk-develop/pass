@@ -839,7 +839,7 @@ async def test_stopped_when_pass_had_lost_sight_of_it(client, github, db, jobs, 
     row = await db.scalar(select(GeoReport).where(GeoReport.kind == "audit"))
     row.data, row.stop_requested_at = {**row.data, "attempt": 2}, func.now()
     await db.commit()
-    await app_jobs.run_audit(row.id)
+    await app_jobs.run_geo(row.id)
     assert github.cancels and (await geo(client, ready))["run"]["status"] == "stopped"
 
 
@@ -934,7 +934,7 @@ async def test_two_servers(client, github, db, jobs, ready):
     await begin(client, ready)
     report_id = await db.scalar(select(GeoReport.id).where(GeoReport.kind == "audit"))
     await db.commit()
-    await asyncio.gather(jobs.pop(), app_jobs.run_audit(report_id))
+    await asyncio.gather(jobs.pop(), app_jobs.run_geo(report_id))
     assert states(await geo(client, ready)) == ["done"] * 3 and len(github.audits) == 1
 
 

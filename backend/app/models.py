@@ -56,6 +56,8 @@ class Site(Base):
     country: Mapped[str | None] = mapped_column(String(2), nullable=True)
     language: Mapped[str | None] = mapped_column(String(2), nullable=True)
     market: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # What these customers would ask Google and AI assistants: app/geo/questions.py.
+    geo_questions: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     # The pull request that adds the agent's workflow file. The rest is read from GitHub.
     agent_pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Not used any more: Claude's key as it was before SiteKey.
@@ -76,7 +78,7 @@ class SiteKey(Base):
     site_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("sites.id", ondelete="CASCADE"), primary_key=True
     )
-    provider: Mapped[str] = mapped_column(String(16), primary_key=True)  # app/providers.py
+    provider: Mapped[str] = mapped_column(String(16), primary_key=True)  # app/providers.py, or “olostep”: app/geo/olostep.py
     # Which of the provider's keys. Empty: Claude's, as the repository's file from before the choice says.
     auth: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # When the user said that the key is there. Empty again once a run has shown that it is not.
@@ -237,8 +239,8 @@ class GeoReport(Base):
     site_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("sites.id", ondelete="CASCADE"), nullable=False
     )
-    kind: Mapped[str] = mapped_column(String(16), nullable=False)  # scan or audit; later import
-    # running, done or failed; for an audit also stopped
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)  # scan, audit or answers; later import
+    # running, done or failed; for an audit and for answers also stopped
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     # Only for reports that an agent writes: what it has read, and its run on GitHub.
     commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -257,6 +259,7 @@ class GeoReport(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     # What there is besides the findings, and room for more. For a scan: the address, every check with its result, and which
     # crawlers are let in (app/geo/reports.py). For an audit: its steps, and what each of them has given (app/geo/audits.py).
+    # For answers: the questions, the batches with their numbers, and what each AI assistant has said (app/geo/answers.py).
     data: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default="{}"
     )

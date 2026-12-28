@@ -1,14 +1,18 @@
 """The work of an audit: the checks of the live site, then one run on GitHub with two agents, one after the other.
 
+With a key of Olostep there are two short jobs before them: an agent writes the questions of the customers, if the site has
+none yet, and a script asks Google. Then the AI assistants are asked too, in runs of their own: app/geo/answers_job.py.
+
 It can be cut off at any point and run again: it goes by what the database and GitHub say (app/jobs.py picks it up).
 A step that is done is never lost. What it has given is saved at once, and whatever fails after it, it stays.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import uuid
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any
@@ -32,15 +36,19 @@ from app.claude_run import (
     explain,
     find_run,
     start_workflow,
+    when_there,
 )
 from app.db import SessionLocal
-from app.geo import reports
-from app.geo.audit import fit, research_task, review_task, schemas, without_repeats
+from app.geo import answers, reports
+from app.geo.audit import fit, olostep_inputs, research_task, review_task, schemas, without_repeats
 from app.geo.audit_result import ARCHIVE_BYTES, WRONG, Unusable, check_findings, read_report, read_research, unpack
 from app.geo.audits import (
     CHECKS,
     DONE,
+    EXTRA,
     FAILED,
+    GOOGLE,
+    QUESTIONS,
     RESEARCH,
     REVIEW,
     RUNNING,
@@ -50,10 +58,13 @@ from app.geo.audits import (
     begin_again,
     customers_of,
     keep_findings,
+    on_github,
     step,
 )
 from app.geo.claims import REPORT_LANGUAGES, Live, names_in
+from app.geo.olostep import KEY, KEY_PROBLEM, WHY, known_google, read_google
 from app.geo.pages import PageText
+from app.geo.questions import keep, read_questions
 from app.geo.scan import Scan
 from app.geo.source import FOREIGN, is_source
 from app.github import GitHubClient, GitHubError, client_for
@@ -65,11 +76,16 @@ from app.worker import (
     FIND_RUN_TRIES,
     FORCE_CANCEL_AFTER,
     GITHUB_SILENCE,
+    NEW_RUN,
     RETRYABLE,
     SEE_FILE_TRIES,
     Stopped,
     error_text,
     is_final,
+    artifact_of,
+    cancel_run,
+    jobs_of,
+    run_of,
 )
 
 logger = logging.getLogger("pass.audit")
@@ -82,9 +98,16 @@ FILE_TRIES = 6
 TEXTS_LIMIT = 300_000  # characters of the whole site that are kept while the audit goes on
 
 # The jobs of the workflow, and the file that each leaves: the name on GitHub, and the one in the archive.
-JOBS = {RESEARCH: "Research", REVIEW: "Code review"}
+JOBS = {QUESTIONS: "Questions", GOOGLE: "Google", RESEARCH: "Research", REVIEW: "Code review"}
 NO_REVIEW = "none"  # GitHub wants some text there, and the workflow knows this one
-FILES = {RESEARCH: ("pass-research", "research.json"), REVIEW: ("pass-report", "report.json")}
+FILES = {
+    QUESTIONS: ("pass-questions", "questions.json"), GOOGLE: ("pass-google", "google.json"),
+    RESEARCH: ("pass-research", "research.json"), REVIEW: ("pass-report", "report.json"),
+}  # fmt: skip
+
+
+# How another job begins: app/jobs.py.
+Start = Callable[[uuid.UUID], None]
 
 
 def _now() -> datetime:
@@ -171,7 +194,7 @@ async def _checks(session: AsyncSession, report: GeoReport, site: Site) -> None:
         "checks": [{"check": f.check, "severity": f.severity, "title": f.title} for f in failed],
     }
     compared = {"pages": len(texts), "whole": bool(found and found.whole and len(texts) == len(found.all_texts))}
-    await _save(session, report, given=given, compared=compared)
+    await _save(session, report, given=given, address=given["address"], compared=compared)
     ours = is_source(client_for(site), site.default_branch, texts, given["address"])
     if (same := await _unless_stopped(session, report, ours)) is not None:
         await _save(session, report, foreign=not same)
@@ -179,7 +202,11 @@ async def _checks(session: AsyncSession, report: GeoReport, site: Site) -> None:
             await _end(session, report, REVIEW, SKIPPED, FOREIGN)
     if not given["pages"]:
         why = "the site could not be read" if error else "without JavaScript the pages have no text"
-        await _end(session, report, RESEARCH, SKIPPED, f"There was nothing to go by: {why}")
+        nothing = f"There was nothing to go by: {why}"
+        await _end(session, report, RESEARCH, SKIPPED, nothing)
+        if not report.data.get("asked"):
+            for name in EXTRA:
+                await _end(session, report, name, SKIPPED, nothing)
     await _end(session, report, CHECKS, FAILED if error else DONE, error)
 
 
@@ -199,21 +226,34 @@ def _live(report: GeoReport) -> Live:
     return Live(data["given"].get("texts", []), [*known, *names_in(data["market"] or "")])
 
 
+def _wants(report: GeoReport, name: str) -> bool:
+    return step(report, name)["state"] in (WAITING, RUNNING)
+
+
 def _inputs(report: GeoReport, auth: str) -> dict[str, str]:
-    given = report.data["given"]
-    write_in, facts = REPORT_LANGUAGES[report.data.get("write_in", "en")], _live(report).facts
-    review = NO_REVIEW
-    if step(report, REVIEW)["state"] != SKIPPED:
-        review = review_task(given["address"], given["checks"], write_in, facts)
-    research, forms = "", schemas()
-    if step(report, RESEARCH)["state"] != SKIPPED:
-        pages = [PageText(**page) for page in given["pages"]]
-        about = (given["address"], pages, customers_of(report), write_in, facts)
+    data = report.data
+    given = data.get("given") or {"address": data["address"], "pages": [], "checks": []}  # only Google is asked once more
+    write_in, facts = REPORT_LANGUAGES[data.get("write_in", "en")], _live(report).facts if "given" in data else {}
+    review = review_task(given["address"], given["checks"], write_in, facts) if _wants(report, REVIEW) else NO_REVIEW
+    extra = any(_wants(report, name) for name in EXTRA)
+    forms = schemas(questions=_wants(report, QUESTIONS))
+    about = (given["address"], [PageText(**page) for page in given["pages"]], customers_of(report), write_in, facts)
+    whole = {"research_task": ""}
+    if extra:
+        some = olostep_inputs(*about, questions=data.get("asked"), limit=0)
+        known = known_google(data.get("paid") or data.get("google"))
+        room = TASK_BYTES - size(review) - size(forms) - sum(map(size, some.values())) - size(json.dumps(known, ensure_ascii=False))
+        whole = olostep_inputs(*about, questions=data.get("asked"), limit=max(0, room - 500))
+        settings = json.loads(whole["olostep"]) | known
+        whole["olostep"] = json.dumps(settings, ensure_ascii=False)
+        if not _wants(report, RESEARCH):
+            whole |= {"research_task": "", **({} if _wants(report, QUESTIONS) else {"site": ""})}
+    elif _wants(report, RESEARCH):
         room = TASK_BYTES - size(review) - size(forms) - size(research_task(*about, limit=0))
-        research = research_task(*about, limit=room - 500)
+        whole["research_task"] = research_task(*about, limit=room - 500)
     return {
         "mode": "audit",
-        "research_task": research,
+        **whole,
         "address": given["address"],
         "task": review,
         "schemas": forms,
@@ -324,10 +364,10 @@ async def _repeat(session: AsyncSession, gh: GitHubClient, report: GeoReport, si
         return False  # the run would go on with the other key, and somebody would pay who no longer wants to
     try:
         if redo:
-            jobs = await gh.list_run_jobs(report.run_id)
+            jobs = await jobs_of(gh, report.run_id)
             await gh.rerun_job(next(j["id"] for j in jobs if j["name"] == JOBS[redo]))
         else:
-            await gh.rerun(report.run_id, failed_only=any(step(report, name)["state"] == DONE for name in JOBS))
+            await gh.rerun(report.run_id, failed_only=any(step(report, name)["state"] == DONE for name in on_github(report)))
     except GitHubError as exc:
         if not is_final(exc):
             raise
@@ -356,14 +396,20 @@ ABOUT_AUDITS = {
 }
 
 
-async def _why(gh: GitHubClient, job: dict[str, Any], report: GeoReport, auth: str) -> Reason:
+# The short jobs have limits of their own.
+TOO_LONG = {QUESTIONS: "Claude took too long to write the questions", GOOGLE: WHY["olostep_slow"]}
+
+
+async def _why(gh: GitHubClient, job: dict[str, Any], report: GeoReport, name: str, auth: str) -> Reason:
     """Why this job has given nothing, as far as GitHub knows it."""
+    if job["conclusion"] == "timed_out" and name in TOO_LONG:
+        return Reason(TOO_LONG[name])
     if job["conclusion"] in ("cancelled", "timed_out"):
         if job["conclusion"] == "timed_out" or duration(job) >= TIME_LIMIT - TIME_LIMIT_SLACK:
             return Reason(ABOUT_AUDITS["timeout"])
         return Reason("The run was cancelled on GitHub")
     try:
-        log = await gh.job_log(job["id"])
+        log = await when_there(lambda: gh.job_log(job["id"]), _pause)
     except (GitHubError, AuthError, httpx.HTTPError) as exc:
         logger.warning("Audit %s: can't read why it failed: %r", report.id, exc)
         return explain("", report, auth)
@@ -371,6 +417,8 @@ async def _why(gh: GitHubClient, job: dict[str, Any], report: GeoReport, auth: s
         return explain("no_key", report, auth)
     said = [word for word, _ in REASON.findall(log)]
     word = said[-1] if said else ""
+    if word in WHY and word not in ABOUT_AUDITS:  # about the key of Olostep, and not about that of the agent
+        return Reason(WHY[word], KEY_PROBLEM.get(word))
     if word in ABOUT_AUDITS:
         return Reason(ABOUT_AUDITS[word])
     kind = MEANING.get(word, word)
@@ -382,10 +430,9 @@ async def _why(gh: GitHubClient, job: dict[str, Any], report: GeoReport, auth: s
 async def _file(gh: GitHubClient, report: GeoReport, name: str) -> dict[str, Any] | None:
     """What the job has left. None: GitHub does not have it yet."""
     artifact, inside = FILES[name]
-    found = next((a for a in await gh.list_artifacts(report.run_id) if a["name"] == artifact and not a["expired"]), None)
-    if found is None:
+    found, archive = await artifact_of(gh, report.run_id, artifact, ARCHIVE_BYTES)
+    if not found:
         return None
-    archive = await gh.download_artifact(found["id"], ARCHIVE_BYTES)
     if archive is None:
         raise Unusable(ABOUT_AUDITS["too_large"])
     return await asyncio.to_thread(unpack, archive, inside)
@@ -400,9 +447,21 @@ async def _take(
     started_at: str | None,
     finished_at: str | None,
 ) -> None:
-    """Check what an agent has answered, and keep it."""
+    """Check what a job has brought, and keep it."""
     # Kept with what was found: when the step is repeated, the old answer is still shown.
     made = {"made_at": finished_at or _now().isoformat(), "run_url": report.run_url}
+    if name == QUESTIONS:
+        await _save(session, report, asked=read_questions(found))
+        return
+    if name == GOOGLE:
+        data = report.data
+        if not data.get("asked"):
+            raise Unusable("There are no questions that these results belong to")
+        google = read_google(found, data["asked"]["questions"], data["address"], data["country"], data["language"])
+        some = any(one["state"] != "failed" for one in google["searches"])
+        # With nothing in it, it does not take the place of older results. It only says what is paid for.
+        await _save(session, report, **({"google": google, "paid": None} if some else {"paid": google}))
+        return
     if name == RESEARCH:
         given, language = report.data["given"], report.data.get("write_in", "en")
         research = await asyncio.to_thread(
@@ -431,11 +490,57 @@ async def _take(
     await _save(session, report, report=kept | made, read_at=read_at.isoformat(), left_out=left_out)
 
 
+ASKS_GOOGLE = "Ask Google"  # the step of the workflow that has the key
+
+
+async def _keep_paid(session: AsyncSession, gh: GitHubClient, report: GeoReport, job: dict[str, Any], tries: dict[str, int]) -> bool:
+    """What Google's job has got before it failed or was stopped: it is paid for, so another try reads it.
+
+    False: its file has yet to show up. If the key was never used, there is nothing to wait for.
+    """
+    if "paid" in tries or not any(s.get("name") == ASKS_GOOGLE and s.get("conclusion") != "skipped" for s in job.get("steps") or []):
+        return True
+    try:
+        if found := await _file(gh, report, GOOGLE):
+            await _take(session, gh, report, GOOGLE, found, None, None)
+        else:
+            tries["looked"] = tries.get("looked", 0) + 1
+            if tries["looked"] < FILE_TRIES:
+                return False
+    except Unusable as exc:
+        logger.warning("Audit %s: what Google's job has left can't be used: %r", report.id, exc.__cause__ or exc)
+    tries["paid"] = 1
+    return True
+
+
+async def _ask_assistants(session: AsyncSession, report: GeoReport, site: Site, start: Start) -> None:
+    """Once the questions are there and the run goes on, the AI assistants are asked too. Once for each audit."""
+    data = report.data
+    if not data.get("olostep") or not data.get("asked") or "answers" in data or report.stop_requested_at:
+        return
+    await lock_site(session, site.id)
+    await session.refresh(site)
+    # Stop takes the same lock. Whoever has pressed it a moment ago wants nobody to be asked.
+    await session.refresh(report, ["stop_requested_at"])
+    if report.stop_requested_at:
+        await session.commit()
+        return
+    asking = None
+    if site.production_url == data["url"]:
+        if step(report, QUESTIONS) in data["steps"] and (site.country, site.language) == (data["country"], data["language"]):
+            keep(site, data["asked"]["names"], data["asked"]["questions"])
+        asking = await answers.begin(session, site, data["asked"], data["country"], data["language"])
+    # Another measurement may be going on. Then this audit has none.
+    await _save(session, report, answers=str(asking.id) if asking else None)
+    if asking:
+        start(asking.id)
+
+
 async def _note(
     session: AsyncSession, gh: GitHubClient, report: GeoReport, site: Site, jobs: list[dict[str, Any]], tries: dict[str, int]
 ) -> bool:
     """Bring the steps up to date with GitHub's jobs, in their order. False: a file is still missing."""
-    for name, title in JOBS.items():
+    for name, title in ((name, JOBS[name]) for name in on_github(report)):
         known = step(report, name)
         job = next((j for j in jobs if j["name"] == title), None)
         if job is None or known["state"] not in (WAITING, RUNNING):
@@ -460,18 +565,23 @@ async def _note(
             else:
                 await _end(session, report, name, DONE, **times, conclusion=conclusion)
         elif conclusion == "skipped" or report.stop_requested_at:
-            pass  # it has not begun, or was stopped with the rest: the end of the run says which
+            # It has not begun, or was stopped with the rest: the end of the run says which.
+            if name == GOOGLE and not await _keep_paid(session, gh, report, job, tries):
+                return False
+        elif name == GOOGLE and not await _keep_paid(session, gh, report, job, tries):
+            return False
         else:
             auth = report.data.get("auth") or await key_of(session, site, report.provider or "")
             await session.commit()
-            why = await _why(gh, job, report, auth)
+            why = await _why(gh, job, report, name, auth)
             if why.key_problem:
-                await forget_key(session, site, report.provider or "", why.key_problem, report.dispatched_at or _now())
+                whose = KEY if why.text in WHY.values() else report.provider or ""
+                await forget_key(session, site, whose, why.key_problem, report.dispatched_at or _now())
             await _end(session, report, name, FAILED, why.text, **times, conclusion=conclusion)
     return True
 
 
-async def _follow(session: AsyncSession, gh: GitHubClient, report: GeoReport, site: Site) -> None:
+async def _follow(session: AsyncSession, gh: GitHubClient, report: GeoReport, site: Site, start: Start) -> None:
     """Until GitHub says that the run is over. Cancel it if the person wants that."""
     cancelled = False
     silent_since: datetime | None = None
@@ -480,18 +590,16 @@ async def _follow(session: AsyncSession, gh: GitHubClient, report: GeoReport, si
         await session.refresh(report, ["stop_requested_at"])
         await session.commit()
         stop = report.stop_requested_at
+        new = report.dispatched_at is not None and _now() - report.dispatched_at < NEW_RUN
         try:
             if stop and (not cancelled or _now() - stop > FORCE_CANCEL_AFTER):
-                try:
-                    await gh.cancel_run(report.run_id, force=cancelled)
-                except GitHubError as exc:
-                    if exc.status != 409:  # 409: it is over already
-                        raise
+                await cancel_run(gh, report.run_id, cancelled, new)
                 cancelled = True
-            run = await gh.get_run(report.run_id)
-            jobs = await gh.list_run_jobs(report.run_id)
+            run = await run_of(gh, report.run_id, new)
+            jobs = await jobs_of(gh, report.run_id)
             complete = await _note(session, gh, report, site, jobs, tries)
-            if run["status"] == "completed" and any(j["status"] != "completed" for j in jobs if j["name"] in JOBS.values()):
+            await _ask_assistants(session, report, site, start)
+            if run["status"] == "completed" and (not jobs or any(j["status"] != "completed" for j in jobs if j["name"] in JOBS.values())):
                 # The list of the jobs is a little behind.
                 tries["jobs"] = tries.get("jobs", 0) + 1
                 complete = complete and tries["jobs"] >= FILE_TRIES
@@ -517,12 +625,15 @@ async def _clean_up(gh: GitHubClient, report: GeoReport) -> None:
 
     Not while the review has given nothing: “Try again” needs what the research has found, or the report itself.
     """
-    last = RESEARCH if step(report, REVIEW)["state"] == SKIPPED else REVIEW
-    if report.run_id is None or step(report, last)["state"] != DONE:
+    last = next((name for name in (REVIEW, RESEARCH, GOOGLE) if step(report, name)["state"] != SKIPPED), None)
+    if report.run_id is None or (last != GOOGLE and step(report, last or REVIEW)["state"] != DONE):
         return
+    # A research that has failed is repeated in this run, and begins with these two.
+    kept = () if step(report, RESEARCH)["state"] in (DONE, SKIPPED) else EXTRA
+    names = [file for step_id, (file, _) in FILES.items() if step_id not in kept]
     try:
         for artifact in await gh.list_artifacts(report.run_id):
-            if artifact["name"] in [name for name, _ in FILES.values()]:
+            if artifact["name"] in names:
                 await gh.delete_artifact(artifact["id"])
     except (GitHubError, AuthError, httpx.HTTPError) as exc:
         logger.warning("Audit %s: its files stay on GitHub for a day: %r", report.id, exc)
@@ -540,11 +651,11 @@ async def _finish(session: AsyncSession, report: GeoReport, exc: Exception | Non
     error = None if exc is None or isinstance(exc, Stopped) else error_text(exc)
     for s in report.data["steps"]:
         if s["state"] in (WAITING, RUNNING):
-            why = None if stopped else error or "It did not begin on GitHub"
+            why = None if stopped else error or ("There were no questions to ask" if s["id"] == GOOGLE else "It did not begin on GitHub")
             s = {**s, "state": STOPPED if stopped else FAILED, "error": why, "finished_at": now}
-            error = error or why
+            error = error or (why if s["id"] not in EXTRA else None)
         steps.append(s)
-    bad = [s for s in steps if s["state"] == FAILED]
+    bad = [s for s in steps if s["state"] == FAILED and s["id"] not in EXTRA]
     report.data = {**report.data, "steps": steps}
     if stopped:
         report.status = STOPPED
@@ -557,7 +668,8 @@ async def _finish(session: AsyncSession, report: GeoReport, exc: Exception | Non
     await session.commit()
 
 
-async def run_audit_job(report_id: uuid.UUID) -> None:
+async def run_audit_job(report_id: uuid.UUID, start: Start = lambda _: None) -> None:
+    """`start`: begins the work on the AI answers. Without it app/jobs.py finds them later."""
     async with SessionLocal() as session:
         row = (
             await session.execute(select(GeoReport, Site).join(Site).where(GeoReport.id == report_id))
@@ -572,11 +684,11 @@ async def run_audit_job(report_id: uuid.UUID) -> None:
             if step(report, CHECKS)["state"] in (WAITING, RUNNING):
                 await _checks(session, report, site)
             if report.run_id is not None and not await _again(session, gh, report, site):
-                begin_again(report, tuple(JOBS))
+                begin_again(report, on_github(report))
                 await session.commit()
             if report.run_id is None:
                 await _start(session, gh, report, site)
-            await _follow(session, gh, report, site)
+            await _follow(session, gh, report, site, start)
         except Exception as exc:
             await session.rollback()
             if await session.scalar(select(GeoReport.id).where(GeoReport.id == report_id)) is None:

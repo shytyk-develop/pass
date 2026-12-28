@@ -1,9 +1,9 @@
-"""Which server process works on which request, and on which audit of a site.
+"""Which server process works on which request, on which audit of a site, and on which look at the AI answers.
 
 GitHub goes on without Pass, so neither must be lost when the server restarts. The process that works on one
 writes its id and a deadline into the row and keeps moving the deadline. Once the deadline has passed, any
-other process may take it over; app/worker.py and app/geo/audit_job.py then carry on from what the database
-and GitHub say.
+other process may take it over; app/worker.py, app/geo/audit_job.py and app/geo/answers_job.py then carry on from
+what the database and GitHub say.
 """
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine
 from datetime import timedelta
+from functools import partial
 from typing import Any
 
 from sqlalchemy import ColumnElement, Select, func, or_, select, update
@@ -19,6 +20,8 @@ from sqlalchemy import ColumnElement, Select, func, or_, select, update
 from app.db import SessionLocal
 from app.geo import reports
 from app.geo.audit_job import run_audit_job
+from app.geo.answers import ANSWERS
+from app.geo.answers_job import run_answers_job
 from app.geo.audits import AUDIT, RUNNING
 from app.models import UNFINISHED, GeoReport, Request, RequestStatus
 from app.worker import run_request_job, run_ship_job
@@ -58,13 +61,15 @@ async def run(request_id: uuid.UUID) -> None:
         await _check_again(request_id)
 
 
-def start_audit(report_id: uuid.UUID) -> None:
-    """Work on the audit in the background, unless somebody does already."""
-    _spawn(run_audit(report_id))
+def start_geo(report_id: uuid.UUID) -> None:
+    """Work on an audit or on AI answers in the background, unless somebody does already."""
+    _spawn(run_geo(report_id))
 
 
-async def run_audit(report_id: uuid.UUID) -> None:
-    await _hold(GeoReport, report_id, run_audit_job)
+async def run_geo(report_id: uuid.UUID) -> None:
+    async with SessionLocal() as session:
+        kind = await session.scalar(select(GeoReport.kind).where(GeoReport.id == report_id))
+    await _hold(GeoReport, report_id, run_answers_job if kind == ANSWERS else partial(run_audit_job, start=start_geo))
 
 
 Kind = type[Request] | type[GeoReport]
@@ -73,7 +78,7 @@ Kind = type[Request] | type[GeoReport]
 def _unfinished(kind: Kind) -> ColumnElement[bool]:
     if kind is Request:
         return Request.status.in_(UNFINISHED) & Request.site_id.is_not(None)
-    return (GeoReport.kind == AUDIT) & (GeoReport.status == RUNNING)
+    return GeoReport.kind.in_((AUDIT, ANSWERS)) & (GeoReport.status == RUNNING)
 
 
 async def _hold(kind: Kind, row_id: uuid.UUID, job: Callable[[uuid.UUID], Awaitable[Any]]) -> Any:
@@ -167,7 +172,7 @@ async def pick_up() -> None:
         try:
             rows = []
             async with SessionLocal() as session:
-                for kind, carry_on in ((Request, start), (GeoReport, start_audit)):
+                for kind, carry_on in ((Request, start), (GeoReport, start_geo)):
                     free = func.coalesce(kind.watched_until < func.now(), True).label("free")
                     found = await session.execute(select(kind.id, free).where(_unfinished(kind)))
                     rows += [(row.free, carry_on, row.id) for row in found]

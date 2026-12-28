@@ -1,0 +1,1065 @@
+"""Google and AI assistants in the window: with an audit and without one, late, stopped, broken off, and never paid for twice."""
+import asyncio
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+from sqlalchemy import select, text, update
+
+from app import jobs as app_jobs
+from app.agent_setup import WORKFLOW
+from app.geo import answers as measured
+from app.geo import answers_job, audit_job
+from app.geo.questions import keep, saved
+from app.models import GeoReport, Site
+from tests.audit_github import ENGINES, GOOGLE, QUESTIONS, RESEARCH, REVIEW, AuditGitHub, asks, said
+from tests.conftest import alembic, create_database, database_url
+from tests.test_audits import CUSTOMERS, at_once, begin, github, press, ready, research, states  # noqa: F401
+from tests.test_geo import geo, waits, web  # noqa: F401
+from tests.test_restore import site  # noqa: F401
+from tests.test_sites import ORIGIN, connect, switch_user, two_people  # noqa: F401
+
+pytestmark = pytest.mark.anyio
+
+FILE = ".github/workflows/pass-agent.yml"
+LUNCH, PRICE, WHO = "Where can a team have lunch?", "What does a lunch cost?", "Who is Cafe?"
+WRITTEN = {
+    "version": 1, "names": ["Cafe"],
+    "questions": [
+        {"id": "q1", "text": LUNCH, "query": "team lunch town", "intent": "place", "main": True},
+        {"id": "q2", "text": PRICE, "query": "lunch price town", "intent": "price", "main": True},
+        {"id": "q3", "text": WHO, "query": "Cafe", "intent": "name", "main": True},
+    ],
+}  # fmt: skip
+
+
+def search(number: int, **changes) -> dict:
+    question = WRITTEN["questions"][number - 1]
+    return {
+        "id": question["id"], "query": question["query"], "state": "found", "why": None, "way": "batch", "retrieve_id": f"r{number}",
+        "looked": 9, "hidden": 1, "site": None, "above": ["bean.example"],
+        "results": [{"position": 1, "url": "https://bean.example/lunch", "title": "Bean", "snippet": "Lunch"}],
+    } | changes  # fmt: skip
+
+
+def lost(number: int, why: str = "olostep_slow") -> dict:
+    question = WRITTEN["questions"][number - 1]
+    return {"id": question["id"], "query": question["query"], "state": "failed", "why": why, "way": "batch", "retrieve_id": None}
+
+
+def googled(*searches: dict, **batch) -> dict:
+    batch = {"state": "ready", "why": None, "batch": "g-1", "asked_at": "2026-01-01T10:00:00Z", "credits": 2, "seconds": 3} | batch
+    found = list(searches) or [search(1, site={"position": 4, "url": "https://cafe.example.dev/menu"}), search(2, way="near"), search(3)]
+    return {"version": 1, "country": "NL", "language": "en", "site": "cafe.example.dev", "made_at": "2026-01-01T10:00:09Z", "batch": batch, "near": None, "searches": found}
+
+
+class Clock:
+    """Nobody waits here. `waited`: how long somebody would have waited between two runs."""
+
+    def __init__(self) -> None:
+        self.ahead, self.waited = timedelta(), 0.0
+
+    def now(self) -> datetime:
+        return datetime.now(timezone.utc) + self.ahead
+
+    async def pause(self, seconds: float) -> None:
+        self.ahead += timedelta(seconds=seconds)
+        self.waited += seconds
+        await asyncio.sleep(0)
+
+
+@pytest.fixture
+def clock(monkeypatch) -> Clock:
+    clock = Clock()
+    monkeypatch.setattr(answers_job, "_now", clock.now)
+    monkeypatch.setattr(answers_job, "_pause", clock.pause)
+    monkeypatch.setattr(answers_job, "LOOK_FOR_STOP", 30.0)
+    return clock
+
+
+@pytest.fixture
+async def keyed(client, ready, github, clock) -> str:  # noqa: F811
+    """A site whose owner has said that the key of Olostep is there."""
+    # What Google has shown counts as a search of the research.
+    seen = [one | {"google": True} if n < 2 else one for n, one in enumerate(github.answers[RESEARCH]["searches"])]
+    github.answers |= {QUESTIONS: WRITTEN, GOOGLE: googled(), RESEARCH: github.answers[RESEARCH] | {"searches": seen}}
+    said_so = await client.put(f"/sites/{ready}/geo/olostep", json={"ready": True}, headers=ORIGIN)
+    assert said_so.json()["olostep"]["ready"] is True
+    return ready
+
+
+async def audit(client, jobs, site_id: str, **changes) -> dict:  # noqa: F811
+    """The audit alone: what it has begun besides waits in `jobs`."""
+    started = await begin(client, site_id, **changes)
+    assert started.status_code == 202, started.text
+    await jobs.pop(0)
+    return await geo(client, site_id)
+
+
+async def look_again(client, site_id: str, credits: int = 27):
+    return await client.post(f"/sites/{site_id}/geo/answers", json={"credits": credits}, headers=ORIGIN)
+
+
+async def try_again(client, site_id: str, credits: int = 0):
+    return await client.post(f"/sites/{site_id}/geo/answers/retry", json={"credits": credits}, headers=ORIGIN)
+
+
+async def write(client, site_id: str, *questions: tuple):
+    body = {"questions": [dict(zip(("text", "query", "id"), q)) for q in questions]}
+    return await client.put(f"/sites/{site_id}/geo/questions", json=body, headers=ORIGIN)
+
+
+@pytest.fixture
+async def asked(client, keyed) -> str:
+    """And with two questions, and the one about the name."""
+    await client.put(f"/sites/{keyed}/geo/questions", json={"questions": []}, headers=ORIGIN)
+    from app.db import SessionLocal
+
+    async with SessionLocal() as session:
+        await session.execute(update(Site).values(country="NL", language="en"))
+        await session.commit()
+    assert (await write(client, keyed, (LUNCH, "team lunch town"), (PRICE, "lunch price town"))).status_code == 200
+    return keyed
+
+
+def table(got: dict) -> dict[tuple[str, str], str]:
+    return {(c["question"], c["engine"]): c["status"] for c in got["answers"]["answers"]}
+
+
+def of(got: dict) -> dict[str, str]:
+    return {e["id"]: e["state"] for e in got["answers"]["engines"]}
+
+
+# --- With an audit ------------------------------------------------------------------------
+
+
+async def test_an_audit_with_a_key(client, github, db, jobs, keyed):  # noqa: F811
+    got = await audit(client, jobs, keyed)
+    # The report is there, and nobody has been asked yet: it does not wait for the assistants.
+    assert got["run"]["status"] == "done" and got["review"] and len(jobs) == 1
+    assert [(s["id"], s["state"]) for s in got["run"]["steps"]] == [
+        ("checks", "done"), ("questions", "done"), ("google", "done"), ("research", "done"), ("review", "done"),
+    ]  # fmt: skip
+    assert got["run"]["credits"] == {"limit": 3, "known": 2, "unknown": 0}
+    assert (got["answers"]["status"], set(table(got).values()), github.ordered) == ("running", {"waiting"}, [])
+    (told,) = github.audits
+    assert told["questions"] == "" and told["questions_task"] and json.loads(told["olostep"]) == {"country": "NL", "language": "en"}
+    assert set(json.loads(told["schemas"])) == {"research", "report", "questions"}
+
+    first, second, name = got["google"]["searches"]
+    assert (first["text"], first["place"], first["above"]) == (LUNCH, {"position": 4, "url": "https://cafe.example.dev/menu"}, ["bean.example"])
+    assert (second["place"], second["approximate"], second["looked"], second["hidden"]) == (None, True, 9, 1)
+    assert got["research"]["sources"] == ["claude", "google"]
+    assert [q["answers"][0]["source"] for q in got["research"]["questions"]] == ["google", "google"]
+    # They are kept with the site.
+    assert [(q["text"], q["query"]) for q in got["questions"]] == [(LUNCH, "team lunch town"), (PRICE, "lunch price town"), (WHO, "Cafe")]
+    assert got["olostep"] | {"secret": ""} == {"ready": True, "problem": None, "secret": "", "audit_credits": 30, "answers_credits": 27}
+
+    github.engines = {"chatgpt": [{"answers": [said(WRITTEN["questions"][0], "cited"), said(WRITTEN["questions"][1], "named")]}]}
+    await jobs.pop()
+    got = await geo(client, keyed)
+    assert got["answers"]["status"] == "done" and github.ordered == list(ENGINES)
+    assert got["answers"]["total"] == {"cited": 1, "named": 1, "of": 6}
+    assert got["answers"]["credits"] == {"limit": 27, "known": 27, "unknown": 0}
+    assert {a["name"] for a in github.artifacts.values()} == set()
+    # The texts are not in what is asked every few seconds.
+    assert "An answer to" not in json.dumps(got) and "results" not in got["google"]["searches"][0]
+    texts = (await client.get(f"/sites/{keyed}/geo/answers")).json()
+    assert texts[2]["text"] == f"An answer to {LUNCH}" and texts[2]["sources"][0]["url"] == "https://cafe.example.dev/menu"
+
+    # The next audit does not write them again, and says what it takes.
+    got = await audit(client, jobs, keyed)
+    assert [s["id"] for s in got["run"]["steps"]] == ["checks", "google", "research", "review"]
+    assert [q["text"] for q in json.loads(github.audits[-1]["questions"])["questions"]] == [LUNCH, PRICE, WHO]
+    assert github.audits[-1]["questions_task"] == ""
+
+
+async def test_without_a_key_all_is_as_before(client, github, jobs, ready):  # noqa: F811
+    got = await audit(client, jobs, ready)
+    assert states(got) == ["done"] * 3 and not jobs and got["run"]["credits"] is None
+    assert not {"olostep", "questions", "questions_task", "site"} & set(github.audits[0])
+    assert (got["google"], got["answers"], got["questions"], got["olostep"]["ready"]) == (None, None, [], False)
+    refused = await look_again(client, ready)
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "no_olostep")
+
+
+async def test_the_owner_can_leave_it_out(client, github, jobs, keyed):  # noqa: F811
+    got = await audit(client, jobs, keyed, olostep=False)
+    assert states(got) == ["done"] * 3 and not jobs and "olostep" not in github.audits[0]
+
+
+@pytest.mark.parametrize(("word", "problem"), [("no_olostep_key", "missing"), ("olostep_key", "rejected")])
+async def test_a_key_that_is_not_there_costs_no_report(client, github, jobs, keyed, word, problem):  # noqa: F811
+    github.plans = [["", "Questions failure", "Research success", "Code review success", "end"]]
+    github.log = f"2026-01-01T10:00:00.0Z pass-reason: {word}\n"
+    got = await audit(client, jobs, keyed)
+    assert got["run"]["status"] == "done" and states(got) == ["done", "failed", "failed", "done", "done"]
+    assert "OLOSTEP_API_KEY" in got["run"]["steps"][1]["error"] and got["run"]["steps"][2]["error"] == "There were no questions to ask"
+    assert (got["olostep"]["ready"], got["olostep"]["problem"]) == (False, problem)
+    assert not jobs and not got["run"]["can_retry"]
+    # Only this key is in doubt.
+    assert (await client.get(f"/sites/{keyed}/agent")).json()["providers"][0]["ready"] is True
+
+
+async def test_google_fails_and_is_asked_again_by_itself(client, github, jobs, asked):  # noqa: F811
+    github.plans = [["", "Google failure", "Research success", "Code review success", "end"]]
+    github.log = "2026-01-01T10:00:00.0Z pass-reason: olostep_slow\n"
+    github.answers[GOOGLE] = googled(lost(1), lost(2), state="waiting", credits=None, seconds=None)
+    github.answers[RESEARCH] = research()  # it has searched by itself
+    got = await audit(client, jobs, asked)
+    assert got["run"]["status"] == "done" and got["run"]["can_retry"] and got["google"] is None
+    assert got["research"]["sources"] == ["claude"]
+    github.answers[GOOGLE] = googled()
+    assert (await press(client, asked, "retry")).status_code == 202
+    assert len(jobs) == 2  # the assistants, and Google
+    await jobs.pop()
+    got = await geo(client, asked)
+    told = github.audits[-1]
+    # Nothing but Google, and that from the batch that is paid for.
+    assert (told["research_task"], told["task"], told["questions_task"], told["site"]) == ("", "none", "", "")
+    assert json.loads(told["olostep"])["known"]["batches"] == {"google": {"batch": "g-1", "asked_at": "2026-01-01T10:00:00+00:00"}}
+    assert got["run"]["status"] == "done" and states(got) == ["done"] * 4 and got["google"]["searches"][0]["place"]
+    assert got["review"] and not got["run"]["can_retry"]
+
+
+async def test_the_research_fails_and_the_review_does_not(client, github, jobs, asked):  # noqa: F811
+    """The repeated research begins with the files of Google. They stay on GitHub, and Google is not asked again."""
+    github.plans = [["", "Google success", "Research failure", "Code review success", "end"], ["", "Research success", "Code review success", "end"]]
+    got = await audit(client, jobs, asked)
+    assert got["run"]["status"] == "failed" and got["run"]["retry_credits"] == 0
+    assert {a["name"] for a in github.artifacts.values()} == {"pass-google"}
+    await press(client, asked, "retry")
+    during = await geo(client, asked)
+    assert [s["state"] for s in during["run"]["steps"]] == ["done", "done", "waiting", "waiting"]
+    await jobs.pop()
+    got = await geo(client, asked)
+    assert got["run"]["status"] == "done" and github.reruns == ["rerun-failed-jobs"] and not github.artifacts
+
+
+async def test_google_came_after_the_research(client, github, jobs, asked):  # noqa: F811
+    """Then the research has not seen it, and what it says is not Google's word. And one missing search can be had alone."""
+    github.answers[GOOGLE] = googled(search(1, site={"position": 4, "url": "https://cafe.example.dev/menu"}), lost(2))
+    got = await audit(client, jobs, asked)
+    assert got["run"]["status"] == "done" and (got["run"]["can_retry"], got["run"]["retry_credits"]) == (True, 1)
+    github.answers[GOOGLE] = googled()
+    own = json.loads(json.dumps(github.answers[RESEARCH]))
+    for one in own["searches"]:
+        one.pop("google", None)
+    github.answers[RESEARCH] = own
+    await press(client, asked, "retry")
+    while jobs:
+        await jobs.pop()
+    got = await geo(client, asked)
+    assert all(s["state"] == "found" for s in got["google"]["searches"]) and not got["run"]["can_retry"]
+    github.answers[GOOGLE] = googled(lost(1), lost(2))
+    got = await audit(client, jobs, asked)
+    assert got["research"]["sources"] == ["claude"]
+
+
+async def test_a_failed_review_does_not_bring_google_back(client, github, jobs, asked):  # noqa: F811
+    github.plans = [["", "Google failure", "Research success", "Code review failure", "end"], ["", "Code review success", "end"]]
+    github.answers[GOOGLE] = googled(search(1), lost(2))
+    got = await audit(client, jobs, asked)
+    assert got["run"]["status"] == "failed" and got["google"]["searches"][0]["state"] == "found"
+    await press(client, asked, "retry")
+    await jobs.pop()
+    got = await geo(client, asked)
+    assert github.reruns == [REVIEW] and got["run"]["status"] == "done" and got["run"]["can_retry"]  # Google can still be had
+
+
+async def test_a_repeated_audit_does_not_ask_the_assistants_again(client, github, jobs, asked):  # noqa: F811
+    github.plans = [["", "Google success", "Research failure", "end"], ["", "Research success", "Code review success", "end"]]
+    await audit(client, jobs, asked)
+    await jobs.pop()
+    await press(client, asked, "retry")
+    await jobs.pop()
+    got = await geo(client, asked)
+    assert got["run"]["status"] == "done" and not jobs and github.ordered == list(ENGINES)
+
+
+async def test_in_a_new_run_google_is_read_and_not_paid_for(client, github, jobs, asked):  # noqa: F811
+    github.plans = [["", "Google success", "Research failure", "end"]]
+    await audit(client, jobs, asked)
+    del github.runs[900]["events"]  # somebody has deleted the run
+    github.runs[900] = {"id": 900, "branch": "gone", "states": [], "status": "gone", "conclusion": None, "display_title": "x"}
+
+    real = github._run_api
+
+    def without(request, path, body):
+        if path.startswith("actions/runs/900"):
+            return httpx.Response(404, json={"message": "Not Found"})
+        return real(request, path, body)
+
+    github._run_api = without
+    await press(client, asked, "retry")
+    await jobs.pop()
+    known = json.loads(github.audits[-1]["olostep"])["known"]
+    assert known == {"batches": {}, "google": [
+        {"query": "team lunch town", "retrieve_id": "r1", "way": "batch"}, {"query": "lunch price town", "retrieve_id": "r2", "way": "near"},
+    ]}  # fmt: skip
+
+
+async def test_stop_takes_the_assistants_along(client, github, jobs, asked):  # noqa: F811
+    await begin(client, asked)
+
+    async def stop_it():
+        await press(client, asked, "stop")
+
+    github.plans = [["", "Google success", "Research in_progress", *[""] * 50]]
+    tasks = []
+
+    def on_event(event: str) -> None:
+        if event == "Research in_progress":
+            tasks.append(asyncio.ensure_future(stop_it()))
+
+    github.on_event = on_event
+    await jobs.pop(0)
+    await asyncio.gather(*tasks)
+    github.on_event = None
+    got = await geo(client, asked)
+    assert got["run"]["status"] == "stopped" and got["answers"]["stopping"]
+    await jobs.pop()
+    got = await geo(client, asked)
+    assert got["answers"]["status"] == "stopped" and github.ordered == [] and set(table(got).values()) == {"stopped"}
+
+
+async def test_only_one_measurement_at_a_time(client, github, jobs, asked):  # noqa: F811
+    assert (await look_again(client, asked)).status_code == 202 and (await look_again(client, asked)).status_code == 202
+    assert len(jobs) == 1
+    waiting = jobs.pop()
+    got = await audit(client, jobs, asked)
+    assert got["run"]["status"] == "done" and not jobs  # this audit has none of its own
+    await waiting
+    assert github.ordered == list(ENGINES)
+
+
+# --- Late, asleep, stopped ----------------------------------------------------------------
+
+
+async def test_each_one_is_shown_as_soon_as_it_is_ready(client, github, jobs, asked):  # noqa: F811
+    seen = []
+    github.answer_plans = [["", f"{asks('chatgpt')} success", "", f"{asks('aimode')} success", "", f"{asks('overview')} success", "end"]]
+    tasks = []
+
+    async def look() -> None:
+        seen.append(of(await geo(client, asked)))
+
+    github.on_event = lambda event: tasks.append(asyncio.ensure_future(look())) if event == "" else None
+    await look_again(client, asked)
+    await jobs.pop()
+    await asyncio.gather(*tasks)
+    assert {"overview": "waiting", "aimode": "waiting", "chatgpt": "ready"} in seen or {"overview": "waiting", "aimode": "ready", "chatgpt": "ready"} in seen
+
+
+async def test_a_slow_one_is_looked_at_four_times_and_not_more(client, github, jobs, asked, clock):  # noqa: F811
+    github.engines = {"overview": ["waiting"] * 5}
+    began = clock.now()
+    times = []
+    real = answers_job._plan
+
+    async def plan(session, report, action, engines, **changes):
+        times.append((action, list(engines), round((clock.now() - began).total_seconds() / 60)))
+        await real(session, report, action, engines, **changes)
+
+    answers_job._plan = plan
+    try:
+        await look_again(client, asked)
+        await jobs.pop()
+    finally:
+        answers_job._plan = real
+    assert times == [("send", list(ENGINES), 0), *(("collect", ["overview"], n) for n in (7, 10, 15, 40))]
+    got = (await geo(client, asked))["answers"]
+    assert got["status"] == "failed" and "40 minutes" in got["error"] and (got["can_retry"], got["retry_credits"]) == (True, 0)
+    assert github.ordered == list(ENGINES)
+    assert all(a["known"]["batches"]["overview"]["batch"] == "b-overview-1" for a in github.asked[1:])
+    # Later somebody tries once more: it is read at once, and nothing is ordered.
+    assert (await try_again(client, asked)).status_code == 202
+    await jobs.pop()
+    got = await geo(client, asked)
+    assert got["answers"]["status"] == "done" and github.asked[-1]["action"] == "collect" and len(github.asked) == 6
+    assert github.ordered == list(ENGINES) and set(of(got).values()) == {"ready"}
+
+
+async def test_the_window_says_when_it_looks_again(client, github, jobs, asked, monkeypatch):  # noqa: F811
+    github.engines = {"overview": ["waiting"]}
+
+    class Asleep(Exception):
+        pass
+
+    async def sleep(seconds: float) -> None:
+        if seconds > answers_job.POLL_INTERVAL:
+            raise asyncio.CancelledError
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(answers_job, "_pause", sleep)
+    await look_again(client, asked)
+    with pytest.raises(asyncio.CancelledError):  # the server goes to sleep
+        await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    since = datetime.fromisoformat(got["next_look"]) - datetime.fromisoformat(got["engines"][0]["asked_at"])
+    assert got["status"] == "running" and since == timedelta(minutes=7) and set(of({"answers": got}).values()) == {"waiting", "ready"}
+
+
+async def test_the_server_was_asleep(client, github, db, jobs, asked, clock, monkeypatch):  # noqa: F811
+    """Whoever opens the window wakes it up. One look makes up for all that were missed."""
+    github.engines = {"overview": ["waiting"]}
+
+    async def sleep(seconds: float) -> None:
+        if seconds > answers_job.POLL_INTERVAL:
+            raise asyncio.CancelledError
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(answers_job, "_pause", sleep)
+    await look_again(client, asked)
+    with pytest.raises(asyncio.CancelledError):
+        await jobs.pop()
+    clock.ahead = timedelta(hours=3)
+    monkeypatch.setattr(answers_job, "_pause", clock.pause)
+    await geo(client, asked)
+    assert not jobs  # the row is a moment old: its job has the time to begin
+    await db.execute(update(GeoReport).values(created_at=GeoReport.created_at - timedelta(hours=3)))
+    await db.commit()
+    await geo(client, asked)
+    assert len(jobs) == 1
+    await jobs.pop()
+    got = await geo(client, asked)
+    assert got["answers"]["status"] == "done" and [a["action"] for a in github.asked] == ["send", "collect"]
+    assert github.ordered == list(ENGINES)
+
+
+async def test_restarted_at_any_point_nothing_is_ordered_twice(client, github, db, jobs, asked, monkeypatch, clock):  # noqa: F811
+    """The server is stopped after each of its saves, one after the other, and goes on."""
+    github.engines = {"overview": ["waiting", "waiting"]}
+    await look_again(client, asked)
+    report_id = await db.scalar(select(GeoReport.id).where(GeoReport.kind == "answers"))
+    await db.commit()
+    jobs.pop().close()
+    real, left = answers_job._save, [0]
+
+    async def save(*args, **kwargs):
+        await real(*args, **kwargs)
+        left[0] -= 1
+        if left[0] == 0:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(answers_job, "_save", save)
+    for _ in range(60):
+        left[0] = 1 + _ % 3
+        try:
+            await app_jobs.run_geo(report_id)
+        except asyncio.CancelledError:
+            continue
+        break
+    got = await geo(client, asked)
+    assert got["answers"]["status"] == "done" and github.ordered == list(ENGINES)
+    assert [a["action"] for a in github.asked].count("send") == 1
+
+
+async def test_stop_takes_back_what_has_not_begun(client, github, jobs, asked):  # noqa: F811
+    """The numbers of the batches come from the run that was cancelled, and another one takes them back."""
+    github.engines = {"overview": ["waiting"], "aimode": ["waiting"]}
+    tasks = []
+    github.answer_plans = [["", *(f"{asks(e)} in_progress" for e in ENGINES), f"{asks('chatgpt')} success", *[""] * 60]]
+
+    async def stop() -> None:
+        assert (await client.post(f"/sites/{asked}/geo/answers/stop", headers=ORIGIN)).json()["answers"]["stopping"]
+
+    github.on_event = lambda event: tasks.append(asyncio.ensure_future(stop())) if event == f"{asks('chatgpt')} success" else None
+    await look_again(client, asked)
+    await jobs.pop()
+    await asyncio.gather(*tasks)
+    got = (await geo(client, asked))["answers"]
+    assert got["status"] == "stopped" and [a["action"] for a in github.asked] == ["send", "cancel"]
+    assert of({"answers": got}) == {"overview": "stopped", "aimode": "stopped", "chatgpt": "ready"}
+    assert (got["engines"][0]["canceled"], got["engines"][0]["running"]) == (2, 1)
+    assert got["total"]["of"] == 2 and not got["can_retry"]  # they are gone, and asking again would be paid for
+    refused = await client.post(f"/sites/{asked}/geo/answers/stop", headers=ORIGIN)
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "not_running")
+
+
+async def test_stopped_while_nobody_works_on_it(client, github, jobs, asked, monkeypatch):  # noqa: F811
+    github.engines = {"overview": ["waiting"]}
+
+    async def stop(seconds: float) -> None:
+        if seconds > answers_job.POLL_INTERVAL:
+            await client.post(f"/sites/{asked}/geo/answers/stop", headers=ORIGIN)
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(answers_job, "_pause", stop)
+    await look_again(client, asked)
+    await jobs.pop()
+    got = await geo(client, asked)
+    assert got["answers"]["status"] == "stopped" and [a["action"] for a in github.asked] == ["send", "cancel"]
+
+
+async def test_a_stop_that_olostep_does_not_confirm_ends_too(client, github, jobs, asked, monkeypatch):  # noqa: F811
+    """One run to take them back, and not one after the other for ever. And the person hears that it is not certain."""
+    github.engines = {"overview": ["waiting"]}
+
+    async def stop(seconds: float) -> None:
+        if seconds > answers_job.POLL_INTERVAL:
+            await client.post(f"/sites/{asked}/geo/answers/stop", headers=ORIGIN)
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(answers_job, "_pause", stop)
+    github.cancel_with = {"state": "nonsense"}
+    await look_again(client, asked)
+    await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    assert got["status"] == "stopped" and [a["action"] for a in github.asked] == ["send", "cancel"]
+    assert got["engines"][0]["state"] == "stopped" and got["engines"][0]["why"] and not got["can_retry"]
+
+
+async def test_stop_in_the_moment_when_the_assistants_are_about_to_be_asked(client, github, db, jobs, asked, monkeypatch):  # noqa: F811
+    real = audit_job.lock_site
+
+    async def lock(session, site_id):
+        if not github.cancels and not (await db.scalar(select(GeoReport.stop_requested_at).where(GeoReport.kind == "audit"))):
+            await db.execute(update(GeoReport).values(stop_requested_at=datetime.now(timezone.utc)))
+        await db.commit()
+        await real(session, site_id)
+
+    monkeypatch.setattr(audit_job, "lock_site", lock)
+    got = await audit(client, jobs, asked)
+    assert got["run"]["status"] == "stopped" and got["answers"] is None and not jobs
+
+
+# --- What goes wrong ----------------------------------------------------------------------
+
+
+async def test_the_answer_of_github_got_lost(client, github, jobs, asked):  # noqa: F811
+    github.answer_lost = httpx.ReadTimeout("late")
+    await look_again(client, asked)
+    await jobs.pop()
+    got = await geo(client, asked)
+    assert got["answers"]["status"] == "done" and len(github.asked) == 1 and github.ordered == list(ENGINES)
+
+
+async def test_if_nobody_knows_whether_it_has_started_the_person_decides(client, github, jobs, asked):  # noqa: F811
+    github.dispatch_answers = [httpx.ReadTimeout("late")]
+    await look_again(client, asked)
+    await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    assert got["status"] == "failed" and "second time" in got["error"] and github.asked == []
+    assert (got["can_retry"], got["retry_credits"]) == (True, 27)
+    assert (await try_again(client, asked)).json()["detail"]["code"] == "price_changed"  # nobody pays without having seen it
+    assert (await try_again(client, asked, 27)).status_code == 202
+    await jobs.pop()
+    assert (await geo(client, asked))["answers"]["status"] == "done" and github.ordered == list(ENGINES)
+
+
+async def test_a_run_that_has_begun_after_all_is_taken(client, github, jobs, asked, monkeypatch):  # noqa: F811
+    """GitHub did not answer, and the run did not show up in its list at first. Trying again finds it there."""
+    github.answer_lost = httpx.ReadTimeout("late")
+
+    async def nothing(*_):
+        return None
+
+    monkeypatch.setattr(answers_job, "find_run", nothing)
+    await look_again(client, asked)
+    await jobs.pop()
+    assert (await geo(client, asked))["answers"]["status"] == "failed" and len(github.asked) == 1
+    monkeypatch.undo()
+    monkeypatch.setattr("app.jobs._spawn", jobs.append)
+    for module in ("app.auth", "app.github"):
+        monkeypatch.setattr(f"{module}._http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(github), follow_redirects=True))
+    monkeypatch.setattr(answers_job, "POLL_INTERVAL", 0)
+    await try_again(client, asked, 27)
+    await jobs.pop()
+    assert (await geo(client, asked))["answers"]["status"] == "done"
+    assert len(github.asked) == 1 and github.ordered == list(ENGINES)
+
+
+async def test_github_is_down_before_anything_is_asked(client, github, jobs, asked):  # noqa: F811
+    github.dispatch_answers = [httpx.ConnectError("down"), httpx.ConnectError("down")]
+    await look_again(client, asked)
+    await jobs.pop()
+    assert (await geo(client, asked))["answers"]["status"] == "done" and github.ordered == list(ENGINES)
+
+
+async def test_an_older_workflow_file_is_replaced_first(client, github, jobs, asked):  # noqa: F811
+    from tests.test_agent_setup import OLD
+
+    github.push("An older Pass", {FILE: OLD[-1]})
+    await look_again(client, asked)
+    await jobs.pop()
+    assert github.read()[FILE] == WORKFLOW and (await geo(client, asked))["answers"]["status"] == "done"
+
+
+async def test_a_changed_workflow_file_stops_it(client, github, jobs, asked):  # noqa: F811
+    github.push("Mine", {FILE: WORKFLOW + "\n# mine"})
+    await look_again(client, asked)
+    await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    assert got["status"] == "failed" and "differs from Pass" in got["error"] and got["retry_credits"] == 27 and github.asked == []
+
+
+async def test_what_is_gone_or_unsure_is_not_ordered_again(client, github, jobs, asked):  # noqa: F811
+    q1, q2, _ = WRITTEN["questions"]
+    gone = {"state": "gone", "why": "olostep_gone", "answers": [{"id": q["id"], "text_asked": q["text"], "state": "gone", "why": "olostep_gone"} for q in WRITTEN["questions"]]}
+    github.engines = {
+        "overview": [{"answers": [{"id": "q1", "text_asked": LUNCH, "state": "not_shown"}, {"id": "q2", "text_asked": PRICE, "state": "failed", "why": "olostep_form"}]}],
+        "aimode": [gone],
+        "chatgpt": [{"state": "unsure", "why": "olostep_unsure", "batch": None, "credits": None, "seconds": None}],
+    }  # fmt: skip
+    await look_again(client, asked)
+    await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    assert {key: status for key, status in table({"answers": got}).items() if key[0] != "q3"} == {
+        ("q1", "overview"): "not_shown", ("q2", "overview"): "failed", ("q1", "aimode"): "failed", ("q2", "aimode"): "failed",
+        ("q1", "chatgpt"): "failed", ("q2", "chatgpt"): "failed",
+    }  # fmt: skip
+    why = {(c["question"], c["engine"]): c["why"] for c in got["answers"]}
+    assert "deleted" in why["q1", "aimode"] and "paid for already" in why["q1", "chatgpt"] and why["q1", "overview"] is None
+    assert got["total"] == {"cited": 0, "named": 0, "of": 0} and got["credits"] == {"limit": 27, "known": 18, "unknown": 1}
+    assert not got["can_retry"] and (await try_again(client, asked, 100)).json()["detail"]["code"] == "nothing_to_retry"
+
+
+async def test_one_that_was_never_asked_can_be_asked_alone(client, github, jobs, asked):  # noqa: F811
+    broke = {"state": "failed", "why": "olostep_credits", "batch": None, "credits": None, "seconds": None}
+    github.engines = {"chatgpt": [broke]}
+    await look_again(client, asked)
+    await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    assert (got["can_retry"], got["retry_credits"]) == (True, 9) and "enough credits" in got["engines"][2]["why"]
+    await try_again(client, asked, 9)
+    await jobs.pop()
+    assert github.asked[-1]["engines"] == ["chatgpt"] and sorted(github.ordered) == ["aimode", "chatgpt", "chatgpt", "overview"]
+    assert (await geo(client, asked))["answers"]["total"]["of"] == 6
+
+
+async def test_the_key_is_refused_while_the_answers_are_waiting(client, github, jobs, asked):  # noqa: F811
+    github.engines = {"overview": ["waiting", {"state": "waiting", "why": "olostep_key", "credits": None, "seconds": None}]}
+    await look_again(client, asked)
+    await jobs.pop()
+    got = await geo(client, asked)
+    assert got["olostep"]["problem"] == "rejected" and got["answers"]["status"] == "failed" and len(github.asked) == 2
+    assert (await try_again(client, asked)).json()["detail"]["code"] == "no_olostep"
+    await client.put(f"/sites/{asked}/geo/olostep", json={"ready": True}, headers=ORIGIN)
+    await try_again(client, asked)
+    await jobs.pop()
+    assert (await geo(client, asked))["answers"]["status"] == "done" and github.ordered == list(ENGINES)
+
+
+async def test_a_job_without_a_file(client, github, jobs, asked):  # noqa: F811
+    """The machine is lost after the script has begun: something may be ordered. Before that nothing can be."""
+    github.answer_plans = [["", f"{asks('overview')} in_progress", f"{asks('overview')} failure", f"{asks('aimode')} failure", f"{asks('chatgpt')} success", "end"]]
+    github.engines = {"overview": [None]}
+    await look_again(client, asked)
+    await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    assert [e["state"] for e in got["engines"]] == ["failed", "failed", "ready"] and got["retry_credits"] == 9  # only AI Mode
+    assert "paid for already" in got["engines"][0]["why"] and got["credits"]["unknown"] == 1
+
+
+@pytest.mark.parametrize("last", [f"{asks('overview')} in_progress", ""])
+async def test_github_never_says_what_became_of_a_job(client, github, jobs, asked, last, monkeypatch):  # noqa: F811
+    """The run is over, and the list of its jobs stays behind. A job that had begun may have ordered something."""
+    github.answer_plans = [["", *([last] if last else []), f"{asks('aimode')} success", f"{asks('chatgpt')} success", "end"]]
+    github.engines = {"overview": [None]}
+    real = github._run_api
+
+    def behind(request, path, body):
+        answer = real(request, path, body)
+        if path.endswith("/jobs") and last:
+            listed = json.loads(answer.content)["jobs"]
+            for job in listed:
+                if job["name"] == asks("overview") and job["status"] == "completed":
+                    job |= {"status": "in_progress", "conclusion": None}
+            return httpx.Response(200, json={"jobs": listed})
+        return answer
+
+    github._run_api = behind
+    await look_again(client, asked)
+    await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    assert got["total"]["of"] == 4
+    # Never begun: it can be asked. Begun: nobody knows, so it is not paid for again.
+    assert (got["can_retry"], got["retry_credits"]) == ((False, 0) if last else (True, 9))
+
+
+def not_yet(github, part: str, times: int = 2):  # noqa: F811
+    """GitHub knows the run already, and says 404 to this part of it so many times."""
+    real, left = github._run_api, [times]
+
+    def late(request, path, body):
+        if path.endswith(part) and path.startswith("actions/") and left[0] and request.method != "POST":
+            left[0] -= 1
+            return httpx.Response(404, json={"message": "Not Found"})
+        return real(request, path, body)
+
+    github._run_api = late
+    return left
+
+
+@pytest.mark.parametrize("part", ["/jobs", "/900", "/901", "/artifacts", "/zip"])
+async def test_github_is_a_little_behind(client, github, jobs, asked, part, clock):  # noqa: F811
+    """The run is there, and its jobs or its files are not yet. That is no end, and no reason to begin and to pay again."""
+    left = not_yet(github, part)
+    got = await audit(client, jobs, asked)
+    assert got["run"]["status"] == "done" and len(github.audits) == 1 and not github.reruns
+    left[0] = 2
+    await jobs.pop()
+    got = await geo(client, asked)
+    assert got["answers"]["status"] == "done" and got["answers"]["total"]["of"] == 6
+    assert len(github.asked) == 1 and github.ordered == list(ENGINES)
+
+
+async def test_the_jobs_never_show_up(client, github, jobs, asked, clock):  # noqa: F811
+    """Then it ends after a while, and what may be ordered is not ordered again."""
+    not_yet(github, "/jobs", 10_000)
+    await look_again(client, asked)
+    await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    assert got["status"] == "failed" and "doesn’t show its jobs yet" in got["error"]
+    assert clock.ahead >= timedelta(minutes=10) and len(github.asked) == 1
+
+
+@pytest.mark.parametrize(("conclusion", "again"), [("success", False), ("startup_failure", True)])
+async def test_a_run_that_is_over_without_a_job(client, github, jobs, asked, conclusion, again):  # noqa: F811
+    real = github._run_api
+
+    def empty(request, path, body):
+        answer = real(request, path, body)
+        if path.endswith("/jobs"):
+            return httpx.Response(200, json={"jobs": []})
+        if path == "actions/runs/900" and request.method == "GET":
+            return httpx.Response(200, json=json.loads(answer.content) | {"status": "completed", "conclusion": conclusion})
+        return answer
+
+    github._run_api = empty
+    github.engines = {name: [None] for name in ENGINES}
+    await look_again(client, asked)
+    await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    assert (got["can_retry"], got["retry_credits"]) == (again, 27 if again else 0)
+
+
+async def test_the_run_was_deleted_on_github(client, github, jobs, asked):  # noqa: F811
+    """What it had ordered nobody knows. Trying again does not pay for it, and does not end in the same place for ever."""
+    github.answer_plans = [["", f"{asks('chatgpt')} success", *[""] * 30]]
+    real, deleted = github._run_api, []
+
+    def without(request, path, body):
+        if path == "actions/runs/900" and deleted:
+            return httpx.Response(404, json={"message": "Not Found"})
+        return real(request, path, body)
+
+    github._run_api = without
+    github.on_event = lambda event: deleted.append(1) if "success" in event else None
+    github.engines = {"chatgpt": ["waiting"]}
+    await look_again(client, asked)
+    await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    assert got["status"] == "failed" and got["can_retry"]
+    github.on_event = None
+    await try_again(client, asked, 100)
+    await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    assert [a["action"] for a in github.asked] in (["send"], ["send", "collect"]) and got["status"] == "done" and not got["can_retry"]
+    assert got["credits"]["unknown"] >= 2
+
+
+async def test_a_short_silence_of_github_does_not_end_it(client, github, jobs, asked, monkeypatch):  # noqa: F811
+    real, fails = answers_job.update_file, [1]
+
+    async def flaky(session, site):
+        if fails:
+            fails.pop()
+            raise httpx.ReadTimeout("late")
+        return await real(session, site)
+
+    monkeypatch.setattr(answers_job, "update_file", flaky)
+    await look_again(client, asked)
+    await jobs.pop()
+    assert (await geo(client, asked))["answers"]["status"] == "done"
+
+
+async def test_not_one_after_the_other(client, github, jobs, asked, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("app.geo.audits.ONCE_IN", timedelta(minutes=1))
+    await look_again(client, asked)
+    await jobs.pop()
+    refused = await look_again(client, asked)
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (429, "too_soon") and not jobs
+
+
+@pytest.mark.parametrize("bad", [
+    {"answers": [{"id": "q1"}]}, {"state": "paid"}, {"credits": -1}, {"credits": 1e308}, {"credits": float("inf")}, {"credits": float("nan")}, {"batch": "a b; rm"},
+    {"answers": [said(WRITTEN["questions"][0]) | {"sources": [{"url": "javascript:alert(1)", "title": "", "cited": True}]}]},
+    {"answers": [said(WRITTEN["questions"][0], text="x" * 2001)]},
+])  # fmt: skip
+async def test_a_file_of_another_form_is_not_used(client, github, jobs, asked, bad):  # noqa: F811
+    github.engines = {"overview": [bad]}
+    await look_again(client, asked)
+    await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    assert got["engines"][0]["state"] == "failed" and "can’t read" in got["engines"][0]["why"] and got["total"]["of"] == 4
+    assert not got["can_retry"]  # it may be paid for
+
+
+async def test_words_of_strangers_stay_text(client, github, jobs, asked):  # noqa: F811
+    evil = "<script>alert(1)</script>\n\n- one\n# [x](https://evil.example)\u0000\u202e\nwww.evil.example"
+    questions = WRITTEN["questions"]
+    lie = said(questions[1], "cited", sources=[{"url": "https://cafe.example.dev.evil.example/", "title": "", "cited": True}])
+    similar = said(questions[0], text=evil, similar=True, sources=[{"url": "https://a.example/x", "title": "](https://evil.example)", "cited": False}])
+    github.engines = {"overview": [{"answers": [similar, lie, said(questions[0], "cited", id="q9")]}]}
+    await look_again(client, asked)
+    await jobs.pop()
+    first, *_, = (await client.get(f"/sites/{asked}/geo/answers")).json()
+    assert first["text"] == "<script>alert(1)</script>\n\n- one\n# [x](https://evil.example)\nwww.evil.example"
+    got = (await geo(client, asked))["answers"]
+    assert first["similar"] and got["total"] == {"cited": 0, "named": 1, "of": 6}  # a hint counts for nothing, and neither does a lie
+    file = (await client.get(f"/sites/{asked}/geo/report.md")).text
+    assert "<script" not in file.replace("\\<script", "") and "\n> \\- one" in file and "\n> \\# \\[x\\](https\\:" in file
+    assert "https://evil.example" not in file and "similar name" in file
+
+
+# --- Questions of the owner ---------------------------------------------------------------
+
+
+async def test_the_owner_changes_the_questions(client, github, db, jobs, keyed):  # noqa: F811
+    refused = await write(client, keyed, ("A?", "a"))
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "no_customers")
+    await audit(client, jobs, keyed)
+    await jobs.pop()
+    got = (await write(client, keyed, (PRICE, "lunch price town", "q2"), ("  Do you  cater? ", "catering  town"))).json()
+    assert got["questions"] == [
+        {"id": "q1", "text": PRICE, "query": "lunch price town", "by_name": False}, {"id": "q2", "text": "Do you cater?", "query": "catering town", "by_name": False},
+        {"id": "q3", "text": WHO, "query": "Cafe", "by_name": True},
+    ]  # fmt: skip
+    kept = (await db.scalar(select(Site.geo_questions)))[0]
+    assert [q["intent"] for q in kept["questions"]] == ["price", "need", "name"] and kept["names"] == ["Cafe"]
+    assert got["olostep"]["answers_credits"] == 27
+
+    # Those of other customers are other questions, and going back finds these again.
+    github.answers[QUESTIONS] = WRITTEN
+    github.answers[GOOGLE] = googled() | {"country": "BE"}
+    got = await audit(client, jobs, keyed, country="BE")
+    assert [q["text"] for q in got["questions"]] == [LUNCH, PRICE, WHO] and got["run"]["steps"][1]["id"] == "questions"
+    await jobs.pop()
+    github.answers[GOOGLE] = googled()
+    got = await audit(client, jobs, keyed)
+    assert [q["text"] for q in got["questions"]] == [PRICE, "Do you cater?", WHO]
+
+
+@pytest.mark.parametrize(("questions", "said_so"), [
+    ([(f"Question {n}?", f"word {n}") for n in range(11)], "At most 9"),
+    ([("", "a")], "Question 1 needs a text"), ([("A?", "a"), ("???", "b")], "Question 2 needs a text"), ([("x" * 201, "a")], "up to 200"),
+    ([("A?", "")], "short search"), ([("A?", "one two three four five six")], "up to 5 words"), ([("A?", "x" * 81)], "short search"),
+    ([("A b?", "a"), ("a  B", "b")], "are the same"), ([("A?", "Tea"), ("B?", "tea")], "are the same"),
+])  # fmt: skip
+async def test_questions_that_cannot_be_asked(client, asked, questions, said_so):
+    refused = await write(client, asked, *questions)
+    assert refused.status_code == 422 and said_so in refused.json()["detail"]["message"]
+    assert len((await geo(client, asked))["questions"]) == 3
+
+
+async def test_no_change_while_an_audit_asks_them(client, github, jobs, asked):  # noqa: F811
+    await begin(client, asked)
+    refused = await write(client, asked, ("A?", "a"))
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "audit_running")
+
+
+@pytest.mark.parametrize(("language", "names", "text", "query"), [
+    ("en", ["Cafe"], "Who is Cafe?", "Cafe"), ("nl", ["???", "Het Kleine Café"], "Wie is Het Kleine Café?", "Het Kleine Café"),
+    ("ja", [], "Who is cafe.example.dev?", "cafe.example.dev"), ("de", ["Eins zwei drei vier fünf sechs"], "Wer ist Eins zwei drei vier fünf sechs?", "Eins zwei drei vier fünf"),
+])  # fmt: skip
+def test_there_is_always_one_question_by_name(language, names, text, query):
+    """Also in a list from before there were any."""
+    site = Site(production_url="https://www.cafe.example.dev/", country="NL", language=language)
+    old = [q for q in WRITTEN["questions"] if q["intent"] != "name"]
+    keep(site, names, old)
+    assert saved(site)["questions"] == [*old, {"id": "q3", "text": text, "query": query, "intent": "name", "main": True}]
+    # Whoever has written it already does not get it twice. And ten questions stay as they are: there is no room.
+    keep(site, names, [*old, old[0] | {"id": "q3", "text": text.upper(), "query": "x"}])
+    assert [q["intent"] for q in saved(site)["questions"]] == ["place", "price", "name"]
+    keep(site, names, [old[0] | {"text": f"Question {n}", "query": f"word {n}"} for n in range(10)])
+    assert len(saved(site)["questions"]) == 10
+
+
+async def test_the_question_by_name_can_be_changed_but_not_left_out(client, asked):
+    first, second, name = (await geo(client, asked))["questions"]
+    assert name["by_name"] and not first["by_name"]
+    got = (await write(client, asked, ("What is Cafe?", "cafe town", name["id"]), (LUNCH, "team lunch town", first["id"]))).json()
+    assert [(q["text"], q["by_name"]) for q in got["questions"]] == [(LUNCH, False), ("What is Cafe?", True)]
+    got = (await write(client, asked, (LUNCH, "team lunch town", "q1"))).json()
+    assert [(q["text"], q["by_name"]) for q in got["questions"]] == [(LUNCH, False), ("Who is cafe.example.dev?", True)]
+    assert (await write(client, asked, *((f"Question {n}?", f"word {n}") for n in range(9)))).status_code == 200
+    assert len((await geo(client, asked))["questions"]) == 10
+    # Without the others it does not stand there alone.
+    assert (await write(client, asked, ("Who?", "who", "q10"))).json()["questions"] == []
+
+
+async def test_being_known_by_name_is_counted_apart(client, github, jobs, asked):  # noqa: F811
+    q1, q2, _ = WRITTEN["questions"]
+    who = {"id": "q3", "text": "Who is cafe.example.dev?"}
+    github.engines = {"overview": [{"answers": [said(q1), said(q2), said(who, "cited")]}] * 2, "chatgpt": [{"answers": [said(q1, "named"), said(q2), said(who, "named")]}] * 2}
+    await look_again(client, asked)
+    await jobs.pop()
+    await look_again(client, asked)
+    await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    assert got["total"] == {"cited": 0, "named": 1, "of": 6} and got["by_name"] == {"cited": 1, "named": 1, "of": 3}
+    assert got["compared"]["now"] == got["total"] and [q["by_name"] for q in got["questions"]] == [False, False, True]
+    file = (await client.get(f"/sites/{asked}/geo/report.md")).text
+    assert "Cited in 0 of 6 answers" in file and "Found by name, counted apart: cited in 1 of 3, named in 1." in file and "### By name: Who is" in file
+
+
+# --- Then and now -------------------------------------------------------------------------
+
+
+async def test_then_and_now(client, github, db, jobs, asked):  # noqa: F811
+    q1, q2, _ = WRITTEN["questions"]
+    github.engines = {
+        "overview": [{"answers": [said(q1, "cited"), {"id": "q2", "text_asked": PRICE, "state": "not_shown"}]}, {"answers": [said(q1), said(q2, "cited")]}],
+        "aimode": [{"answers": [said(q1, "named"), said(q2)]}, {"state": "failed", "why": "olostep_failed", "answers": []}],
+    }  # fmt: skip
+    await look_again(client, asked)
+    await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    assert got["compared"] is None and all(c["before"] is None for c in got["answers"])
+    await look_again(client, asked)
+    await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    before = {(c["question"], c["engine"]): c["before"] and c["before"]["status"] for c in got["answers"]}
+    assert before["q1", "overview"] == "cited" and before["q2", "overview"] == "not_shown" and before["q2", "aimode"] == "absent"
+    # Only what is there both times: AI Overview once, ChatGPT twice.
+    then = got["compared"]
+    assert (then["before"], then["now"], then["changed"]) == ({"cited": 1, "named": 0, "of": 3}, {"cited": 0, "named": 0, "of": 3}, 1)
+    assert then["since"][:4] == "20" + str(datetime.now(timezone.utc).year)[2:]
+
+    # AI Mode failed the last time, so it is compared with the time before. A question in other words has no past.
+    await write(client, asked, (LUNCH, "lunch team town"), ("What is the price of lunch?", "lunch price town"))
+    await look_again(client, asked)
+    await jobs.pop()
+    got = (await geo(client, asked))["answers"]
+    before = {(c["question"], c["engine"]): c["before"] and c["before"]["status"] for c in got["answers"] if c["question"] != "q3"}
+    assert before == {
+        ("q1", "overview"): "absent", ("q1", "aimode"): "named", ("q1", "chatgpt"): "absent",
+        ("q2", "overview"): None, ("q2", "aimode"): None, ("q2", "chatgpt"): None,
+    }  # fmt: skip
+
+    # Another country is another story.
+    await db.execute(update(Site).values(country="BE"))
+    await db.commit()
+    await write(client, asked, (LUNCH, "lunch team town"))
+    await look_again(client, asked)
+    await jobs.pop()
+    assert all(c["before"] is None for c in (await geo(client, asked))["answers"]["answers"])
+
+
+async def test_the_price_that_was_seen_is_the_most_that_is_paid(client, github, jobs, asked):  # noqa: F811
+    refused = await look_again(client, asked, credits=18)
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "price_changed") and not jobs
+    await write(client, asked)
+    refused = await look_again(client, asked)
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "no_questions")
+
+
+async def test_download_without_results(client, github, jobs, asked):  # noqa: F811
+    github.answers[GOOGLE] = googled(search(1) | {"state": "nothing", "looked": 0, "hidden": 0, "site": None, "above": [], "results": []})
+    await audit(client, jobs, asked)
+    file = (await client.get(f"/sites/{asked}/geo/report.md")).text
+    assert "Google had no results for it" in file and "first 0 results" not in file
+
+
+async def test_download(client, github, jobs, asked):  # noqa: F811
+    q1, q2, _ = WRITTEN["questions"]
+    github.engines = {"chatgpt": [{"answers": [said(q1, "cited"), said(q2)]}] * 2}
+    await audit(client, jobs, asked)
+    await jobs.pop()
+    await look_again(client, asked)
+    await jobs.pop()
+    file = (await client.get(f"/sites/{asked}/geo/report.md")).text
+    for part in ("## Google", "The site is at place 4: <https://cafe.example.dev/menu>", "not among the first 9 results", "approximate",
+                 "## AI answers", "Cited in 1 of 6 answers", "proves nothing", "**ChatGPT: Cited** (was: Cited, 20", "Credits taken at Olostep: 27. The limit was 27",
+                 "- Cited: <https://cafe.example.dev/menu> Menu"):  # fmt: skip
+        assert part in file, part
+    assert "these are not the local results" not in file
+    whole = (await client.get(f"/sites/{asked}/geo/report.json")).json()
+    assert whole["google"]["searches"][0]["place"]["position"] == 4 and whole["ai_answers"]["answers"][2]["text"] == f"An answer to {LUNCH}"
+    assert "can_retry" not in whole["ai_answers"] and "b-chatgpt" not in json.dumps(whole)
+
+
+# --- Whose it is --------------------------------------------------------------------------
+
+
+async def test_nobody_else_can_get_at_it(client, github, jobs, asked, two_people):  # noqa: F811
+    await switch_user(client, github, "anna", 77)
+    for method, path, body in (
+        ("PUT", "olostep", {"ready": True}), ("PUT", "questions", {"questions": []}), ("GET", "answers", None),
+        ("POST", "answers", {"credits": 100}), ("POST", "answers/stop", None), ("POST", "answers/retry", {"credits": 100}),
+    ):  # fmt: skip
+        assert (await client.request(method, f"/sites/{asked}/geo/{path}", json=body, headers=ORIGIN)).status_code == 404
+        if method != "GET":
+            assert (await client.request(method, f"/sites/{asked}/geo/{path}", json=body, headers={"Origin": "https://evil.example"})).status_code == 403
+    assert not jobs
+
+
+async def test_another_address_ends_it(client, github, jobs, asked):  # noqa: F811
+    await look_again(client, asked)
+    await connect(client, production_url="https://other.example")
+    await jobs.pop()
+    assert github.asked == [] and (await geo(client, asked))["answers"] is None
+
+
+async def test_the_site_is_removed(client, github, jobs, asked):  # noqa: F811
+    github.answer_plans = [["", f"{asks('overview')} in_progress", *[""] * 20]]
+    tasks = []
+
+    async def remove() -> None:
+        assert (await client.delete(f"/sites/{asked}", headers=ORIGIN)).status_code == 204
+
+    github.on_event = lambda event: tasks.append(asyncio.ensure_future(remove())) if "in_progress" in event else None
+    await look_again(client, asked)
+    await jobs.pop()
+    await asyncio.gather(*tasks)
+    assert github.cancels and github.cancels[0][0] == 900
+
+
+async def test_two_servers(client, github, db, jobs, asked):  # noqa: F811
+    await look_again(client, asked)
+    report_id = await db.scalar(select(GeoReport.id).where(GeoReport.kind == "answers"))
+    await asyncio.gather(jobs.pop(), app_jobs.run_geo(report_id))
+    assert len(github.asked) == 1 and github.ordered == list(ENGINES)
+
+
+async def test_migration_back_keeps_the_audits(anyio_backend):
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    name = f"pass_0012_{uuid.uuid4().hex[:8]}"
+    await asyncio.to_thread(create_database, name)
+    await asyncio.to_thread(alembic, "upgrade", "head", database=name)
+    engine = create_async_engine(database_url(name))
+    user, site_id = uuid.uuid4(), uuid.uuid4()
+    steps = json.dumps({"steps": [{"id": i} for i in ("checks", "questions", "google", "research", "review")]})
+    async with engine.begin() as conn:
+        await conn.execute(text("INSERT INTO users (id, github_id, login) VALUES (:u, 1, 'x')"), {"u": user})
+        await conn.execute(
+            text("INSERT INTO sites (id, user_id, repo, github_repo_id, installation_id, default_branch) VALUES (:s, :u, 'o/r', 1, 1, 'main')"),
+            {"s": site_id, "u": user},
+        )
+        for kind in ("audit", "answers"):
+            await conn.execute(
+                text("INSERT INTO geo_reports (id, site_id, kind, status, data) VALUES (:r, :s, :k, 'done', cast(:d AS jsonb))"),
+                {"r": uuid.uuid4(), "s": site_id, "k": kind, "d": steps},
+            )
+    await asyncio.to_thread(alembic, "downgrade", "0011", database=name)
+    async with engine.begin() as conn:
+        ((kind, data),) = (await conn.execute(text("SELECT kind, data FROM geo_reports"))).all()
+    assert kind == "audit" and [s["id"] for s in data["steps"]] == ["checks", "research", "review"]
+    await asyncio.to_thread(alembic, "upgrade", "head", database=name)
+    await engine.dispose()
+
+
+def test_the_prices_are_those_of_the_script():
+    from app.geo import olostep
+    from tests.test_olostep import olostep as script
+
+    assert (olostep.GOOGLE_CREDITS, olostep.ANSWER_CREDITS, tuple(olostep.ENGINES)) == (script.GOOGLE_CREDITS, script.ANSWER_CREDITS, tuple(script.ENGINES))
+    assert (olostep.audit_price(10), olostep.answers_price(10)) == (100, 90)
+    assert [t.total_seconds() / 60 for t in measured.LOOK_AT] == [7, 10, 15, 40]
+    assert set(audit_job.JOBS.values()) == {QUESTIONS, GOOGLE, RESEARCH, REVIEW} and research()["version"] == 1 and CUSTOMERS["country"] == "NL"
+    assert isinstance(AuditGitHub, type)

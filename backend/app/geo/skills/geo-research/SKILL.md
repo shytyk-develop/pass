@@ -52,6 +52,11 @@ said it, the market. Find out on the web what these customers ask and who gets n
    directories, news, town and tourism pages, forums. If it finds nothing, search again with fewer words.
    The 15 searches also have to be enough for step 4, for repeats and for the names of competitors. If they are not,
    leave questions out: Pass takes out every question that has had no search of its own.
+   **See whom the results are for.** If most of them answer another question than the customer’s, such as job offers,
+   directories of something else or definitions, then `missing` begins with “People who search this want something else”, in
+   exactly these English words whatever the language of the report, and one sentence says what they want. Leave
+   `who_answers` empty. Sites that come up only there are no competitors and no places to be listed, and nowhere do you
+   advise to compete for that search. In `summary`, do not count it as a question that the site loses.
 4. **Search the site’s name** and its address. Is it found? Does the same name belong to somebody else?
 5. **Pick 4 or 5 direct competitors**: they offer the same thing to the same people, and have a site of their own.
    Directories, booking portals, marketplaces, tourism boards, magazines and lists of tips are not competitors, however

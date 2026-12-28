@@ -21,14 +21,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.geo.addresses import read as read_address
 from app.geo.audit import Customers
+from app.geo.audit_result import is_other_wish
+from app.geo.olostep import GOOGLE_CREDITS, MAX_QUESTIONS, answers_price, key, spent, why
+from app.geo.questions import saved
 from app.geo.source import FOREIGN
 from app.geo.reports import ONCE_IN, OPEN, SCAN
 from app.models import GeoFinding, GeoFix, GeoReport, Site
 from app.versions import lock_site, merged_requests, still_in
 
 AUDIT = "audit"
-CHECKS, RESEARCH, REVIEW = STEPS = ("checks", "research", "review")
-JOBS = (RESEARCH, REVIEW)  # on GitHub
+CHECKS, QUESTIONS, GOOGLE, RESEARCH, REVIEW = STEPS = ("checks", "questions", "google", "research", "review")
+# Only with a key of Olostep. An audit without them, or in which one of them fails, has a whole report all the same.
+EXTRA = (QUESTIONS, GOOGLE)
 WAITING, RUNNING, DONE, FAILED, SKIPPED, STOPPED = "waiting", "running", "done", "failed", "skipped", "stopped"
 
 # GitHub keeps what the research has found for a day, and a repeated review needs it.
@@ -40,15 +44,21 @@ GONE = "gone"
 NOT_A_COUNTRY = frozenset({"ac", "ai", "cc", "co", "eu", "fm", "gg", "io", "la", "ly", "me", "nu", "sh", "so", "to", "tv", "ws"})
 
 
-def _steps() -> list[dict[str, Any]]:
-    return [
-        {"id": name, "state": WAITING, "started_at": None, "finished_at": None, "error": None, "conclusion": None}
-        for name in STEPS
-    ]
+def _step(name: str) -> dict[str, Any]:
+    return {"id": name, "state": WAITING, "started_at": None, "finished_at": None, "error": None, "conclusion": None}
+
+
+# In the place of a step that an audit does not have.
+NO_STEP = {"state": SKIPPED, "error": None, "conclusion": None}
 
 
 def step(report: GeoReport, name: str) -> dict[str, Any]:
-    return next(s for s in report.data["steps"] if s["id"] == name)
+    return next((s for s in report.data["steps"] if s["id"] == name), NO_STEP)
+
+
+def on_github(report: GeoReport) -> list[str]:
+    """The steps that are jobs there, in their order."""
+    return [s["id"] for s in report.data["steps"] if s["id"] != CHECKS]
 
 
 def customers_of(report: GeoReport) -> Customers:
@@ -73,20 +83,21 @@ async def is_running(session: AsyncSession, site_id: uuid.UUID) -> bool:
 # --- Starting, stopping, trying again -----------------------------------------------------
 
 
-def _not_so_fast(began: datetime | None) -> None:
+def not_so_fast(began: datetime | None, what: str = "audit") -> None:
     """An audit starts with reading the site, and the address may be anybody's. So this has a limit, like the checks."""
     left = ONCE_IN - (datetime.now(timezone.utc) - began) if began else timedelta()
     if left > timedelta():
-        message = f"The last audit began a moment ago. Try again in {max(1, round(left.total_seconds()))} s"
+        message = f"The last {what} began a moment ago. Try again in {max(1, round(left.total_seconds()))} s"
         raise HTTPException(status_code=429, detail={"code": "too_soon", "message": message})
 
 
 async def start(
-    session: AsyncSession, site: Site, customers: Customers, provider: str, model: str, effort: str, write_in: str = "en"
+    session: AsyncSession, site: Site, customers: Customers, provider: str, model: str, effort: str, write_in: str = "en",
+    olostep: bool = False,
 ) -> uuid.UUID | None:
-    """A new audit. None: one is going on already."""
+    """A new audit. None: one is going on already. `olostep`: with Google and the AI assistants, if there is a key for it."""
     await lock_site(session, site.id)
-    await session.refresh(site, ["production_url"])
+    await session.refresh(site, ["production_url", "geo_questions"])
     if not site.production_url:
         message = "Add the site’s address first"
         raise HTTPException(status_code=409, detail={"code": "no_address", "message": message})
@@ -94,11 +105,18 @@ async def start(
         await session.commit()
         return None
     last = await newest(session, site.id)
-    _not_so_fast(last and last.created_at)
+    not_so_fast(last and last.created_at)
     site.country, site.language, site.market = customers.country, customers.language, customers.market or None
+    olostep = olostep and (await key(session, site)).ready
+    given = saved(site) if olostep else None
+    names = [name for name in STEPS if name not in EXTRA or (olostep and not (name == QUESTIONS and given))]
+    more = {"olostep": True, "asked": given} if olostep else {}
     report = GeoReport(
         id=uuid.uuid4(), site_id=site.id, kind=AUDIT, status=RUNNING, provider=provider, model=model, effort=effort or None,
-        data={"url": site.production_url, **customers._asdict(), "write_in": write_in, "round": 1, "attempt": 1, "steps": _steps()},
+        data={
+            "url": site.production_url, **customers._asdict(), "write_in": write_in, "round": 1, "attempt": 1,
+            "steps": [_step(name) for name in names], **more,
+        },
         created_at=func.clock_timestamp(),
     )  # fmt: skip
     session.add(report)
@@ -112,13 +130,52 @@ async def stop(session: AsyncSession, site: Site) -> GeoReport | None:
     report = await newest(session, site.id, GeoReport.status == RUNNING)
     if report is not None and report.stop_requested_at is None:
         report.stop_requested_at = datetime.now(timezone.utc)
+        # The AI answers that it has begun go with it. They have a Stop of their own for later.
+        asking = await session.get(GeoReport, uuid.UUID(began)) if (began := report.data.get("answers")) else None
+        if asking is not None and asking.status == RUNNING and asking.stop_requested_at is None:
+            asking.stop_requested_at = report.stop_requested_at
     await session.commit()
     return report
 
 
+def _google_lacks(report: GeoReport) -> int:
+    """How many searches Google has still to be asked for. Each may cost a credit."""
+    asked_for = report.data.get("asked")
+    google = report.data.get("paid") or report.data.get("google")
+    if step(report, GOOGLE)["state"] == DONE:
+        return sum(s["state"] == "failed" for s in google["searches"])
+    have = sum(bool(s["retrieve_id"]) for s in google["searches"]) if google else 0
+    return max(0, len(asked_for["questions"]) - have) if asked_for else MAX_QUESTIONS
+
+
+def _only_google(report: GeoReport) -> bool:
+    """The report is whole, only results of Google are missing. They can be had by themselves."""
+    done = all(s["state"] in (DONE, SKIPPED) for s in report.data["steps"] if s["id"] not in EXTRA)
+    state = step(report, GOOGLE)["state"]
+    lacks = state in (FAILED, STOPPED) or (state == DONE and _google_lacks(report) > 0)
+    return done and lacks and bool(report.data.get("asked"))
+
+
+def _only_review(report: GeoReport) -> bool:
+    """The research has done without Google, and it would be made anew if GitHub went back that far."""
+    done = all(step(report, name)["state"] in (DONE, SKIPPED) for name in (CHECKS, RESEARCH))
+    return done and report.run_id is not None and step(report, REVIEW)["state"] not in (DONE, SKIPPED)
+
+
+def _retry_credits(report: GeoReport) -> int:
+    """The most that trying again takes at Olostep."""
+    if not report.data.get("olostep") or _only_review(report):
+        return 0
+    asked_for = report.data.get("asked")
+    google = 0 if step(report, GOOGLE)["state"] == DONE and not _only_google(report) else _google_lacks(report)
+    # The assistants are asked once in an audit. If it has not come to that yet, they are still to be paid for.
+    answers = 0 if "answers" in report.data else answers_price(len(asked_for["questions"]) if asked_for else MAX_QUESTIONS)
+    return google * GOOGLE_CREDITS + answers
+
+
 def can_retry(report: GeoReport, site: Site) -> bool:
     return (
-        report.status in (FAILED, STOPPED)
+        (report.status in (FAILED, STOPPED) or (report.status == DONE and _only_google(report)))
         and report.data["url"] == site.production_url
         and datetime.now(timezone.utc) - report.created_at < AGAIN_WITHIN
     )
@@ -126,12 +183,17 @@ def can_retry(report: GeoReport, site: Site) -> bool:
 
 def _fresh(steps: list[dict[str, Any]], again: Collection[str]) -> list[dict[str, Any]]:
     """`again`: these have yet to begin."""
-    return [new if new["id"] in again else old for new, old in zip(_steps(), steps, strict=True)]
+    return [_step(old["id"]) if old["id"] in again else old for old in steps]
 
 
 def begin_again(report: GeoReport, names: Collection[str]) -> None:
-    """These steps in a new run. A research that had nothing to go by still has nothing, unless the site is read again."""
+    """These steps in a new run. A research that had nothing to go by still has nothing, unless the site is read again.
+
+    Questions that are there are not written again: the AI assistants have been asked these.
+    """
     again = {name for name in names if CHECKS in names or step(report, name)["state"] != SKIPPED}
+    if report.data.get("asked"):
+        again.discard(QUESTIONS)
     counters = {"attempt": 1, "round": report.data["round"] + 1, "redo": None}
     report.data = {**report.data, **counters, "steps": _fresh(report.data["steps"], again)}
     report.run_id = report.run_url = report.dispatched_at = None
@@ -148,18 +210,23 @@ async def retry(session: AsyncSession, site: Site) -> uuid.UUID | None:
     data = report.data
     checked = step(report, CHECKS)
     if checked["state"] != DONE:
-        _not_so_fast(datetime.fromisoformat(checked["started_at"]) if checked["started_at"] else None)
+        not_so_fast(datetime.fromisoformat(checked["started_at"]) if checked["started_at"] else None)
         begin_again(report, STEPS)
+    elif _only_google(report):
+        begin_again(report, (GOOGLE,))
     elif report.run_id is None:
-        begin_again(report, JOBS)
+        begin_again(report, on_github(report))
     else:
         # A research that was skipped because the pages have no text would be skipped again.
         lost = [s for s in data["steps"] if s["state"] not in (DONE, SKIPPED)]
-        again = {s["id"] for s in lost} | (
-            {REVIEW} if any(s["id"] == RESEARCH for s in lost) and step(report, REVIEW)["state"] != SKIPPED else set()
-        )
         # GitHub repeats what has failed there. A job whose answer only Pass could not use has to be named.
         redo = lost[0]["id"] if lost and lost[0]["conclusion"] == "success" else None
+        if _only_review(report) and any(s["id"] in EXTRA for s in lost):
+            lost, redo = [step(report, REVIEW)], REVIEW
+        again = {s["id"] for s in lost}
+        order = on_github(report)
+        if first := next((name for name in order if name in again), None):  # on GitHub everything after it is repeated too
+            again |= {name for name in order[order.index(first) :] if step(report, name)["state"] != SKIPPED}
         report.data = {**data, "attempt": data["attempt"] + 1, "redo": redo, "steps": _fresh(data["steps"], again)}
         report.dispatched_at = datetime.now(timezone.utc)
     report.status, report.error, report.finished_at, report.stop_requested_at = RUNNING, None, None, None
@@ -334,6 +401,14 @@ async def _customers(session: AsyncSession, site: Site) -> dict[str, Any]:
     }
 
 
+def _credits(report: GeoReport) -> dict[str, Any] | None:
+    """What Google has taken. The AI answers have an account of their own. None: Olostep had no part in it."""
+    if not report.data.get("olostep"):
+        return None
+    google, given = report.data.get("paid") or report.data.get("google"), report.data.get("asked")
+    return {"limit": GOOGLE_CREDITS * (len(given["questions"]) if given else MAX_QUESTIONS), **spent(google["batches"].values() if google else [])}
+
+
 def _run(report: GeoReport, site: Site) -> dict[str, Any]:
     return {
         "id": report.id,
@@ -347,11 +422,13 @@ def _run(report: GeoReport, site: Site) -> dict[str, Any]:
         "model": report.model,
         "effort": report.effort,
         "can_retry": can_retry(report, site),
+        "retry_credits": _retry_credits(report) if can_retry(report, site) else 0,
+        "credits": _credits(report),
     }
 
 
 def _answers(question: dict[str, Any], source: str) -> list[dict[str, Any]]:
-    """What each source has answered to a question. So far there is one: the web search of the agent that did the research."""
+    """Who has answered a question, and whom it names: Google, or else the web search of the agent that did the research."""
     status = "named" if question["site_in_results"] else "not_named"
     return [{"source": source, "status": status, "urls": [answer["url"] for answer in question["who_answers"]]}]
 
@@ -361,11 +438,16 @@ def research_out(report: GeoReport) -> dict[str, Any]:
     data = report.data
     found = data["research"]
     opened = {read_address(url).site for url in data["pages"]}
-    source = report.provider or ""
+    agent = report.provider or ""
+    # By what the research had in hand. Google may have been asked again since then.
+    by_google = {s["query"] for s in data["searches"] if s.get("google")}
+    source = {q["text"]: agent if by_google.isdisjoint(q["searches"]) else GOOGLE for q in found["questions"]}
     return {
         **found,
-        "sources": [source],
-        "questions": [{**q, "answers": _answers(q, source)} for q in found["questions"]],
+        "sources": [agent, *([GOOGLE] if GOOGLE in source.values() else [])],
+        "questions": [
+            {**q, "other_wish": is_other_wish(q), "answers": _answers(q, source[q["text"]])} for q in found["questions"]
+        ],
         **data["research_made"],
         "country": data["country"],
         "language": data["language"],
@@ -379,10 +461,31 @@ def research_out(report: GeoReport) -> dict[str, Any]:
     }
 
 
+def google_out(report: GeoReport) -> dict[str, Any]:
+    """Where the site stands in Google for each question, and who stands above it."""
+    google = report.data["google"]
+    return {
+        **{key: google[key] for key in ("made_at", "country", "language")},
+        "credits": spent(google["batches"].values()),
+        "searches": [
+            {
+                "text": s["text"], "query": s["query"], "state": s["state"], "why": why(s["why"]), "approximate": s["way"] == "near",
+                "by_name": s.get("by_name", False),
+                **{key: s.get(key) for key in ("looked", "hidden", "place")}, "above": s.get("above", []), "results": s.get("results", []),
+            }
+            for s in google["searches"]
+        ],
+    }  # fmt: skip
+
+
 async def latest_research(session: AsyncSession, site: Site) -> GeoReport | None:
     return await newest(
         session, site.id, GeoReport.data.has_key("research"), GeoReport.data["url"].astext == site.production_url
     )
+
+
+async def latest_google(session: AsyncSession, site: Site) -> GeoReport | None:
+    return await newest(session, site.id, GeoReport.data.has_key("google"), GeoReport.data["url"].astext == site.production_url)
 
 
 async def look(session: AsyncSession, site: Site) -> dict[str, Any]:
@@ -390,9 +493,11 @@ async def look(session: AsyncSession, site: Site) -> dict[str, Any]:
     last = await newest(session, site.id)
     shown = last is not None and (last.status == RUNNING or last.data["url"] == site.production_url)
     research = await latest_research(session, site)
+    google = await latest_google(session, site)
     return {
         "customers": await _customers(session, site),
         "warning": FOREIGN if await is_foreign(session, site) else None,
         "run": _run(last, site) if last and shown else None,
         "research": research_out(research) if research else None,
+        "google": google_out(google) if google else None,
     }

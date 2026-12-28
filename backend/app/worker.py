@@ -50,6 +50,7 @@ DISPATCH_TRIES = 3
 FIND_RUN_TRIES = 3  # a new run may take a moment to show up in the list
 SEE_FILE_TRIES = 6  # and so may a workflow file that was just merged
 GITHUB_SILENCE = timedelta(minutes=10)  # how long GitHub may be unreachable during a run
+NEW_RUN = timedelta(minutes=2)  # so long GitHub may say of a run that it has just started: there is none
 FORCE_CANCEL_AFTER = timedelta(minutes=1)
 
 PREVIEW_TIMEOUT = 180.0  # seconds
@@ -60,6 +61,55 @@ MERGEABLE_POLLS = 6
 
 # What a failed call to GitHub raises, when trying again may help.
 RETRYABLE = (GitHubError, GitHubUnavailable, httpx.HTTPError)
+
+
+class NotReady(GitHubError):
+    """GitHub has begun with it, and cannot show this yet. Without a status, so asking again helps: see `is_final`."""
+
+    def __init__(self, what: str) -> None:
+        super().__init__(what, reason=what)
+
+
+async def run_of(gh: GitHubClient, run_id: int, new: bool) -> dict:
+    """`new`: it was started a moment ago, so that it cannot be found does not mean that somebody has deleted it."""
+    try:
+        return await gh.get_run(run_id)
+    except GitHubError as exc:
+        if exc.status == 404 and new:
+            raise NotReady("the run was started, but GitHub doesn’t show it yet") from exc
+        raise
+
+
+async def jobs_of(gh: GitHubClient, run_id: int) -> list[dict]:
+    """Only for a run that is there: then a list that is not only has to be waited for."""
+    try:
+        return await gh.list_run_jobs(run_id)
+    except GitHubError as exc:
+        if exc.status == 404:
+            raise NotReady("the run is there, but GitHub doesn’t show its jobs yet") from exc
+        raise
+
+
+async def cancel_run(gh: GitHubClient, run_id: int, force: bool, new: bool) -> None:
+    try:
+        await gh.cancel_run(run_id, force=force)
+    except GitHubError as exc:
+        if exc.status == 404 and new:
+            raise NotReady("the run was started, but GitHub can’t stop it yet") from exc
+        if exc.status != 409:  # 409: it is over already
+            raise
+
+
+async def artifact_of(gh: GitHubClient, run_id: int, name: str, limit: int) -> tuple[bool, bytes | None]:
+    """Whether the run has left this file, and the file, or None if it is too large. A list or a file that GitHub does
+    not show yet is one that is not there: whoever asks looks again, and gives up after a while."""
+    try:
+        found = next((a for a in await gh.list_artifacts(run_id) if a["name"] == name and not a["expired"]), None)
+        return (True, await gh.download_artifact(found["id"], limit)) if found else (False, None)
+    except GitHubError as exc:
+        if exc.status == 404:
+            return False, None
+        raise
 
 
 class Stopped(Exception):
@@ -416,15 +466,12 @@ async def _finished_run(
         await session.commit()
         stop = run.stop_requested_at
         data = None
+        new = run.dispatched_at is not None and _now() - run.dispatched_at < NEW_RUN
         try:
             if stop and (not cancelled or _now() - stop > FORCE_CANCEL_AFTER):
-                try:
-                    await gh.cancel_run(run.workflow_run_id, force=cancelled)
-                except GitHubError as exc:
-                    if exc.status != 409:  # 409: it is over already
-                        raise
+                await cancel_run(gh, run.workflow_run_id, cancelled, new)
                 cancelled = True
-            data = await gh.get_run(run.workflow_run_id)
+            data = await run_of(gh, run.workflow_run_id, new)
             silent_since = None
         except RETRYABLE as exc:
             silent_since = silent_since or _now()
@@ -501,7 +548,7 @@ async def run_request_job(request_id: uuid.UUID) -> None:
             result = await _finished_run(session, gh, req, run)
             if result["conclusion"] != "success":
                 auth = await key_of(session, site, run.provider)
-                failure = await why_failed(gh, result, run, auth)
+                failure = await why_failed(gh, result, run, auth, _pause)
                 if failure.key_problem:
                     await forget_key(
                         session, site, run.provider, failure.key_problem, run.dispatched_at

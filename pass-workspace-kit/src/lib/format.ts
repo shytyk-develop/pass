@@ -8,6 +8,12 @@ export const clock = (t: number) => { const d = new Date(t); return pad(d.getHou
 /** HH:MM */
 export const hm = (t: number) => { const d = new Date(t); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
 
+/** “12 Dec”, and the year if it is not this one. */
+export const day = (at: number, now: number) => {
+  const d = new Date(at);
+  return d.getDate() + ' ' + d.toLocaleString('en', { month: 'short' }) + (d.getFullYear() === new Date(now).getFullYear() ? '' : ' ' + d.getFullYear());
+};
+
 /** “just now”, “5 min ago”, “3 h ago”, “yesterday”, “4 days ago”, “2 weeks ago”. */
 export const ago = (at: number, now: number) => {
   const s = Math.max(0, now - at) / 1000;

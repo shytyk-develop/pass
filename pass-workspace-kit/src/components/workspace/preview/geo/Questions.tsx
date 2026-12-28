@@ -1,9 +1,16 @@
 'use client';
 import type { KeyboardEvent } from 'react';
+import { auditing } from '@/lib/audit';
+import type { ApiGeo, ApiGoogle } from '@/lib/engine/client';
+import { day, plural } from '@/lib/format';
 import { screen, useScreen } from '@/lib/geo-screen';
+import { useWorkspace } from '@/lib/store';
 import { hostOf } from '@/lib/view/acts';
 import type { GeoReport, Question } from '@/lib/view/geo';
-import { ArrowLeft, ArrowRight, Check, Close, Spinner } from '../../icons';
+import { ArrowLeft, ArrowRight, Check, Close, Spinner, Warn } from '../../icons';
+import { Editor } from './Editor';
+import { InGoogle, Places } from './Google';
+import { OlostepKey } from './Olostep';
 import { Host, INDENT, List, Said, Tile, TEXT_BUTTON } from './parts';
 import { Fit, Reveal } from './Reveal';
 
@@ -59,7 +66,7 @@ function Map({ r, at, busy }: { r: Research; at: number; busy: boolean }) {
 }
 
 /** The one question that is looked at. */
-function Shown({ r, at, busy }: { r: Research; at: number; busy: boolean }) {
+function Shown({ r, at, busy, when }: { r: Research; at: number; busy: boolean; /** Google was asked then. */ when: string }) {
   const q = r.questions[at];
   const go = (by: number) => screen.pick('questions', r.questions[at + by].key);
   const near = q.who_answers.some((w) => w.local !== false);
@@ -81,11 +88,13 @@ function Shown({ r, at, busy }: { r: Research; at: number; busy: boolean }) {
               <span className={'flex items-center gap-[8px] font-medium ' + (q.own ? 'text-ok' : 'text-text')}>{q.own ? <Check size={14} sw={2.4} /> : <Close size={14} />}{q.own ? 'You are named' : 'You are not named'}</span>
               {q.others.slice(0, 4).map((host) => <span key={host} className="geo-in flex items-center gap-[8px] text-text-2"><Tile name={host} />{host}</span>)}
               {q.others.length > 4 && <span className="text-subtle">+{q.others.length - 4}</span>}
-              {!q.others.length && <span className="text-subtle">Nobody else is either</span>}
+              {!q.others.length && !q.other_wish && <span className="text-subtle">Nobody else is either</span>}
             </>
           ) : <span className="flex items-center gap-[8px] text-muted"><Spinner size={13} />{q.now ? 'Asking' : 'Waits for its turn'}</span>}
         </div>
       </Fit>
+      {q.other_wish && q.seen && <p className="geo-in mt-[12px] flex gap-[8px] text-[13px] leading-[20px] text-warn"><Warn size={14} className="flex-none mt-[3px]" />People who search this want something else</p>}
+      {q.google && q.seen && !q.now && <div className="mt-[16px] pt-[16px] border-t border-line-soft"><InGoogle s={q.google} when={when} /></div>}
       {!busy && (
         <Reveal
           className="mt-[20px]" about={q.key}
@@ -108,26 +117,41 @@ function Shown({ r, at, busy }: { r: Research; at: number; busy: boolean }) {
 }
 
 /** What customers ask, who comes up, and whether the site does. */
-export function Questions({ r, busy, change }: { r: Research; busy: boolean; /** Ask for other customers. */ change: () => void }) {
-  const item = useScreen((s) => s.item);
-  const now = r.questions.findIndex((q) => q.now), chosen = r.questions.findIndex((q) => q.key === item);
-  const told = r.questions.findLastIndex((q) => q.seen);
-  const at = busy ? Math.max(0, now >= 0 ? now : told) : Math.max(0, chosen);
-  const by = r.found_by_name;
+export function Questions({ r, report, geo, change }: { r: Research | null; report: GeoReport; geo: ApiGeo; /** Ask for other customers. */ change: () => void }) {
+  const { google, busy } = report;
+  const { olostep, questions } = geo;
+  const site = useWorkspace((s) => s.siteId) ?? '';
+  const named = google?.searches.find((s) => s.by_name), others = google?.searches.filter((s) => !s.by_name) ?? [];
+  const heard = report.answers?.byName;
+  const needsKey = 'See where your site stands in Google itself, and who is above it. This needs a key of Olostep.';
   return (
     <div className={INDENT}>
-      {r.questions.length > 0 ? <><Map r={r} at={at} busy={busy} /><Shown r={r} at={at} busy={busy} /></> : <p className="text-[13px] leading-[20px] text-muted">No question was searched for, so nothing can be said here</p>}
+      {r ? <Asked r={r} busy={busy} now={report.now} google={google} /> : google ? <Places google={google} now={report.now} /> : <p className="text-[13px] leading-[20px] text-muted">There is no search to show yet</p>}
+      {!busy && report.credits && (report.credits.known > 0 || report.credits.unknown > 0) && !google && <p className="mt-[12px] text-[13px] leading-[20px] text-subtle">For Google, Olostep took {plural(report.credits.known, 'credit')} of at most {report.credits.limit}{report.credits.unknown > 0 && ', and has not said all'}</p>}
       {!busy && (
         <Reveal
           className="mt-[20px]"
           pieces={[
-            by && { id: 'name', name: 'Search by your name', hint: BY_NAME[by.status], body: <>{by.note}{by.url && <> <Host url={by.url} /></>}</> },
-            {
+            !!(r?.found_by_name || named || heard) && {
+              id: 'name', name: 'Found by name', hint: named?.place ? 'Place ' + named.place.position : r?.found_by_name ? BY_NAME[r.found_by_name.status] : undefined, body: (
+                <div className="flex flex-col gap-[12px]">
+                  <p className="text-muted">Whether the site is known. It isn’t counted with the questions</p>
+                  {r?.found_by_name && <p>{r.found_by_name.note}{r.found_by_name.url && <> <Host url={r.found_by_name.url} /></>}</p>}
+                  {named && <InGoogle s={named} />}
+                  {heard && <p>AI assistants: {heard[0].toLowerCase() + heard.slice(1)}</p>}
+                </div>
+              ),
+            },
+            r && google && { id: 'google', name: 'Google', hint: others.filter((s) => s.place).length + ' of ' + others.length, body: <Places google={google} now={report.now} /> },
+            !olostep.ready && { id: 'key', name: google ? 'Olostep' : 'Google', hint: olostep.problem ? 'The key doesn’t work' : 'Needs a key', body: <OlostepKey olostep={olostep}>{needsKey}</OlostepKey> },
+            olostep.ready && !google && { id: 'google', name: 'Google', hint: 'Not asked yet', body: 'The next full audit asks Google where your site stands for each question, and who is above it. Press “Check again” above' },
+            (olostep.ready || questions.length > 0) && geo.customers.known && { id: 'edit', name: 'Edit questions', hint: questions.length, body: <Editor key={site} site={site} questions={questions} hold={auditing(geo) ? 'Wait until the audit is done' : ''} /> },
+            r && {
               id: 'about', name: 'About this search', hint: r.searches, body: (
                 <List>
                   <Said k="Customers">{r.who} <button onClick={change} className={TEXT_BUTTON + ' ml-[6px]'}>Change</button></Said>
                   <Said k="Made by">{r.names.join(', ')}<span className="text-muted">, {r.searches} {r.searches === 1 ? 'search' : 'searches'}, {r.pages} {r.pages === 1 ? 'page' : 'pages'} opened</span></Said>
-                  <Said k="Good to know"><span className="text-muted">{r.note && r.note.replace(/\.?$/, '. ')}Google’s local results can differ, and nobody can guarantee a place in AI answers</span></Said>
+                  <Said k="Good to know"><span className="text-muted">{r.note && r.note.replace(/\.?$/, '. ')}{r.sources.includes('google') ? 'In one town Google can show something else' : 'Google’s local results can differ'}, and nobody can guarantee a place in AI answers</span></Said>
                 </List>
               ),
             },
@@ -136,4 +160,13 @@ export function Questions({ r, busy, change }: { r: Research; busy: boolean; /**
       )}
     </div>
   );
+}
+
+/** The picture of all questions, and the one that is looked at. */
+function Asked({ r, busy, now: today, google }: { r: Research; busy: boolean; now: number; google: ApiGoogle | null }) {
+  const item = useScreen((s) => s.item);
+  const now = r.questions.findIndex((q) => q.now), chosen = r.questions.findIndex((q) => q.key === item);
+  const told = r.questions.findLastIndex((q) => q.seen);
+  const at = busy ? Math.max(0, now >= 0 ? now : told) : Math.max(0, chosen);
+  return r.questions.length > 0 ? <><Map r={r} at={at} busy={busy} /><Shown r={r} at={at} busy={busy} when={google ? day(Date.parse(google.made_at), today) : ''} /></> : <p className="text-[13px] leading-[20px] text-muted">No question was searched for, so nothing can be said here</p>;
 }

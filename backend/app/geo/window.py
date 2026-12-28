@@ -8,7 +8,8 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.geo import audits
+from app.geo import answers, audits, olostep
+from app.geo.questions import NAME, saved
 from app.geo.reports import SEVERITIES, State, find_states, latest_check, newest_check
 from app.models import GeoFinding, GeoFix, GeoReport, Site
 
@@ -31,6 +32,20 @@ def _shown(finding: GeoFinding, state: State, places: list[dict[str, Any]], held
         "answers": [a["answer"] for a in finding.answers or []],
         "can_fix": state.free and _fixable(finding) and not held,
     }
+
+
+async def _asked(session: AsyncSession, site: Site) -> dict[str, Any]:
+    """What is asked through Olostep: whether that can be done, what it takes at most, and what has come of it."""
+    key, questions, last = await olostep.key(session, site), saved(site), await answers.latest(session, site)
+    count = len(questions["questions"]) if questions else 0
+    return {
+        "olostep": {
+            "ready": key.ready, "problem": key.problem, "secret": olostep.SECRET,
+            "audit_credits": olostep.audit_price(count or olostep.MAX_QUESTIONS), "answers_credits": olostep.answers_price(count),
+        },
+        "questions": [{**{k: q[k] for k in ("id", "text", "query")}, "by_name": q["intent"] == NAME} for q in questions["questions"]] if questions else [],
+        "answers": last and answers.shown(last, site),
+    }  # fmt: skip
 
 
 async def look(session: AsyncSession, site: Site) -> dict[str, Any]:
@@ -66,6 +81,7 @@ async def look(session: AsyncSession, site: Site) -> dict[str, Any]:
             "findings": [_shown(f, states[f.id], f.data["places"], held) for f in checked],
         },
         **audit,
+        **await _asked(session, site),
         "review": review and {
             **review.data["report"],
             "commit": review.commit_sha,

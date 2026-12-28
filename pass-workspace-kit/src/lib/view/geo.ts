@@ -1,10 +1,11 @@
 // The GEO window: how AI search reads the live site and its code, what is in the way, and what can be sent to an agent.
 import { auditing, auditor, describe, endOf } from '../audit';
-import type { ApiGeo, ApiGeoAnswer, ApiGeoFinding, ApiGeoResearch, ApiGeoReview, ApiGeoRun, ApiGeoStep } from '../engine/client';
+import type { ApiGeo, ApiGeoAnswer, ApiGeoFinding, ApiGeoResearch, ApiGeoReview, ApiGeoRun, ApiGeoStep, ApiGoogle } from '../engine/client';
 import type { WorkspaceState } from '../engine/types';
 import { ago, plural } from '../format';
-import { CLAUDE, keyWord, missing, providerOf, siteKey } from '../models';
+import { CLAUDE, keyWord, missing, providerOf, siteKey, sourceName } from '../models';
 import { current, filesOf, hostOf, isPast, isReading, ownOf, readable, ROWS, stepOf, type Act, type RowId } from './acts';
+import { answersView, type Verdict } from './answers';
 import { checkName } from './checks';
 import type { Derived } from './derive';
 
@@ -23,6 +24,7 @@ const TOLD: [keyof ApiGeoReview['understood'], string][] = [['who', 'Who it is']
 const NAME: Record<RowId, [now: string, then: string]> = {
   site: ['Opening the site', 'Site'], access: ['Checking access', 'Access'], questions: ['Asking questions', 'Questions'],
   competitors: ['Comparing with others', 'Competitors'], code: ['Reading the code', 'Code'], fix: ['Writing fixes', 'What to fix'],
+  answers: ['Asking AI assistants', 'AI answers'],
 };
 
 /** “/menu”, “Home page”. Another site's address stays whole. */
@@ -92,14 +94,15 @@ function closed(s: WorkspaceState): Hold {
 /** One source and one question. `busy`: it is being told right now. */
 export type MarkState = 'wait' | 'busy' | 'unnamed' | 'named' | 'lost';
 const MARK: Record<ApiGeoAnswer['status'], MarkState> = { named: 'named', not_named: 'unnamed', no_answer: 'lost' };
-export type Question = ApiGeoResearch['questions'][number] & { key: string; marks: { id: string; state: MarkState }[]; /** For a screen reader. */ said: string; now: boolean; seen: boolean; /** Whom the answers name besides the site, as far as they are on screen. */ others: string[]; own: boolean };
+export type Question = ApiGeoResearch['questions'][number] & { key: string; marks: { id: string; state: MarkState }[]; /** For a screen reader. */ said: string; now: boolean; seen: boolean; /** Whom the answers name besides the site, as far as they are on screen. */ others: string[]; own: boolean; /** What Google itself has shown for it. */ google: ApiGoogle['searches'][number] | null };
 
 /** `warn`: the person should look at it. `skip`: it was left out, for a reason. */
 export type RowState = 'wait' | 'run' | 'ok' | 'warn' | 'skip';
 export type RowVM = {
   id: RowId; name: string; state: RowState; right: string; /** The text on the right asks for something. */ asks: boolean;
   /** It is worked on since then, and nothing else is known about how far it is. */ since: number | null;
-  /** Why it did not get to its end. */ reason: string | null; /** What failed can be repeated. */ retry: boolean;
+  /** Why it did not get to its end. */ reason: string | null; /** What failed can be repeated: `credits` is the most that this may take. */ retry: { what: 'audit' | 'answers'; credits: number } | null;
+  /** The report is whole without it. */ side: boolean;
   /** What is in it is from an audit before. */ older: boolean;
 };
 
@@ -120,7 +123,17 @@ export type SchemeVM = {
 };
 
 /** The rows that say why a step has failed. Each step has one. */
-const TRIES: RowId[] = ['site', 'questions', 'code'];
+const TRIES: Record<ApiGeoStep['id'], RowId> = { checks: 'site', questions: 'questions', google: 'questions', research: 'questions', review: 'code' };
+/** What belongs to the row with the questions, one after the other. The first two only with a key of Olostep. */
+const STAGES: { id: ApiGeoStep['id']; name: string; now: string; sub: string }[] = [
+  { id: 'questions', name: 'Questions', now: 'Writing the questions', sub: 'What your customers would ask, from the text of the site' },
+  { id: 'google', name: 'Google', now: 'Asking Google', sub: 'Where your site stands, and who is above it' },
+  { id: 'research', name: 'Research', now: NAME.questions[0], sub: '' },
+];
+export type Stage = { id: string; name: string; state: RowState; since: number | null; right: string };
+const STAGE: Record<ApiGeoStep['state'], RowState> = { waiting: 'wait', running: 'run', done: 'ok', failed: 'warn', skipped: 'skip', stopped: 'skip' };
+/** One question, whatever its capital letters and signs: `asked` in backend/app/geo/olostep.py. */
+const words = (text: string) => (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(' ');
 const asked = (step: ApiGeoStep | undefined) => step?.state === 'running';
 const unfinished = (step: ApiGeoStep | undefined) => !!step && ['failed', 'stopped', 'skipped'].includes(step.state);
 
@@ -131,7 +144,7 @@ function activeRow(geo: ApiGeo, acts: Act[], shown: number): RowId | null {
   if (geo.run.status !== 'running') return null;
   const open = geo.run.steps.find((x) => x.state === 'waiting' || x.state === 'running');
   if (!open) return 'fix';
-  return open.id === 'checks' ? (ownOf(geo).scan && !isReading(geo) ? 'access' : 'site') : open.id === 'research' ? 'questions' : 'code';
+  return open.id === 'checks' && ownOf(geo).scan && !isReading(geo) ? 'access' : TRIES[open.id];
 }
 
 /** The other sites in these answers. Those that come up most are first, and of two that do as often, the one that was named first. */
@@ -150,13 +163,17 @@ function linesOf(read: number, all: number): number[] {
 const took = (ms: number) => (ms < 60_000 ? Math.max(1, Math.round(ms / 1000)) + ' s' : ms < 3_600_000 ? Math.round(ms / 60_000) + ' min' : (ms / 3_600_000).toFixed(1) + ' h');
 
 /** What the chat says once it is over. */
-function summary(run: ApiGeoRun, failed: RowVM | undefined, research: ApiGeoResearch | null, rows: GeoRow[]): string {
+function summary(run: ApiGeoRun, failed: RowVM | undefined, research: ApiGeoResearch | null, rows: GeoRow[], heard: Verdict | null): string {
   const n = (kind: FindingKind) => rows.filter((r) => r.kind === kind).length;
   const said: string[] = [];
   if (run.status === 'stopped') said.push('The audit was stopped. What was ready is kept.');
   else if (failed?.reason && run.status === 'done') said.push(failed.name + ' was skipped. ' + failed.reason.replace(/\.?$/, '.'));
   else if (failed?.reason) said.push('The audit didn’t finish. ' + failed.name + ': ' + failed.reason.replace(/\.?$/, '.'));
-  if (research?.questions.length) said.push(research.site_in_results ? 'AI search names your site in ' + research.site_in_results + ' of ' + plural(research.questions.length, 'question') + '.' : 'AI search doesn’t name your site yet.');
+  const google = run.steps.find((x) => x.id === 'google' && x.state === 'failed') ?? run.steps.find((x) => x.id === 'questions' && x.state === 'failed');
+  if (google?.error && run.status === 'done') said.push('Google has given nothing. ' + google.error.replace(/\.?$/, '.'));
+  // Once AI assistants are asked, only they say what they say. The search on the web is in the row with the questions.
+  if (heard) said.push(...heard.said);
+  else if (research?.questions.length) said.push(research.site_in_results ? 'AI search names your site in ' + research.site_in_results + ' of ' + plural(research.questions.length, 'question') + '.' : 'AI search doesn’t name your site yet.');
   const facts = rows.filter((r) => r.kind === 'need' && !r.yours).length, yours = n('need') - facts;
   const left = [
     facts && facts + (facts === 1 ? ' fix needs' : ' fixes need') + ' facts only you know', yours && yours + (yours === 1 ? ' is' : ' are') + ' yours to do',
@@ -171,11 +188,11 @@ function summary(run: ApiGeoRun, failed: RowVM | undefined, research: ApiGeoRese
 export function geoView(s: WorkspaceState, d: Derived, acts: Act[], shown: number) {
   const geo = current(s.geo);
   const going = auditing(geo);
-  const nameOf = (id: string) => providerOf(s.catalogue, id)?.name ?? id;
+  const nameOf = (id: string) => sourceName(s.catalogue, id);
   const base = { /** Who will be asked. */ asks: [auditor(s).provider], site: s.siteId, host: s.siteHost, geo, waits: s.geoError, running: !!geo?.running && !going, going, error: geo?.error ?? null, closed: closed(s) };
   const run = geo?.run ?? null;
   const reading = !!geo && !run && geo.running;
-  if (!geo || (!geo.scan && !geo.review && !geo.research && !run && !reading)) return { ...base, report: null };
+  if (!geo || (!geo.scan && !geo.review && !geo.research && !geo.google && !geo.answers && !run && !reading)) return { ...base, report: null };
 
   const own = ownOf(geo);
   const active = activeRow(geo, acts, shown);
@@ -186,9 +203,13 @@ export function geoView(s: WorkspaceState, d: Derived, acts: Act[], shown: numbe
   const scan = (busy && !own.scan) || reading ? null : geo.scan;
   const research = busy && !own.research ? null : geo.research;
   const review = busy && !own.review ? null : geo.review;
+  const google = busy && !own.google ? null : geo.google;
+  const stages = STAGES.map((x) => ({ ...x, step: stepOf(geo, x.id) })).filter((x) => x.step);
+  /** The one of them that is worked on, or comes next. */
+  const stage = stages.find((x) => x.step?.state === 'running') ?? stages.find((x) => x.step?.state === 'waiting');
   const [checks, asking, code] = [stepOf(geo, 'checks'), stepOf(geo, 'research'), stepOf(geo, 'review')];
   /** There is more than a check of the live site. */
-  const audited = !!(run || review || research);
+  const audited = !!(run || review || research || geo.google || geo.answers);
   const playing = shown < acts.length;
 
   // Findings.
@@ -210,7 +231,8 @@ export function geoView(s: WorkspaceState, d: Derived, acts: Act[], shown: numbe
   const need = findings.filter((r) => r.kind === 'need').length, ready = findings.filter((r) => r.kind === 'ready').length;
 
   // Questions, and who answers them.
-  const sources = research?.sources ?? (run ? [run.provider] : base.asks);
+  const googled = stepOf(geo, 'google');
+  const sources = research?.sources ?? (run ? [run.provider, ...(googled && !['failed', 'skipped'].includes(googled.state) ? ['google'] : [])] : base.asks);
   const asks = acts.filter((a) => a.row === 'questions');
   const heard = own.research && playing ? asks.slice(0, told('questions')) : null; // null: all of them
   const isHeard = (at: number, source: string) => !heard || heard.some((a) => a.at === at && a.source === source);
@@ -220,7 +242,7 @@ export function geoView(s: WorkspaceState, d: Derived, acts: Act[], shown: numbe
     const marks = q.answers.map((a) => ({ id: a.source, state: isHeard(at, a.source) ? MARK[a.status] : next?.at === at && next.source === a.source ? 'busy' as const : 'wait' as const }));
     const named = marks.filter((m) => m.state === 'named').length;
     const told = q.answers.filter((a) => isHeard(at, a.source));
-    return { ...q, key: 'q' + at, others: namedIn(told, hostOf(geo.address ?? '')).map((n) => n.host), own: told.some((a) => a.status === 'named'), marks, now: next?.at === at, seen: marks.some((m) => m.state !== 'wait'), said: named + ' of ' + plural(marks.length, 'source') + (named === 1 ? ' names' : ' name') + ' the site' };
+    return { ...q, google: google?.searches.find((x) => words(x.text) === words(q.text)) ?? null, key: 'q' + at, others: namedIn(told, hostOf(geo.address ?? '')).map((n) => n.host), own: told.some((a) => a.status === 'named'), marks, now: next?.at === at, seen: marks.some((m) => m.state !== 'wait'), said: named + ' of ' + plural(marks.length, 'source') + (named === 1 ? ' names' : ' name') + ' the site' };
   }) ?? [];
   const answers = research?.questions.flatMap((q) => q.answers) ?? [];
   const seen = research?.questions.flatMap((q, at) => q.answers.filter((a) => isHeard(at, a.source))) ?? [];
@@ -235,11 +257,16 @@ export function geoView(s: WorkspaceState, d: Derived, acts: Act[], shown: numbe
   const pages = shut ? 0 : busy ? opened.length : scan?.opened.length || scan?.pages || 0;
   const facts = review ? TOLD.filter(([key]) => !review.understood[key]).length : 0;
   const found = research?.site_in_results ?? 0, total = research?.questions.length ?? 0;
-  const of: Record<RowId, Partial<RowVM>> = {
+  /** Why Google was not asked, or not for everything. The report is there all the same. */
+  const lacking = [stepOf(geo, 'questions'), googled].find((x) => x?.state === 'failed') ?? null;
+  /** Google has answered in this audit, but not to every search. */
+  const missed = run?.can_retry && run.steps.some((x) => x.id === 'google' && x.state === 'done') ? google?.searches.filter((x) => x.state === 'failed').length ?? 0 : 0;
+  const of: Record<Exclude<RowId, 'answers'>, Partial<RowVM>> = {
     site: { state: shut || checks?.state === 'failed' ? 'warn' : checks?.state === 'stopped' ? 'skip' : 'ok', asks: shut || checks?.state === 'failed', right: shut ? 'Didn’t open' : !busy && facts ? plural(facts, 'fact') + ' missing' : pages ? plural(pages, 'page') : '', reason: checks?.error ?? (shut ? door?.note || null : null) },
     access: { state: !scan || shut ? 'skip' : passed === checked.length ? 'ok' : 'warn', right: !scan || shut ? '' : (active === 'access' && playing ? told('access') : passed) + ' of ' + checked.length },
     questions: {
-      state: unfinished(asking) ? (asking?.state === 'stopped' ? 'skip' : 'warn') : total && found === total ? 'ok' : 'warn', asks: asking?.state === 'failed', reason: asking?.error ?? null, older: !!research && !own.research,
+      state: unfinished(asking) ? (asking?.state === 'stopped' ? 'skip' : 'warn') : total && found === total ? 'ok' : 'warn', asks: asking?.state === 'failed', reason: asking?.error ?? (lacking?.error ? 'Google: ' + lacking.error : missed ? 'Google gave no results for ' + plural(missed, 'question') + ' because of an error' : null), side: !asking?.error,
+      older: !!research && !own.research,
       right: next ? next.at + 1 + ' of ' + total : unfinished(asking) ? OVER[asking?.state as keyof typeof OVER] : research ? (total ? 'Found in ' + found + ' of ' + total : 'Nothing asked') : '',
     },
     competitors: { state: research ? 'ok' : 'skip', right: research ? (active === 'competitors' && playing ? told('competitors') : research.competitors.length) + ' found' : '', older: !!research && !own.research },
@@ -253,37 +280,50 @@ export function geoView(s: WorkspaceState, d: Derived, acts: Act[], shown: numbe
       right: need ? need + (need === 1 ? ' needs you' : ' need you') : ready ? ready + ' ready' : findings.length ? findings.every((r) => r.kind === 'done') ? findings.length + ' published' : findings.filter((r) => r.kind !== 'done').length + ' in work' : busy || !review ? '' : 'Nothing to fix',
     },
   };
-  const step: Partial<Record<RowId, ApiGeoStep>> = { site: checks, access: checks, questions: asking, competitors: asking, code };
+  const step: Partial<Record<RowId, ApiGeoStep>> = { site: checks, access: checks, questions: stage?.step ?? asking, competitors: asking, code };
   const order: RowId[] = !audited ? ['site', 'access'] : busy || !rows.length ? ROWS : ['fix', ...ROWS.filter((r) => r !== 'fix')];
   /** The first one that has not come to its end: trying again does the ones after it too. */
-  const broken = run?.can_retry ? TRIES.find((id) => ['failed', 'stopped'].includes(step[id]?.state ?? '')) : undefined;
+  // Without Google the research has gone on. So the review alone is repeated, and Google only once all else is there.
+  const undone = run?.can_retry ? run.steps.filter((x) => ['failed', 'stopped'].includes(x.state)) : [];
+  const main = undone.filter((x) => x.id !== 'questions' && x.id !== 'google');
+  const failing = main.length === 1 && main[0].id === 'review' ? main[0] : undone[0];
+  const broken = failing ? TRIES[failing.id] : missed ? 'questions' as const : undefined;
+  /** With a key of Olostep the row of the questions says which part of it goes on. */
+  const nameNow = (id: RowId) => (id === 'questions' && stages.length > 1 && !playing ? stage?.now : undefined) ?? NAME[id][0];
+  /** Only Google is asked again: the rest of the report is there and can be read. */
+  const whole = !playing && active === 'questions' && !!research && !!code && ['done', 'skipped'].includes(code.state);
   const list = order.map((id): RowVM => {
-    const row: RowVM = { id, name: NAME[id][1], state: 'wait', right: '', asks: false, since: null, reason: null, retry: false, older: false };
+    const row: RowVM = { id, name: NAME[id][1], state: 'wait', right: '', asks: false, since: null, reason: null, retry: null, side: false, older: false };
     const ahead = active ? ROWS.indexOf(id) - ROWS.indexOf(active) : -1;
-    if (ahead > 0) return row;
+    if (ahead > 0 && !whole) return row;
     const mine = step[id];
-    if (ahead < 0) return { ...row, ...of[id], retry: id === broken };
+    if (ahead !== 0) return { ...row, ...of[id as keyof typeof of], retry: id === broken ? { what: 'audit', credits: run?.retry_credits ?? 0 } : null };
     // While nothing is told yet, how long it takes is all that is known.
     const blind = !playing && (id === 'questions' || id === 'code');
-    return { ...row, name: NAME[id][0], state: 'run', right: blind ? '' : of[id].right ?? '', since: blind && asked(mine) && mine?.started_at ? Date.parse(mine.started_at) : null };
+    return { ...row, name: nameNow(id), state: 'run', right: blind ? '' : of[id as keyof typeof of].right ?? '', since: blind && asked(mine) && mine?.started_at ? Date.parse(mine.started_at) : null };
   });
-  const failed = list.find((r) => r.reason && r.state === 'warn');
+  const failed = list.find((r) => r.reason && !r.side && r.state === 'warn');
+  const said = audited ? answersView(geo, s.now, going) : null;
+  // After the questions. While the audit goes on it is the last one: its own steps come one after the other.
+  if (said) list.splice(busy ? list.length : list.findIndex((r) => r.id === 'questions') + 1, 0, said.row);
 
   // The drawing.
   const home = hostOf(geo.address ?? '');
   const inAll = namedIn(answers, home), named = heard ? namedIn(seen, home) : inAll;
   const leaders = Math.min(LEADERS, inAll.length);
   const ofPages = shut ? 0 : isReading(geo) ? geo.opening.length + geo.left : Math.max(pages, acts.filter((a) => a.row === 'site').length);
-  const waiting = active === 'questions' && !playing && asked(asking);
+  const waiting = active === 'questions' && !playing && asked(stage?.step);
+  /** Who is asked right now, as long as nothing has come back. */
+  const asksNow = (id: string) => waiting && (id === 'google') === (stage?.id === 'google');
   const lost = (id: string) => (own.research || !busy ? seen : []).some((a) => a.source === id && a.status === 'no_answer') || (!busy && asking?.state === 'failed');
   const silent = last && research?.questions[last.at]?.answers.find((a) => a.source === last.source)?.status === 'no_answer';
   /** The one that does the audit reads the code. */
   const reader = run && active === 'code' && !playing && asked(code) ? sources.indexOf(run.provider) : -1;
-  const at = silent ? sources.indexOf(last.source ?? '') : next?.source ? sources.indexOf(next.source) : waiting ? 0 : reader >= 0 ? reader : null;
+  const at = silent ? sources.indexOf(last.source ?? '') : next?.source ? sources.indexOf(next.source) : waiting ? Math.max(0, sources.findIndex(asksNow)) : reader >= 0 ? reader : null;
   const part = active === null ? 1 : (ROWS.indexOf(active) + (playing ? told(active) / acts.filter((a) => a.row === active).length : 0)) / (audited ? ROWS.length : 2);
   const scheme: SchemeVM = {
     idle: !busy && !research && !scan, progress: part,
-    sources: sources.map((id, i) => ({ id, name: nameOf(id), state: lost(id) ? 'lost' : waiting || i === at ? 'busy' : 'idle' })),
+    sources: sources.map((id, i) => ({ id, name: nameOf(id), state: lost(id) ? 'lost' : asksNow(id) || i === at ? 'busy' : 'idle' })),
     at, label: silent ? 'No answer' : at !== null ? nameOf(sources[at]) : plural(sources.length, 'source'), tone: silent ? 'lost' : at !== null ? 'busy' : 'idle',
     named, own: seen.filter((a) => a.status === 'named').length,
     leaders, rest: inAll.length > leaders, names: inAll.slice(0, leaders).map((n) => n.host), opens: !!research && active !== 'questions',
@@ -297,10 +337,13 @@ export function geoView(s: WorkspaceState, d: Derived, acts: Act[], shown: numbe
   const head = ((): { title: string; sub: string; works: boolean } => {
     if (run?.stopping && going) return { title: 'Stopping the audit', sub: 'What is ready stays', works: true };
     if (active === 'questions' && next && research) return { title: research.questions[next.at].text, sub: 'Question ' + (next.at + 1) + ' of ' + total, works: false };
-    if (active) return { title: NAME[active][0], sub: subOf(active), works: true };
+    if (active) return { title: nameNow(active), sub: subOf(active), works: true };
     const sub = [
       ...(research ? [plural(sources.length, 'source')] : []), ...(pages ? [plural(pages, 'page')] : []), ...(made ? [ago(Date.parse(made), s.now)] : []), ...(isPast(s.geo) ? ['the last audit didn’t finish'] : []),
     ].join(' · ');
+    // What has been heard so far, and never more: the others may still name it.
+    const verdict = said?.verdict;
+    if (verdict && !stopped && run?.status !== 'failed' && (verdict.title || said.going)) return { title: verdict.title || 'The report is ready', sub: verdict.sub || sub, works: false };
     const title = stopped ? 'The audit was stopped' : run?.status === 'failed' ? 'The audit didn’t finish'
       : research && total ? (found ? 'Found in ' + found + ' of ' + plural(total, 'question') : total === 1 ? 'Not found in the one question' : 'Not found in any of ' + total + ' questions')
       : shut ? 'The site didn’t open' : !audited && scan ? passed + ' of ' + scan.checks.length + ' checks passed' : rows.length ? plural(rows.length, 'thing') + ' to fix' : 'Nothing to fix';
@@ -311,7 +354,8 @@ export function geoView(s: WorkspaceState, d: Derived, acts: Act[], shown: numbe
     if (row === 'site') return opened.length ? opened[opened.length - 1].text : s.siteHost;
     if (row === 'competitors') return 'What they say that you don’t';
     if (now) return now;
-    if (row === 'questions') return waiting ? sources.map(nameOf).join(', ') + (sources.length === 1 ? ' searches' : ' search') + ' the web as your customers do' : 'Waiting for GitHub Actions to start';
+    if (row === 'questions' && waiting && stage?.sub) return stage.sub;
+    if (row === 'questions') return waiting ? sources.filter(asksNow).map(nameOf).join(', ') + (sources.filter(asksNow).length === 1 ? ' searches' : ' search') + ' the web as your customers do' : 'Waiting for GitHub Actions to start';
     if (row === 'code') return asked(code) ? 'As it is in the repository' : 'Waiting for GitHub Actions';
     return s.siteHost;
   }
@@ -331,6 +375,8 @@ export function geoView(s: WorkspaceState, d: Derived, acts: Act[], shown: numbe
         summary: review.summary, leftOut: review.left_out, told: TOLD.map(([key, name]) => ({ key, name, text: review.understood[key] })), files: filesOf(review).slice(0, active === 'code' ? told('code') : undefined),
         commit: review.commit.slice(0, 7), when: 'Read ' + ago(Date.parse(review.made_at), s.now) + ' at commit ' + review.commit.slice(0, 7),
       },
+      google, answers: said, /** Only with a key of Olostep. */ stages: stages.length > 1 ? stages.map((x): Stage => stageOf(x.name, x.step!, x.id === 'questions' ? geo.questions.length : 0)) : [],
+      /** For the audit itself. */ credits: run?.credits ?? null, now: s.now,
       /** The code is not that of the site. */ foreign: !!geo.warning,
       research: research && {
         ...research, questions, named, answers: seen.length, competitors: active === 'competitors' && playing ? research.competitors.slice(0, told('competitors')) : research.competitors,
@@ -342,9 +388,14 @@ export function geoView(s: WorkspaceState, d: Derived, acts: Act[], shown: numbe
       note: held && (free.length || held.text === 'Agent is working') ? held.text : chosen.length === MAX_PICKED && free.length > MAX_PICKED ? 'Up to ' + MAX_PICKED + ' at a time'
         : chosen.length ? 'You approve the preview first' : free.length ? 'Choose what to fix' : rows.some((r) => r.kind === 'need' && !r.yours) ? 'Answer a question to start' : '',
       /** The first finding that only the owner can bring on. */ first: rows.find((r) => r.kind === 'need' && !r.yours)?.id ?? null,
-      took: run && end ? took(end - Date.parse(run.created_at)) : '', summary: run && !busy ? summary(run, failed, own.research ? research : null, rows) : '',
+      took: run && end ? took(end - Date.parse(run.created_at)) : '', summary: run && !busy ? summary(run, failed, own.research ? research : null, rows, said?.verdict ?? null) : '',
     },
   };
+}
+function stageOf(name: string, step: ApiGeoStep, count: number): Stage {
+  const since = step.state === 'running' && step.started_at ? Date.parse(step.started_at) : null;
+  const right = step.state === 'done' ? (count ? String(count) : step.started_at && step.finished_at ? took(Date.parse(step.finished_at) - Date.parse(step.started_at)) : 'Done') : step.state === 'waiting' || step.state === 'running' ? '' : OVER[step.state];
+  return { id: step.id, name, state: STAGE[step.state], since, right };
 }
 const OVER = { failed: 'Not finished', stopped: 'Stopped', skipped: 'Skipped' };
 

@@ -33,7 +33,8 @@ correctly. Report it as JSON. Do not fix anything.
 3. Write down for yourself, from the site alone: who is behind it, what it offers, for whom, where, for what
    price, how to get it. Whatever you cannot answer is a likely finding.
 4. If there is research, go through its questions first. Where the site answers “no” or “partly”, check that in the
-   source and make a finding for what is really missing.
+   source and make a finding for what is really missing. If `missing` says “People who search this want something else”, that
+   search is not worth a page: make no finding from it, and do not advise to compete for it.
 5. Go through the checks below. Take the `check` value from this list only.
 6. Merge findings with one cause: ten pages with the same problem are one finding with several places.
 7. Keep the 12 that matter most. Fewer is fine. A good site can have none.

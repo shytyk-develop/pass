@@ -12,7 +12,7 @@ import json
 import re
 import zipfile
 import zlib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from functools import cache
 from typing import Any
 from urllib.parse import quote
@@ -36,6 +36,8 @@ AT_ONCE = 5  # files that are read from GitHub at the same time
 ADDRESS = re.compile(r"https?://\S{1,1000}")
 # Pages that answer a question. The rules for a permit are no answer to “who organises a party”. As in the workflow.
 ANSWERS = {"provider", "comparison"}
+# So begins what is `missing`, if the results of a question are for other people, such as those who look for a job.
+OTHER_WISH = "people who search this want something else"
 
 
 class Unusable(Exception):
@@ -43,10 +45,18 @@ class Unusable(Exception):
 
 
 WRONG = "Claude’s answer did not have the right form, so Pass can’t use it"
+WRONG_FILE = "The file from GitHub did not have the right form, so Pass can’t use it"
 
 
-def unpack(archive: bytes, name: str) -> dict[str, Any]:
-    """The one JSON file in the archive. An archive can be made to grow without end, so reading has a limit."""
+def _no_number(name: str) -> None:
+    raise ValueError(name)  # NaN and Infinity, which the database does not take
+
+
+def unpack(archive: bytes, name: str, tidy: Callable[[str], str] = line) -> dict[str, Any]:
+    """The one JSON file in the archive. An archive can be made to grow without end, so reading has a limit.
+
+    `tidy`: what is done to each text. Without lines, unless somebody wants them.
+    """
     try:
         with zipfile.ZipFile(io.BytesIO(archive)) as files:
             if files.namelist() != [name]:
@@ -56,7 +66,7 @@ def unpack(archive: bytes, name: str) -> dict[str, Any]:
                 raise Unusable(WRONG)
             with files.open(name) as file:
                 text = file.read(FILE_BYTES + 1)
-        found = _clean(json.loads(text))
+        found = _clean(json.loads(text, parse_constant=_no_number), tidy)
     except (zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError, EOFError, ValueError, RecursionError) as exc:
         raise Unusable(WRONG) from exc
     if len(text) > FILE_BYTES or not isinstance(found, dict):
@@ -64,14 +74,19 @@ def unpack(archive: bytes, name: str) -> dict[str, Any]:
     return found
 
 
-def _clean(value: Any) -> Any:
-    """Texts in one line and without control characters, which the database does not take."""
+def lines(text: str) -> str:
+    """The same as `line` for each line, for a text that somebody is going to read as a whole."""
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(line(one) for one in text.splitlines())).strip()
+
+
+def _clean(value: Any, tidy: Callable[[str], str]) -> Any:
+    """Texts without control characters, which the database does not take."""
     if isinstance(value, str):
-        return line(value)
+        return tidy(value)
     if isinstance(value, list):
-        return [_clean(one) for one in value]
+        return [_clean(one, tidy) for one in value]
     if isinstance(value, dict):
-        return {line(key): _clean(one) for key, one in value.items()}
+        return {line(key): _clean(one, tidy) for key, one in value.items()}
     return value
 
 
@@ -80,7 +95,7 @@ def _validator(name: str) -> Draft202012Validator:
     return Draft202012Validator(schema(name))
 
 
-def _checked(name: str, answer: Any) -> dict[str, Any]:
+def checked(name: str, answer: Any) -> dict[str, Any]:
     # Only the first mistake, for our log: which one it is helps nobody else. Not what stood there: it may be private.
     if (wrong := next(_validator(name).iter_errors(answer), None)) is not None:
         raise Unusable(WRONG) from ValueError(f"{wrong.json_path}: {wrong.validator}")
@@ -110,10 +125,16 @@ def _log(found: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
         match search:
             case {"query": str(query), "found": int(count), "site": bool(site), "urls": list(urls)}:
                 shown = max(0, min(count, 1000))
-                kept.append({"query": query[:400], "found": shown, "site": site, "urls": addresses(urls, MAX_ADDRESSES)})
+                known = {"google": True} if search.get("google") is True else {}  # Google's own results, see olostep.py
+                kept.append({"query": query[:400], "found": shown, "site": site, "urls": addresses(urls, MAX_ADDRESSES), **known})
             case _:
                 raise Unusable(WRONG)
     return kept, addresses(found.get("pages"), MAX_PAGES)
+
+
+def is_other_wish(question: dict[str, Any]) -> bool:
+    """Nobody has to compete for this search: those who make it want something else than this site offers."""
+    return OTHER_WISH in (question["missing"] or "").lower()
 
 
 def _without_marks(research: dict[str, Any]) -> dict[str, Any]:
@@ -156,7 +177,7 @@ def read_research(
             pass
         case _:
             raise Unusable(WRONG)
-    _checked("research", _without_marks(research))
+    checked("research", _without_marks(research))
     live = Live(texts, [*research["market"]["place_names"], *names_in(market)])
     searches, pages = _log(found)
 
@@ -184,7 +205,7 @@ def read_research(
         sources = [
             {**source, "in_results": source["url"] in came_up, "opened": source["url"] in opened}
             for source in question["who_answers"]
-            if source["url"] in came_up | opened and source["kind"] in fitting
+            if source["url"] in came_up | opened and source["kind"] in fitting and not is_other_wish(question)
         ]
         missing = live.honest(question["missing"], language) or None
         question = {**question, "missing": missing}
@@ -222,7 +243,7 @@ def read_report(found: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """The commit that was read, and the report about it."""
     match found:
         case {"version": 1, "commit": str(commit), "report": dict(report)} if re.fullmatch(r"[0-9a-f]{40}", commit):
-            return commit, _checked("report", report)
+            return commit, checked("report", report)
     raise Unusable(WRONG)
 
 

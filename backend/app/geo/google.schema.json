@@ -1,0 +1,431 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Pass GEO results of Google",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "country",
+    "language",
+    "site",
+    "made_at",
+    "batch",
+    "near",
+    "searches"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "country": {
+      "type": "string",
+      "pattern": "^[A-Z]{2}$"
+    },
+    "language": {
+      "type": "string",
+      "pattern": "^[a-z]{2}$"
+    },
+    "site": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "made_at": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "batch": {
+      "description": "The searches from the customers’ country",
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "why",
+            "batch",
+            "asked_at",
+            "credits",
+            "seconds"
+          ],
+          "properties": {
+            "state": {
+              "description": "unsure: nobody knows whether the batch was made, and it may be paid for. gone: Olostep has it no more",
+              "enum": [
+                "sent",
+                "unsure",
+                "waiting",
+                "ready",
+                "failed",
+                "gone",
+                "stopped"
+              ]
+            },
+            "why": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40,
+                  "pattern": "^[a-z_]+$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "batch": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100,
+                  "pattern": "^[A-Za-z0-9_-]+$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "asked_at": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "credits": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 100000
+            },
+            "seconds": {
+              "description": "How long Olostep took for all of them",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            }
+          }
+        }
+      ]
+    },
+    "near": {
+      "description": "Those that Olostep did not find there, once more from anywhere",
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "why",
+            "batch",
+            "asked_at",
+            "credits",
+            "seconds"
+          ],
+          "properties": {
+            "state": {
+              "description": "unsure: nobody knows whether the batch was made, and it may be paid for. gone: Olostep has it no more",
+              "enum": [
+                "sent",
+                "unsure",
+                "waiting",
+                "ready",
+                "failed",
+                "gone",
+                "stopped"
+              ]
+            },
+            "why": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40,
+                  "pattern": "^[a-z_]+$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "batch": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100,
+                  "pattern": "^[A-Za-z0-9_-]+$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "asked_at": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "credits": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 100000
+            },
+            "seconds": {
+              "description": "How long Olostep took for all of them",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            }
+          }
+        }
+      ]
+    },
+    "searches": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "anyOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "query",
+              "state",
+              "why",
+              "retrieve_id",
+              "looked",
+              "site",
+              "above",
+              "results",
+              "way",
+              "hidden"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              },
+              "query": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "state": {
+                "description": "nothing: Google has no results for it",
+                "enum": [
+                  "found",
+                  "nothing"
+                ]
+              },
+              "why": {
+                "type": "null"
+              },
+              "retrieve_id": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100,
+                    "pattern": "^[A-Za-z0-9_-]+$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "looked": {
+                "description": "Among how many results the site was looked for",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 200
+              },
+              "site": {
+                "description": "The first result that is the site itself. null: not among those that were looked at",
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "position",
+                      "url"
+                    ],
+                    "properties": {
+                      "position": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 200
+                      },
+                      "url": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1000,
+                        "pattern": "^https?://"
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "above": {
+                "description": "The sites that stand higher, or all of them if the site is not there",
+                "type": "array",
+                "maxItems": 10,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                }
+              },
+              "results": {
+                "type": "array",
+                "maxItems": 10,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "position",
+                    "url",
+                    "title",
+                    "snippet"
+                  ],
+                  "properties": {
+                    "position": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 200
+                    },
+                    "url": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1000,
+                      "pattern": "^https?://"
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 0,
+                      "maxLength": 200
+                    },
+                    "snippet": {
+                      "type": "string",
+                      "minLength": 0,
+                      "maxLength": 300
+                    }
+                  }
+                }
+              },
+              "way": {
+                "description": "near: not from the customers’ country, so the results are approximate",
+                "enum": [
+                  "batch",
+                  "near"
+                ]
+              },
+              "hidden": {
+                "description": "More results whose address Google did not tell. One of them could be the site",
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "query",
+              "state",
+              "why",
+              "retrieve_id",
+              "way"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              },
+              "query": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "state": {
+                "const": "failed"
+              },
+              "why": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40,
+                    "pattern": "^[a-z_]+$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retrieve_id": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100,
+                    "pattern": "^[A-Za-z0-9_-]+$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "way": {
+                "description": "near: not from the customers’ country, so the results are approximate",
+                "enum": [
+                  "batch",
+                  "near"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

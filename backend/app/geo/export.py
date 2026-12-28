@@ -9,17 +9,22 @@ from urllib.parse import quote
 
 from fastapi.encoders import jsonable_encoder
 
+from app.geo.audit_result import is_other_wish
+
 # Nothing that a stranger wrote may turn into a link, a picture, HTML or a heading of the file.
 MARKUP = re.compile(r"([\\`*_\[\]<>|~#!&])")
 # GitHub makes a link of a bare address too.
 BARE = re.compile(r"\b(https?|ftp|mailto|xmpp)(?=:)|\b(www)(?=\.)", re.I)
 HONEST = "Nobody can guarantee a place in AI answers. This shows what is missing."
 NOT_LOCAL = "The searches were made by Claude’s own web search, so these are not the local results of Google."
+FROM_GOOGLE = "The questions were searched for in Google itself, for the country of the customers. In their city it can look different."
+CHANGE = "AI answers change by themselves. One measurement proves nothing, in either direction."
 
 NO_LOCAL = "No local answer was found."
 ENOUGH_COMPETITORS = 4
 
 FINDING = ("check", "severity", "title", "places", "why", "fix", "fixable_by", "ask", "answers", "evidence", "state")
+ONLY_FOR_THE_WINDOW = ("id", "stopping", "next_look", "can_retry", "retry_credits")
 SEVERITY = {"blocker": "Blocker", "important": "Important", "nice": "Nice to have"}
 NAMES = {
     "reachable": "Opening the site",
@@ -46,12 +51,14 @@ def as_json(shown: dict[str, Any]) -> str:
     report = {
         "version": 1,
         "made_with": "Pass",
-        "about": f"{HONEST} {NOT_LOCAL}",
+        "about": " ".join([HONEST, FROM_GOOGLE if shown["google"] else NOT_LOCAL, *([CHANGE] if shown["answers"] else [])]),
         "address": shown["address"],
         "warning": shown["warning"],
         "checks": findings(shown["scan"]),
         "review": findings(shown["review"]),
         "research": shown["research"],
+        "google": shown["google"],
+        "ai_answers": shown["answers"] and {key: value for key, value in shown["answers"].items() if key not in ONLY_FOR_THE_WINDOW},
     }
     return json.dumps(jsonable_encoder(report), ensure_ascii=False, indent=2)
 
@@ -78,6 +85,93 @@ def _finding(finding: dict[str, Any]) -> Iterable[str]:
     yield ""
 
 
+# What would begin a list, or make a heading of the line above.
+START = re.compile(r"^(\s*)([-+=]|\d+(?=[.)]))")
+
+
+def _quote(text: str) -> Iterable[str]:
+    """Several lines of somebody else, and nothing in them is Markdown."""
+    for line in text.split("\n"):
+        begin = START.match(line)
+        safe = _text(line)
+        if begin:
+            safe = re.sub(r"^(\s*\d+)([.)])", r"\1\\\2", safe) if begin[2][0].isdigit() else f"{begin[1]}\\{safe[len(begin[1]):]}"
+        yield f"> {safe}".rstrip()
+
+
+def _credits(spent: dict[str, Any], limit: int | None = None) -> str:
+    said = f"{spent['known']:g}" + (f", and for {spent['unknown']} more Olostep has not said" if spent["unknown"] else "")
+    return f"Credits taken at Olostep: {said}" + (f". The limit was {limit}" if limit is not None else "") + "."
+
+
+def _google(google: dict[str, Any]) -> Iterable[str]:
+    yield f"## Google · {google['made_at'][:10]}\n"
+    yield f"{FROM_GOOGLE} Country: {_text(google['country'])}, language: {_text(google['language'])}. {_credits(google['credits'])}\n"
+    for search in google["searches"]:
+        yield f"### {BY_NAME if search['by_name'] else ''}{_text(search['text'])}\n"
+        yield f"Searched for: {_text(search['query'])}\n"
+        if search["state"] == "failed":
+            yield f"It could not be looked up: {_text(search['why'])}.\n"
+            continue
+        if place := search["place"]:
+            yield f"The site is at place {place['position']}: {_link(place['url'])}\n"
+        elif not search["looked"] and not search["hidden"]:
+            yield "Google had no results for it.\n"
+        else:
+            yield f"The site is not among the first {search['looked']} results." + (
+                f" {search['hidden']} more had no address, and one of them could be the site." if search["hidden"] else ""
+            ) + "\n"
+        if search["approximate"]:
+            yield "These results are approximate: Olostep could not search from this country.\n"
+        if search["above"]:
+            yield f"Above it: {_text(', '.join(search['above']))}\n"
+        yield from (f"{r['position']}. {_link(r['url'])} {_text(r['title'])}" for r in search["results"])
+        yield ""
+
+
+STATUS = {
+    "cited": "Cited", "named": "Named", "absent": "Not mentioned", "not_shown": "No overview", "failed": "Failed", "stopped": "Stopped",
+    "waiting": "Waiting",
+}  # fmt: skip
+
+
+BY_NAME = "By name: "
+
+
+def _counted(count: dict[str, int]) -> str:
+    return f"cited in {count['cited']} of {count['of']}, named in {count['named']}"
+
+
+def _ai_answers(answers: dict[str, Any]) -> Iterable[str]:
+    yield f"## AI answers · {answers['asked_at'][:10]}\n"
+    total = answers["total"]
+    yield f"Cited in {total['cited']} of {total['of']} answers, named without a link in {total['named']}. {CHANGE}\n"
+    if name := answers["by_name"]:
+        yield f"Found by name, counted apart: {_counted(name)}.\n"
+    if then := answers["compared"]:
+        days = " to ".join(dict.fromkeys((then["since"][:10], then["until"][:10])))
+        yield f"Of the {then['now']['of']} answers that are there both times: {_counted(then['before'])} on {days}, {_counted(then['now'])} now.\n"
+    yield f"Country: {_text(answers['country'])}, language: {_text(answers['language'])}. {_credits(answers['credits'], answers['credits']['limit'])}\n"
+    names = {engine["id"]: engine["name"] for engine in answers["engines"]}
+    for question in answers["questions"]:
+        yield f"### {BY_NAME if question['by_name'] else ''}{_text(question['text'])}\n"
+        for cell in (c for c in answers["answers"] if c["question"] == question["id"]):
+            before = cell["before"]
+            was = f" (was: {STATUS[before['status']]}, {before['at'][:10]})" if before else ""
+            yield f"**{names[cell['engine']]}: {STATUS[cell['status']]}**{was}" + (f" · {_text(cell['why'])}" if cell["why"] else "") + "\n"
+            if cell["similar"]:
+                yield "A similar name is in the answer. Check whether it is this site. It is not counted.\n"
+            if cell["in_sources"] and cell["status"] != "cited":
+                yield "The site is among the pages that were looked at, but the answer does not cite it.\n"
+            if cell["text"]:
+                yield from _quote(cell["text"])
+                yield "> …\n" if cell["cut"] else ""
+            yield from (f"- {'Cited' if s['cited'] else 'Looked at'}: {_link(s['url'])} {_text(s['title'])}" for s in cell["sources"])
+            if more := (cell["more_sources"] or 0) + (cell["hidden"] or 0):
+                yield f"- {more} more"
+            yield ""
+
+
 def _research(research: dict[str, Any]) -> Iterable[str]:
     yield "## Market\n"
     where = " · ".join(filter(None, (research["country"], research["language"], research["market_said"])))
@@ -86,7 +180,8 @@ def _research(research: dict[str, Any]) -> Iterable[str]:
         yield f"{_text(research['summary'])}\n"
     if research["note"]:
         yield f"{_text(research['note'])}\n"
-    yield f"{NOT_LOCAL}\n"
+    if "google" not in research["sources"]:
+        yield f"{NOT_LOCAL}\n"
     yield "## Competitors\n"
     if len(research["competitors"]) < ENOUGH_COMPETITORS:
         n = len(research["competitors"])
@@ -106,6 +201,9 @@ def _research(research: dict[str, Any]) -> Iterable[str]:
     for question in research["questions"]:
         yield f"### {_text(question['text'])}\n"
         yield f"Searched for: {_text(', '.join(question['searches']))}\n"
+        if is_other_wish(question):
+            yield f"{_text(question['missing'])}\n"
+            continue
         yield ANSWERS[question["site_answers"]] + (f". Missing: {_text(question['missing'])}" if question["missing"] else "") + "\n"
         for source in question["who_answers"]:
             marks = [name for name, on in (("in the results", source["in_results"]), ("page opened", source["opened"])) if on]
@@ -141,4 +239,8 @@ def as_markdown(shown: dict[str, Any]) -> str:
         lines.append("")
     if research:
         lines += _research(research)
+    if shown["google"]:
+        lines += _google(shown["google"])
+    if shown["answers"]:
+        lines += _ai_answers(shown["answers"])
     return "\n".join(lines).rstrip() + "\n"

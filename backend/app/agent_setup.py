@@ -51,6 +51,9 @@ VERSIONS = (
     "2e7a1295824b6fc7a925b02fd7df2aa97a85761719856f3bb0d50f55c8e5c69c",
     "05da7308ae8c41627bb99f18fd9a0a7cd1cf90f24c566c5443ba5327f8f2e22f",
     "a98705c443bf1a35320ae714c8f2fbc599aa611eea1a2009fb2f29136e815729",
+    "cc18b078cf81151b487c5f8a3a44e8f1e07d8081664c3105b5a32238a1532678",
+    "3194865332cac36d64c8fe2ec85c684aec93e55c72ad83b75788ddaf847f94ae",
+    "1b6dda0f65d21f795ee05b22bbc4272286a6ccecbc1bc0ebb0cb45c4c750b863",
 )
 
 PULL_TITLE = "Update the Pass agent workflow"
@@ -60,7 +63,8 @@ Nothing else changes.
 It starts only when Pass asks for a change, which it saves to a `pass/req-…` draft branch, or for a GEO audit, which only reads.
 
 The keys belong in this repository's Actions secrets, and one of them is enough:
-{", ".join(f"`{key.secret}`" for p in PROVIDERS for key in p.keys)}. Never paste them into Pass."""
+{", ".join(f"`{key.secret}`" for p in PROVIDERS for key in p.keys)}. Never paste them into Pass.
+`OLOSTEP_API_KEY` is optional: with it a GEO audit also asks Google and AI assistants, through your own Olostep account."""
 
 # Merging is tried for about 15 seconds: GitHub needs a moment to see that a new pull request can
 # be merged, and quick checks may finish in that time.

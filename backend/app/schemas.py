@@ -321,6 +321,8 @@ class GeoCustomers(BaseModel):
 
 class GeoAuditStart(Choice, GeoCustomers):
     report_language: Literal[*REPORT_LANGUAGES] = "en"
+    # Also ask Google and the AI assistants, which takes credits at Olostep. Without a key it means nothing.
+    olostep: bool = True
 
     @model_validator(mode="after")
     def _only_claude(self) -> "GeoAuditStart":
@@ -336,6 +338,26 @@ class GeoAnswers(BaseModel):
     answers: list[Answer] = Field(min_length=1, max_length=5)
 
 
+class GeoQuestionIn(BaseModel):
+    """app/geo/questions.py says what is wrong with one, in words for a person."""
+
+    id: str | None = Field(default=None, max_length=100)  # of the one that it was before
+    text: str = Field(max_length=1000)
+    query: str = Field(max_length=1000)
+
+
+class GeoQuestionsIn(BaseModel):
+    questions: list[GeoQuestionIn] = Field(max_length=50)
+
+
+class GeoKeyIn(BaseModel):
+    ready: bool  # the secret is saved on GitHub; false: do not use it any more
+
+
+class GeoAnswersStart(BaseModel):
+    credits: int = Field(ge=0)  # the limit that the person has seen
+
+
 class GeoCustomersOut(BaseModel):
     country: str  # empty: Pass has no idea
     language: str
@@ -345,11 +367,19 @@ class GeoCustomersOut(BaseModel):
 
 
 class GeoStepOut(BaseModel):
-    id: Literal["checks", "research", "review"]
+    id: Literal["checks", "questions", "google", "research", "review"]
     state: Literal["waiting", "running", "done", "failed", "skipped", "stopped"]
     started_at: datetime | None  # GitHub's own times, but for the checks
     finished_at: datetime | None
     error: str | None
+
+
+class GeoCreditsOut(BaseModel):
+    """At Olostep. `known`: what it has said itself. `unknown`: batches that it has said nothing about."""
+
+    limit: int
+    known: float
+    unknown: int
 
 
 class GeoRunOut(BaseModel):
@@ -366,6 +396,8 @@ class GeoRunOut(BaseModel):
     model: str
     effort: str | None
     can_retry: bool
+    retry_credits: int  # at Olostep, at most
+    credits: GeoCreditsOut | None  # for Google; None: Olostep has no part in it
 
 
 class GeoMarketOut(BaseModel):
@@ -393,7 +425,7 @@ class GeoSourceOut(BaseModel):
 class GeoAnswerOut(BaseModel):
     """What one source has said to one question."""
 
-    source: str  # its id, one of GeoResearchOut.sources
+    source: str  # its id, one of GeoResearchOut.sources: a provider, or “google” for Google’s own results
     status: Literal["named", "not_named", "no_answer"]  # whether it names the site
     urls: list[str]  # whom it names
 
@@ -406,6 +438,7 @@ class GeoQuestionOut(BaseModel):
     missing: str | None
     who_answers: list[GeoSourceOut]
     site_in_results: bool  # the site itself came up
+    other_wish: bool = False  # people who search this want something else than this site offers
     answers: list[GeoAnswerOut]  # one from each source, in their order
 
 
@@ -434,7 +467,7 @@ class GeoListingOut(BaseModel):
 
 
 class GeoResearchOut(BaseModel):
-    sources: list[str]  # who was asked: ids of providers, see GET /agents
+    sources: list[str]  # who was asked: ids of providers, see GET /agents, and “google”
     made_at: datetime
     country: str
     language: str
@@ -452,6 +485,156 @@ class GeoResearchOut(BaseModel):
     pages: int  # opened ones
     note: str | None  # what the workflow has to say about how much was done
     run_url: str | None
+
+
+class GeoAskedOut(BaseModel):
+    """A question of the customers, as the owner can change it."""
+
+    id: str
+    text: str
+    query: str  # for Google
+    by_name: bool  # it asks for the site by its name
+
+
+class GeoOlostepOut(BaseModel):
+    ready: bool  # the owner said that the key is there
+    problem: Literal["missing", "rejected"] | None
+    secret: str
+    # At most, for the questions that there are now. An audit that has yet to write them may write ten.
+    audit_credits: int
+    answers_credits: int
+
+
+class GeoPlaceInGoogle(BaseModel):
+    position: int
+    url: str
+
+
+class GeoSearchOut(BaseModel):
+    text: str  # the question
+    query: str  # what was searched for
+    by_name: bool  # it asks for the site by its name
+    state: Literal["found", "nothing", "failed"]
+    why: str | None
+    approximate: bool  # not from the customers’ country
+    looked: int | None  # among so many results the site was looked for
+    hidden: int | None  # and so many more whose address Google did not tell
+    place: GeoPlaceInGoogle | None  # None: not among those that were looked at
+    above: list[str]  # hosts. The results themselves are in the report as a file
+
+
+class GeoSpentOut(BaseModel):
+    known: float
+    unknown: int
+
+
+class GeoGoogleOut(BaseModel):
+    made_at: datetime
+    country: str
+    language: str
+    credits: GeoSpentOut
+    searches: list[GeoSearchOut]
+
+
+Said = Literal["cited", "named", "absent", "not_shown", "failed", "stopped", "waiting"]
+
+
+class GeoEngineOut(BaseModel):
+    """One AI assistant, asked all questions at once."""
+
+    id: Literal["overview", "aimode", "chatgpt"]
+    name: str
+    state: Literal["waiting", "ready", "failed", "gone", "stopped"]
+    why: str | None
+    asked_at: datetime | None
+    seconds: int | None  # how long it took
+    credits: float | None  # None: Olostep has not said
+    # After Stop: how many questions were taken back, how many were under way, and how many were answered already.
+    canceled: int | None
+    running: int | None
+    done: int | None
+
+
+class GeoBeforeOut(BaseModel):
+    status: Said
+    at: datetime
+
+
+class GeoCellOut(BaseModel):
+    """What one assistant has said to one question. Its text is in GET /geo/answers."""
+
+    question: str
+    engine: str
+    status: Said
+    why: str | None
+    asked_at: datetime | None
+    in_sources: bool | None  # it looked at the site, cited or not
+    similar: bool | None  # only a hint: a name like the site’s is there, and may be somebody else’s
+    before: GeoBeforeOut | None  # the last time: the same question, assistant and country
+
+
+class GeoSeenOut(BaseModel):
+    url: str
+    title: str
+    cited: bool
+
+
+class GeoTextOut(GeoCellOut):
+    """The whole of it. A stranger’s words: plain text only."""
+
+    text: str | None
+    cut: bool | None
+    searched: bool | None  # whether it looked on the web; None: it does not say
+    sources: list[GeoSeenOut]
+    more_sources: int | None
+    hidden: int | None  # sources without an address
+
+
+class GeoCountOut(BaseModel):
+    cited: int
+    named: int
+    of: int  # answers that came
+
+
+class GeoComparedOut(BaseModel):
+    """Over the answers that are there both times."""
+
+    before: GeoCountOut
+    now: GeoCountOut
+    changed: int
+    since: datetime
+    until: datetime
+
+
+class GeoAskedThenOut(BaseModel):
+    """A question as it was asked."""
+
+    id: str
+    text: str
+    by_name: bool  # it asks for the site by its name
+
+
+class GeoAnswersOut(BaseModel):
+    """The latest look at what AI assistants answer."""
+
+    id: uuid.UUID
+    status: Literal["running", "done", "failed", "stopped"]
+    stopping: bool
+    error: str | None
+    asked_at: datetime
+    next_look: datetime | None  # nothing happens until then
+    country: str
+    language: str
+    run_url: str | None
+    questions: list[GeoAskedThenOut]
+    engines: list[GeoEngineOut]
+    answers: list[GeoCellOut]
+    total: GeoCountOut  # without the question about the name
+    by_name: GeoCountOut | None  # and this is that one alone; None: it was not asked
+    compared: GeoComparedOut | None
+    credits: GeoCreditsOut
+    can_retry: bool
+    retry_credits: int  # what that may take at most; 0: it only reads
 
 
 class GeoUnderstoodOut(BaseModel):
@@ -485,7 +668,11 @@ class GeoOut(BaseModel):
     run: GeoRunOut | None
     # The latest that there are. They can be of two audits.
     research: GeoResearchOut | None
+    google: GeoGoogleOut | None
     review: GeoReviewOut | None
+    olostep: GeoOlostepOut
+    questions: list[GeoAskedOut]  # of these customers; empty: nobody has written any yet
+    answers: GeoAnswersOut | None
 
 
 class UserOut(BaseModel):

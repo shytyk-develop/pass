@@ -5,6 +5,10 @@ import { choiceOf, CLAUDE, type Choice } from './models';
 
 /** What one audit may use: the arguments of `pass-limit` in backend/app/templates/pass-agent.yml. */
 export const LIMITS = { searches: 15, pages: 25, minutes: 18 };
+/** One question at Olostep, in credits: once in Google, and once at each assistant. The rules are in backend/app/geo/olostep.py. */
+export const CREDITS = { google: 1, answer: 3, assistants: 3 };
+export const MAX_QUESTIONS = 10;
+export const MAX_QUESTION = 200, MAX_QUERY = 80;
 export const MAX_MARKET = 300;
 /** With fewer competitors than this the search has found little: ENOUGH_COMPETITORS in backend/app/geo/export.py. */
 export const ENOUGH_COMPETITORS = 4;
@@ -43,7 +47,9 @@ let lists: { countries: Listed; languages: Listed; reports: Listed } | undefined
 export const places = () => (lists ??= { countries: listed(COUNTRIES, countryName), languages: listed(LANGUAGES, languageName), reports: listed(REPORTS, languageName) });
 
 /** What was typed and not sent, by site and by finding: a window that closes and a tab that changes do not take it away. */
-export const typed = { customers: new Map<string, Customers>(), answers: new Map<string, string[]>() };
+export const typed = { customers: new Map<string, Customers>(), answers: new Map<string, string[]>(), questions: new Map<string, Typed[]>() };
+/** A question while it is changed. `key`: for the list on screen. No id: it is new. */
+export type Typed = { key: number; id?: string; text: string; query: string };
 
 /** “Netherlands, Dutch · companies in the region”. */
 export const describe = ({ country, language, market }: Omit<Customers, 'report_language'>) => [[country && countryName(country), language && languageName(language)].filter(Boolean).join(', '), market].filter(Boolean).join(' · ');

@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Pass GEO questions",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "names",
+    "by_name",
+    "questions"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "names": {
+      "description": "What the site calls itself",
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 80
+      }
+    },
+    "by_name": {
+      "description": "The one question that asks for the site by its name",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "query"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "What people type into Google: 1 to 5 words",
+          "pattern": "^\\S+(\\s\\S+){0,4}$"
+        }
+      }
+    },
+    "questions": {
+      "type": "array",
+      "maxItems": 9,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text",
+          "query",
+          "intent",
+          "main"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "What people type into Google: 1 to 5 words",
+            "pattern": "^\\S+(\\s\\S+){0,4}$"
+          },
+          "intent": {
+            "enum": [
+              "need",
+              "place",
+              "price",
+              "comparison",
+              "occasion"
+            ]
+          },
+          "main": {
+            "description": "It is about the main offer of the site. false: about something that the site only mentions",
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}

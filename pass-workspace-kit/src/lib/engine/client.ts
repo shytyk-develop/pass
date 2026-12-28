@@ -145,11 +145,53 @@ export type ApiGeo = {
   /** The latest of each. They can be from two audits. */
   research: ApiGeoResearch | null;
   review: ApiGeoReview | null;
+  google: ApiGoogle | null;
+  /** Google and AI assistants are asked through the owner's account at Olostep. `ready`: the owner said that the key is there. */
+  olostep: { ready: boolean; problem: 'missing' | 'rejected' | null; secret: string; /** At most, with the questions that there are now. */ audit_credits: number; answers_credits: number };
+  /** What these customers would ask. Empty: nobody has written any yet. */ questions: ApiQuestion[];
+  /** The latest look at what AI assistants answer. */ answers: ApiAnswers | null;
+};
+/** `query`: what is searched for in Google. */
+export type ApiQuestion = { id: string; text: string; query: string; /** It asks for the site by its name, and is counted apart. */ by_name: boolean };
+/** What Olostep itself has said. `unknown`: for so many batches it has said nothing. */
+export type ApiSpent = { known: number; unknown: number };
+export type ApiGoogle = {
+  made_at: string; country: string; language: string; credits: ApiSpent;
+  searches: {
+    text: string; query: string; by_name: boolean; state: 'found' | 'nothing' | 'failed'; why: string | null; /** Not from the customers' country. */ approximate: boolean;
+    /** Among so many results the site was looked for, and so many more had no address. */ looked: number | null; hidden: number | null;
+    /** null: not among those that were looked at. */ place: { position: number; url: string } | null; /** Hosts. */ above: string[];
+  }[];
+};
+/** `absent`: the site is not in the answer. `not_shown`: Google has no overview for this question. */
+export type ApiSaid = 'cited' | 'named' | 'absent' | 'not_shown' | 'failed' | 'stopped' | 'waiting';
+export type ApiEngine = {
+  id: string; name: string; state: 'waiting' | 'ready' | 'failed' | 'gone' | 'stopped'; why: string | null; asked_at: string | null; seconds: number | null;
+  /** null: Olostep has not said. */ credits: number | null; /** After Stop: taken back, under way, answered already. */ canceled: number | null; running: number | null; done: number | null;
+};
+/** One question and one assistant. `before`: the last time, for the same question, assistant and country. */
+export type ApiCell = {
+  question: string; engine: string; status: ApiSaid; why: string | null; asked_at: string | null; /** It looked at the site, cited or not. */ in_sources: boolean | null;
+  /** Only a hint, and not counted: a name like the site's is in the answer. */ similar: boolean | null; before: { status: ApiSaid; at: string } | null;
+};
+/** With the answer itself. Strangers wrote it: plain text only. */
+export type ApiCellText = ApiCell & {
+  text: string | null; cut: boolean | null; searched: boolean | null; sources: { url: string; title: string; cited: boolean }[]; more_sources: number | null; hidden: number | null;
+};
+export type ApiCount = { cited: number; named: number; /** Answers that came. */ of: number };
+export type ApiAnswers = {
+  id: string; status: 'running' | 'done' | 'failed' | 'stopped'; stopping: boolean; error: string | null; asked_at: string;
+  /** Nothing happens until then. */ next_look: string | null; country: string; language: string; run_url: string | null;
+  questions: { id: string; text: string; by_name: boolean }[]; engines: ApiEngine[]; answers: ApiCell[];
+  /** Without the question about the name. */ total: ApiCount; /** That one alone. null: it was not asked. */ by_name: ApiCount | null;
+  /** Then and now, over the answers that are there both times. */ compared: { before: ApiCount; now: ApiCount; changed: number; since: string; until: string } | null;
+  credits: ApiSpent & { limit: number }; can_retry: boolean; /** At most. 0: trying again only reads. */ retry_credits: number;
 };
 /** Two-letter codes, and the owner's own words about the market. */
 export type Customers = { country: string; language: string; market: string; /** What the report is written in. */ report_language: string };
 export type ApiGeoStep = {
-  id: 'checks' | 'research' | 'review'; state: 'waiting' | 'running' | 'done' | 'failed' | 'skipped' | 'stopped';
+  /** `questions` and `google`: only with a key of Olostep. */
+  id: 'checks' | 'questions' | 'google' | 'research' | 'review'; state: 'waiting' | 'running' | 'done' | 'failed' | 'skipped' | 'stopped';
   /** GitHub's own times. */
   started_at: string | null; finished_at: string | null; error: string | null;
 };
@@ -157,16 +199,19 @@ export type ApiGeoStep = {
 export type ApiGeoRun = {
   id: string; status: 'running' | 'done' | 'failed' | 'stopped'; stopping: boolean; created_at: string; error: string | null;
   steps: ApiGeoStep[]; run_url: string | null; provider: string; model: string; effort: string | null; can_retry: boolean;
+  /** What trying again takes at Olostep, at most. */ retry_credits: number;
+  /** For Google. null: Olostep has no part in this audit. */ credits: (ApiSpent & { limit: number }) | null;
 };
 /** What one source has said to one question. `urls`: whom it names. */
 export type ApiGeoAnswer = { source: string; status: 'named' | 'not_named' | 'no_answer'; urls: string[] };
 export type ApiGeoResearch = {
-  /** Who was asked: ids of providers. */ sources: string[];
+  /** Who was asked: ids of providers, and `google` for Google's own results. */ sources: string[];
   made_at: string; run_url: string | null; country: string; language: string; market_said: string; summary: string;
   market: { offer: string | null; customers: string | null; place: string | null; language: string };
   /** Null: the log of the searches does not bear out what was said. */ found_by_name: { status: 'found' | 'not_found' | 'other'; note: string; url: string | null } | null;
   questions: {
     text: string; intent: string; searches: string[]; site_answers: 'yes' | 'partly' | 'no'; missing: string | null; /** The site itself came up. */ site_in_results: boolean;
+    /** People who search this want something else than the site offers. */ other_wish: boolean;
     /** One from each source, in their order. */ answers: ApiGeoAnswer[];
     /** From the log of the run, not from the agent: whether it came up for this question, and whether the page was opened. */
     who_answers: { url: string; why: string; in_results: boolean; opened: boolean; /** It serves these customers where they are. null: an older report does not say. */ local: boolean | null }[];
@@ -224,9 +269,19 @@ export const client = {
   /** Read the live site now. It goes on in the backend: ask getGeo while `running`. */
   checkGeo: (siteId: string) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/check', { method: 'POST' }),
   /** A full audit with the owner's Claude. It goes on in the backend: ask getGeo while `run` is running. */
-  startAudit: (siteId: string, customers: Customers, choice: Choice) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/audit', { method: 'POST', body: JSON.stringify({ ...customers, ...choice }) }),
+  startAudit: (siteId: string, customers: Customers & { olostep: boolean }, choice: Choice) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/audit', { method: 'POST', body: JSON.stringify({ ...customers, ...choice }) }),
   stopAudit: (siteId: string) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/audit/stop', { method: 'POST' }),
   retryAudit: (siteId: string) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/audit/retry', { method: 'POST' }),
+  /** The owner says that the key of Olostep is in the repository's secrets. Pass never sees it. */
+  sayOlostep: (siteId: string) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/olostep', { method: 'PUT', body: JSON.stringify({ ready: true }) }),
+  /** The whole list as it is to be. Without an id it is a new question. */
+  saveQuestions: (siteId: string, questions: { id?: string; text: string; query: string }[]) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/questions', { method: 'PUT', body: JSON.stringify({ questions }) }),
+  /** The answers word for word: getGeo leaves them out. */
+  getAnswers: (siteId: string) => call<ApiCellText[]>('/sites/' + encodeURIComponent(siteId) + '/geo/answers'),
+  /** Ask the assistants again, or go on. `credits`: the limit that the person has seen. */
+  checkAnswers: (siteId: string, credits: number) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/answers', { method: 'POST', body: JSON.stringify({ credits }) }),
+  retryAnswers: (siteId: string, credits: number) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/answers/retry', { method: 'POST', body: JSON.stringify({ credits }) }),
+  stopAnswers: (siteId: string) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/answers/stop', { method: 'POST' }),
   answerFinding: (siteId: string, id: string, answers: string[]) => call<ApiGeo>('/sites/' + encodeURIComponent(siteId) + '/geo/findings/' + encodeURIComponent(id) + '/answers', { method: 'PUT', body: JSON.stringify({ answers }) }),
   getChanges: (id: string) => call<ApiFileChange[]>('/requests/' + encodeURIComponent(id) + '/changes'),
 };
