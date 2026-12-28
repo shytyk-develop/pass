@@ -176,15 +176,19 @@ export type ApiCell = {
 };
 /** With the answer itself. Strangers wrote it: plain text only. */
 export type ApiCellText = ApiCell & {
-  text: string | null; cut: boolean | null; searched: boolean | null; sources: { url: string; title: string; cited: boolean }[]; more_sources: number | null; hidden: number | null;
+  text: string | null; cut: boolean | null; searched: boolean | null; sources: { url: string; title: string; cited: boolean; /** Its host in `cited_sites`. null: the own site. An older server does not say. */ site?: string | null }[]; more_sources: number | null; hidden: number | null;
 };
 export type ApiCount = { cited: number; named: number; /** Answers that came. */ of: number };
+/** A site that the answers cite, and in how many of them: an answer counts once. Its pages come with the answers themselves. */
+export type ApiCitedSite = { host: string; kind: 'competitor' | 'place' | 'other'; answers: number; questions: string[]; engines: string[] };
 export type ApiAnswers = {
   id: string; status: 'running' | 'done' | 'failed' | 'stopped'; stopping: boolean; error: string | null; asked_at: string;
   /** Nothing happens until then. */ next_look: string | null; country: string; language: string; run_url: string | null;
-  questions: { id: string; text: string; by_name: boolean }[]; engines: ApiEngine[]; answers: ApiCell[];
+  questions: { id: string; text: string; by_name: boolean; /** From 1, the same in the report as a file. null: it asks for the name, and comes last. An older server does not say. */ number?: number | null }[]; engines: ApiEngine[]; answers: ApiCell[];
   /** Without the question about the name. */ total: ApiCount; /** That one alone. null: it was not asked. */ by_name: ApiCount | null;
   /** Then and now, over the answers that are there both times. */ compared: { before: ApiCount; now: ApiCount; changed: number; since: string; until: string } | null;
+  /** Those that come up most first. But for the own one: `total.cited`. An older server has neither this nor the next one. */ cited_sites?: ApiCitedSite[];
+  /** Sources that are not among them, cited or not: without an address, and without room for them. */ cited_left_out?: { hidden: number; more: number };
   credits: ApiSpent & { limit: number }; can_retry: boolean; /** At most. 0: trying again only reads. */ retry_credits: number;
 };
 /** Two-letter codes, and the owner's own words about the market. */

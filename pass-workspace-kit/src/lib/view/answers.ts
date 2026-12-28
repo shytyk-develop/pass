@@ -1,7 +1,8 @@
 // The row “AI answers”: what AI assistants say to the questions of the customers, and whether the site is in it. It is
 // measured by itself, may take much longer than an audit, and is shown one assistant after the other.
-import type { ApiAnswers, ApiCell, ApiGeo, ApiSaid } from '../engine/client';
+import type { ApiAnswers, ApiCell, ApiCellText, ApiCitedSite, ApiGeo, ApiSaid } from '../engine/client';
 import { day, hm, plural } from '../format';
+import type { Kind } from '../geo-screen';
 import type { RowState, RowVM } from './geo';
 
 /** What it is called, and how it looks: `good` and `bad` have a color. */
@@ -17,39 +18,95 @@ export type AnswersVM = {
   /** “Cited in 2 of 9 answers”. */ total: string; /** What else there is to say about the number. */ more: string;
   /** Whether the assistants know the site by its name. It is not in the number. '': not asked, or no answer yet. */ byName: string;
   /** In short, for the head of the report and the chat: who names the site, and who has still to answer. null: nobody has been asked for this report. */ verdict: Verdict | null;
-  questions: { id: string; text: string; byName: boolean; cells: ApiCell[] }[];
+  questions: { id: string; text: string; byName: boolean; /** null: it asks for the name, or the server is older and does not say. */ number: number | null; cells: ApiCell[] }[];
+  /** Which sites the answers lean on. null: there is no answer yet, or the server is older and does not say. */ cited: CitedVM | null;
   /** Then and now, with their days. */ compared: { then: string; now: string; changed: string } | null;
   /** What goes on, or what has become of it. */ news: string; /** What has failed, and does not cost a second time. */ troubles: { name: string; why: string }[];
   spent: string; /** Different texts: another key for what is read once. */ version: string;
   /** Asking again: the most that it may take. 0: there are no questions. */ price: number; count: number; ready: boolean; /** Not now, and why. */ hold: string;
 };
 
+/** `count`: in so many of the answers. `questions` and `engines`: in which. */
+export type CitedSite = { id: string; name: string; count: number; kinds: Kind[]; questions: { id: string; number: number; text: string }[]; engines: string };
+export type CitedVM = {
+  sites: CitedSite[]; own: number; of: number; /** Said instead of the list. */ none: string;
+  /** Who has been counted, as long as it is not everybody. */ by: string; /** Sources that are not in the list. */ left: string;
+};
+/** What is open in the row: a site, and not an answer. */
+export const CITES = 'cites ';
+const KIND: Record<ApiCitedSite['kind'], Kind[]> = { competitor: ['rival'], place: ['place'], other: [] };
+
 export type Verdict = { /** '': nobody has answered yet. */ title: string; /** Who else has answered, and “AI Mode is still to come”. */ sub: string; /** Both, for the chat. */ said: string[] };
 const counted = (n: { cited: number; named: number; of: number }) => 'cited in ' + n.cited + ' of ' + n.of + (n.named ? ', named in ' + n.named : '');
 const list = (names: string[]) => (names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]);
 
-/** Who names the site, by those that have answered: an assistant that is still to come is no “no”. */
-function verdictOf(last: ApiAnswers): Verdict {
+/** An answer has come, whatever it says. */
+export const came = (c: ApiCell) => ['cited', 'named', 'absent'].includes(c.status);
+
+/** Who has answered, and what there is to say about the others. */
+function heardOf(last: ApiAnswers) {
   const asked = last.questions.filter((q) => !q.by_name).map((q) => q.id);
   const all = last.engines.map((e) => {
     const cells = last.answers.filter((c) => c.engine === e.id && asked.includes(c.question));
-    const answers = cells.filter((c) => ['cited', 'named', 'absent'].includes(c.status));
+    const answers = cells.filter(came);
     return { name: SHORT[e.id] ?? e.name, waits: e.state === 'waiting', of: answers.length, named: answers.filter((c) => c.status !== 'absent').length, none: cells.length > 0 && cells.every((c) => c.status === 'not_shown') };
   });
   const names = (some: typeof all) => list(some.map((e) => e.name));
-  const heard = all.filter((e) => e.of), yes = heard.filter((e) => e.named), no = heard.filter((e) => !e.named), waits = all.filter((e) => e.waits), none = all.filter((e) => e.none);
-  const lost = all.filter((e) => !e.of && !e.waits && !e.none);
+  const heard = all.filter((e) => e.of), waits = all.filter((e) => e.waits), none = all.filter((e) => e.none), lost = all.filter((e) => !e.of && !e.waits && !e.none);
   const many = (some: typeof all, one: string, more: string) => (some.length === 1 ? one : more);
+  const others = [
+    waits.length ? names(waits) + (last.status === 'running' ? many(waits, ' is', ' are') + ' still to come' : many(waits, ' hasn’t', ' haven’t') + ' been read yet') : '',
+    none.length ? 'Google shows no AI Overview for these questions' : '', lost.length ? names(lost) + ' gave no answer' : '',
+  ].filter(Boolean);
+  return { all, heard, waits, others, names, many };
+}
+
+/** Who names the site, by those that have answered: an assistant that is still to come is no “no”. */
+function verdictOf(last: ApiAnswers): Verdict {
+  const { all, heard, others, names, many } = heardOf(last);
+  const yes = heard.filter((e) => e.named), no = heard.filter((e) => !e.named);
   const not = names(no) + many(no, ' doesn’t', ' don’t');
   const number = 'n ' + yes.reduce((n, e) => n + e.named, 0) + ' of ' + plural(yes.reduce((n, e) => n + e.of, 0), 'answer');
   const title = yes.length ? (yes.length === all.length ? 'All AI assistants' : names(yes)) + many(yes, ' names', ' name') + ' your site'
     : no.length === all.length ? 'No AI assistant names your site' : no.length ? not + ' name your site' : '';
-  const rest = [
-    yes.length && no.length ? not : '',
-    waits.length ? names(waits) + (last.status === 'running' ? many(waits, ' is', ' are') + ' still to come' : many(waits, ' hasn’t', ' haven’t') + ' been read yet') : '',
-    none.length ? 'Google shows no AI Overview for these questions' : '', lost.length ? names(lost) + ' gave no answer' : '',
-  ].filter(Boolean);
+  const rest = [...(yes.length && no.length ? [not] : []), ...others];
   return { title, sub: [...(yes.length ? ['I' + number] : []), ...rest].join('. '), said: [...(title ? [title + (yes.length ? ' i' + number : '')] : []), ...rest].map((x) => x + '.') };
+}
+
+function citedOf(last: ApiAnswers): CitedVM | null {
+  const { total: { of, cited: own }, cited_sites: found, cited_left_out: left, questions } = last;
+  if (!of || !found || !left) return null;
+  const { all, heard, waits, others, names } = heardOf(last);
+  const missing = [left.hidden ? plural(left.hidden, 'source') + ' without an address' : '', left.more ? (left.hidden ? left.more : plural(left.more, 'source')) + ' that didn’t fit' : ''].filter(Boolean);
+  return {
+    own, of, none: found.length || own ? '' : 'These answers cite no sites' + (missing.length ? ' that can be shown' : ''),
+    sites: found.map((s) => ({
+      id: CITES + s.host, name: s.host, count: s.answers, kinds: KIND[s.kind], engines: list(last.engines.filter((e) => s.engines.includes(e.id)).map((e) => SHORT[e.id] ?? e.name)),
+      questions: questions.flatMap((q) => (q.number && s.questions.includes(q.id) ? [{ id: q.id, number: q.number, text: q.text }] : [])),
+    })),
+    by: heard.length < all.length ? [(waits.length ? 'Counted so far: ' : 'Counted: ') + names(heard), ...others].join('. ') : '',
+    left: missing.length ? 'Not in the list, cited or not: ' + list(missing) : '',
+  };
+}
+
+/** The answer itself, once it is there. */
+export const textOf = (c: ApiCell, texts: ApiCellText[] | null) => texts?.find((x) => x.question === c.question && x.engine === c.engine && x.asked_at === c.asked_at && x.status === c.status);
+
+/** The pages of a site that the answers cite, those that come up most first: as `_cited` in backend/app/geo/answers.py, which also says what site a page belongs to. null: the answers are not all there yet. */
+export function pagesOf(host: string, v: AnswersVM, texts: ApiCellText[] | null): { url: string; title: string }[] | null {
+  const pages = new Map<string, { url: string; title: string; cells: Set<ApiCell> }>();
+  for (const c of v.questions.flatMap((q) => (q.byName ? [] : q.cells.filter(came)))) {
+    const whole = textOf(c, texts);
+    if (!whole) return null;
+    for (const s of whole.sources) {
+      if (!s.cited || s.site !== host) continue;
+      const key = s.url.replace(/^https?:\/\/(?:www\.)?|\/$/gi, '');
+      const page = pages.get(key) ?? pages.set(key, { url: s.url, title: '', cells: new Set() }).get(key)!;
+      page.title ||= s.title;
+      page.cells.add(c);
+    }
+  }
+  return [...pages.values()].sort((a, b) => b.cells.size - a.cells.size);
 }
 
 /** `auditing`: an audit goes on, and may be about to ask them itself. */
@@ -67,7 +124,7 @@ export function answersView(geo: ApiGeo, now: number, auditing: boolean): Answer
   };
   if (!last) {
     const state: RowState = expected ? 'wait' : 'skip';
-    return { ...base, row: { ...row, state, right: expected ? '' : olostep.ready ? 'Not asked yet' : olostep.problem ? 'The key doesn’t work' : 'Needs a key', asks: !!olostep.problem && !olostep.ready }, going: false, total: '', more: '', byName: '', verdict: null, questions: [], compared: null, news: '', troubles: [], spent: '', version: '' };
+    return { ...base, row: { ...row, state, right: expected ? '' : olostep.ready ? 'Not asked yet' : olostep.problem ? 'The key doesn’t work' : 'Needs a key', asks: !!olostep.problem && !olostep.ready }, going: false, total: '', more: '', byName: '', verdict: null, questions: [], cited: null, compared: null, news: '', troubles: [], spent: '', version: '' };
   }
 
   const { total, engines } = last;
@@ -102,7 +159,9 @@ export function answersView(geo: ApiGeo, now: number, auditing: boolean): Answer
     more: [total.named ? 'Named without a link in ' + total.named : '', waiting.length ? list(waiting.map((e) => SHORT[e.id] ?? e.name)) + (going ? ' still to come' : ' not read yet') : ''].filter(Boolean).join('. '),
     byName: last.by_name?.of ? 'Found by name in ' + (last.by_name.cited + last.by_name.named) + ' of ' + plural(last.by_name.of, 'answer') : '',
     verdict: own || going ? verdictOf(last) : null,
-    questions: last.questions.map((q) => ({ id: q.id, text: q.text, byName: q.by_name, cells: last.answers.filter((c) => c.question === q.id) })),
+    // An older server has the question about the name wherever it was written.
+    questions: [...last.questions].sort((a, b) => Number(a.by_name) - Number(b.by_name)).map((q) => ({ id: q.id, text: q.text, byName: q.by_name, number: q.number ?? null, cells: last.answers.filter((c) => c.question === q.id) })),
+    cited: citedOf(last),
     compared: compared && {
       then: looked + ': ' + counted(compared.before), now: named(last.asked_at) + ': ' + counted(compared.now),
       changed: (compared.changed ? plural(compared.changed, 'answer') + ' changed' : 'Nothing changed') + (seen.length > compared.now.of ? '. Only answers that came both times are compared' : ''),

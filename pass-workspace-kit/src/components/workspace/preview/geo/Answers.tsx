@@ -6,11 +6,12 @@ import type { ApiCell, ApiCellText, ApiGeo } from '@/lib/engine/client';
 import { day, hm, plural } from '@/lib/format';
 import { screen, useScreen } from '@/lib/geo-screen';
 import { api, useWorkspace } from '@/lib/store';
-import { SAID, SHORT, type AnswersVM, type Tone } from '@/lib/view/answers';
+import { came, CITES, SAID, SHORT, textOf, type AnswersVM, type Tone } from '@/lib/view/answers';
 import { ActionButton } from '../../ActionButton';
 import { Fold } from '../../Fold';
 import { Bang, Check, Spinner, Warn } from '../../icons';
 import { QUIET } from '../WindowParts';
+import { CitedSites, lineOf } from './CitedSites';
 import { OlostepKey } from './Olostep';
 import { INDENT, Source, TEXT_BUTTON } from './parts';
 import { Fit } from './Reveal';
@@ -22,7 +23,7 @@ const SIGN: Record<Tone, ReactNode> = { good: <Check size={12} sw={2.6} />, plai
 const WRAP = ' !h-auto min-h-[32px] py-[6px] !whitespace-normal text-left';
 const COLUMNS = '@min-[620px]/dock:grid-cols-[minmax(0,1fr)_repeat(3,128px)]';
 
-/** The answers word for word. They are long, so they come only once somebody opens one. */
+/** The answers word for word, with their sources. They are long, so they come only once somebody opens one, or a site that they cite. */
 function useTexts(version: string, wanted: boolean) {
   const [got, setGot] = useState<{ version: string; cells: ApiCellText[] | null; error: string }>({ version: '', cells: null, error: '' });
   const [turn, setTurn] = useState(0);
@@ -35,11 +36,13 @@ function useTexts(version: string, wanted: boolean) {
   return { cells: got.cells, error: got.version === version ? got.error : '', again: () => { setGot((g) => ({ ...g, error: '' })); setTurn((n) => n + 1); } };
 }
 
+export type Texts = ReturnType<typeof useTexts>;
+
 /** What AI assistants answer to the questions of the customers: a line for each question, a column for each assistant. */
 export function Answers({ v, olostep, now }: { v: AnswersVM; olostep: ApiGeo['olostep']; now: number }) {
   const item = useScreen((s) => s.item);
   const open = v.questions.flatMap((q) => q.cells).find((c) => keyOf(c) === item);
-  const texts = useTexts(v.version, !!open);
+  const texts = useTexts(v.version, !!open || !!item?.startsWith(CITES));
   const { last } = v;
   if (!last && !v.ready) return <div className={INDENT}><OlostepKey olostep={olostep}>See whether Google AI Overview, Google AI Mode and ChatGPT name your site. This needs a key of Olostep.</OlostepKey></div>;
   return (
@@ -51,11 +54,11 @@ export function Answers({ v, olostep, now }: { v: AnswersVM; olostep: ApiGeo['ol
             <span />{last.engines.map((e) => <span key={e.id} className="px-[8px] truncate" title={e.name}>{SHORT[e.id] ?? e.name}</span>)}
           </div>
           <ul className="m-0 p-0 list-none">
-            {[...v.questions].sort((a, b) => Number(a.byName) - Number(b.byName)).map((q) => (
-              <li key={q.id} className={'border-t border-line-soft' + (q.byName ? ' mt-[16px]' : '')}>
+            {v.questions.map((q) => (
+              <li key={q.id} data-item={lineOf(q.id)} className={'border-t border-line-soft' + (q.byName ? ' mt-[16px]' : '')}>
                 {q.byName && <p className="pt-[12px] text-subtle"><span className="text-text-2">Found by name</span>, not in the number above</p>}
                 <div className={'grid grid-cols-1 @min-[420px]/dock:grid-cols-3 @min-[620px]/dock:items-center gap-y-[4px] py-[10px] ' + COLUMNS}>
-                  <p className="col-span-full @min-[620px]/dock:col-span-1 @min-[620px]/dock:pr-[16px] text-[14px] leading-[20px] text-text [overflow-wrap:anywhere]">{q.text}</p>
+                  <p className="col-span-full @min-[620px]/dock:col-span-1 @min-[620px]/dock:pr-[16px] text-[14px] leading-[20px] text-text [overflow-wrap:anywhere] flex">{q.number && <span className="flex-none w-[24px] text-subtle tabular-nums">{q.number}</span>}<span className="min-w-0">{q.text}</span></p>
                   {q.cells.map((c) => <Cell key={c.engine} c={c} going={v.going} question={q.text} name={last.engines.find((e) => e.id === c.engine)?.name ?? c.engine} open={open === c} />)}
                 </div>
                 <Fold open={!!open && open.question === q.id} lazy>{open && open.question === q.id ? <Said c={open} v={v} now={now} texts={texts} /> : null}</Fold>
@@ -64,6 +67,7 @@ export function Answers({ v, olostep, now }: { v: AnswersVM; olostep: ApiGeo['ol
           </ul>
         </div>
       )}
+      <CitedSites v={v} texts={texts} />
       {!last ? null : (
         <div className="flex flex-col gap-[8px] text-muted">
           {v.compared && <p className="text-text-2"><span className="block">{v.compared.then}</span><span className="block">{v.compared.now}</span><span className="text-muted">{v.compared.changed}</span></p>}
@@ -142,12 +146,11 @@ function Cell({ c, going, question, name, open }: { c: ApiCell; going: boolean; 
 }
 
 /** What this assistant has said, with its sources. A stranger's words: plain text, and only http leads anywhere. */
-function Said({ c, v, now, texts }: { c: ApiCell; v: AnswersVM; now: number; texts: ReturnType<typeof useTexts> }) {
+function Said({ c, v, now, texts }: { c: ApiCell; v: AnswersVM; now: number; texts: Texts }) {
   const engine = v.last?.engines.find((e) => e.id === c.engine);
-  const whole = texts.cells?.find((x) => x.question === c.question && x.engine === c.engine && x.asked_at === c.asked_at && x.status === c.status);
+  const whole = textOf(c, texts.cells);
   const at = c.asked_at && Date.parse(c.asked_at);
   const more = (whole?.more_sources ?? 0) + (whole?.hidden ?? 0);
-  const answered = ['cited', 'named', 'absent'].includes(c.status);
   return (
     <div className="mb-[14px] p-[16px] @min-[520px]/dock:p-[20px] rounded-[12px] bg-surface">
       <p className="text-text font-medium">{engine?.name}: {labelOf(c, v.going)[0]}</p>
@@ -157,7 +160,7 @@ function Said({ c, v, now, texts }: { c: ApiCell; v: AnswersVM; now: number; tex
       {c.why && <p className="mt-[8px] text-text-2 [overflow-wrap:anywhere]">{c.why}</p>}
       {c.similar && <p className="mt-[8px] flex gap-[8px] text-warn"><Warn size={14} className="flex-none mt-[3px]" /><span>A similar name is in the answer. Check whether it is you. It isn’t counted</span></p>}
       {c.in_sources && c.status !== 'cited' && <p className="mt-[8px] text-text-2">Your site is among the pages it looked at, but the answer doesn’t cite it</p>}
-      {answered && (
+      {came(c) && (
         <Fit what={(whole ? 'text' : texts.error) + keyOf(c)} className="mt-[12px]">
           {texts.error ? <p role="alert" className="text-warn">{texts.error} <button onClick={texts.again} className={TEXT_BUTTON + ' ml-[6px]'}>Try again</button></p>
             : !whole ? <p className="flex items-center gap-[8px] text-muted"><Spinner size={13} />Getting the answer</p> : (

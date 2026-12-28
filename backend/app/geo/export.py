@@ -136,10 +136,42 @@ STATUS = {
 
 
 BY_NAME = "By name: "
+KIND = {"competitor": "Competitor", "place": "Place to be listed", "other": "Other"}
+MAX_SITES = 10  # that the answers cite. All of them are in the JSON
 
 
 def _counted(count: dict[str, int]) -> str:
     return f"cited in {count['cited']} of {count['of']}, named in {count['named']}"
+
+
+def _cited_sites(answers: dict[str, Any]) -> Iterable[str]:
+    """Which sites the answers lean on, the own one first."""
+    of, own, sites, left = answers["total"]["of"], answers["total"]["cited"], answers["cited_sites"], answers["cited_left_out"]
+    if not of:
+        return
+    number = {q["id"]: q["number"] for q in answers["questions"] if not q["by_name"]}
+    came = [c for c in answers["answers"] if c["question"] in number and c["status"] in ("cited", "named", "absent")]
+
+    def line(name: str, kind: str, count: int, questions: Iterable[str]) -> str:
+        return f"| {name} | {kind} | {count} of {of} | {', '.join(str(number[q]) for q in questions)} |"
+
+    yield "### Sites AI cites\n"
+    if own or sites:
+        yield "| Site | Type | Cited in answers | Questions |"
+        yield "| --- | --- | --- | --- |"
+        yield line("This site", "", own, dict.fromkeys(c["question"] for c in came if c["status"] == "cited"))
+        yield from (line(_text(s["host"]), KIND[s["kind"]], s["answers"], s["questions"]) for s in sites[:MAX_SITES])
+        yield ""
+        if len(sites) > MAX_SITES:
+            yield f"{len(sites) - MAX_SITES} more are in the JSON file.\n"
+    else:
+        yield "These answers cite no sites that can be shown.\n" if any(left.values()) else "These answers cite no sites.\n"
+    lacks = [f"{n} {what}" for n, what in ((left["hidden"], "without an address"), (left["more"], "that did not fit")) if n]
+    if lacks:
+        yield f"Sources that are not in this list, cited or not: {', '.join(lacks)}.\n"
+    heard = {c["engine"] for c in came}
+    if silent := [e["name"] for e in answers["engines"] if e["id"] not in heard]:
+        yield f"Counted by {', '.join(e['name'] for e in answers['engines'] if e['id'] in heard)}. No answers from {', '.join(silent)}.\n"
 
 
 def _ai_answers(answers: dict[str, Any]) -> Iterable[str]:
@@ -152,9 +184,10 @@ def _ai_answers(answers: dict[str, Any]) -> Iterable[str]:
         days = " to ".join(dict.fromkeys((then["since"][:10], then["until"][:10])))
         yield f"Of the {then['now']['of']} answers that are there both times: {_counted(then['before'])} on {days}, {_counted(then['now'])} now.\n"
     yield f"Country: {_text(answers['country'])}, language: {_text(answers['language'])}. {_credits(answers['credits'], answers['credits']['limit'])}\n"
+    yield from _cited_sites(answers)
     names = {engine["id"]: engine["name"] for engine in answers["engines"]}
     for question in answers["questions"]:
-        yield f"### {BY_NAME if question['by_name'] else ''}{_text(question['text'])}\n"
+        yield f"### {BY_NAME if question['by_name'] else str(question['number']) + '. '}{_text(question['text'])}\n"
         for cell in (c for c in answers["answers"] if c["question"] == question["id"]):
             before = cell["before"]
             was = f" (was: {STATUS[before['status']]}, {before['at'][:10]})" if before else ""

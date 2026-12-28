@@ -113,6 +113,21 @@ def _host(url: str) -> str:
         return ""
 
 
+# Below these everybody has a site of their own: id.co.at is not the Indonesian part of co.at.
+_SHARED = re.compile(r"(?:ac|co|com|edu|go|gob|gov|gv|mil|ne|net|or|org)\.[a-z]{2}")
+
+
+def site_of(url: str, country: str) -> str:
+    """The site that a page belongs to, without “www.”, a language or this country in front: en.example.com, and
+    at.example.com for AT, are example.com. Any other part is a site of its own, such as jobs.example.com."""
+    whole = _host(url).rstrip(".").removeprefix("www.")
+    site = read_address(f"https://{whole}/").site
+    front, _, rest = site.partition(".")
+    if front == country.lower() and "." in rest:
+        site = rest
+    return whole if _SHARED.fullmatch(site) else site
+
+
 def is_own(url: str, address: str) -> bool:
     """A page of the site or of a part of it, in whatever way a name with accents is written."""
     return is_of(url, read_address(address).site) or is_of(f"https://{_host(url)}/", _host(address).removeprefix("www."))

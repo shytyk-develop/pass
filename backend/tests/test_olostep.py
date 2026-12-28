@@ -183,8 +183,9 @@ def test_what_is_there_is_not_paid_for_again(fake, run):
     assert fake.paid() == [] and len(fake.asked) == 2
 
 
-def test_a_batch_of_an_earlier_run_is_read_and_not_made_again(fake, run):
+def test_a_batch_of_an_earlier_run_is_read_and_not_made_again(fake, run, monkeypatch):
     """Olostep took too long, and the run is gone. A new one goes on with the same batch."""
+    monkeypatch.setattr(olostep, "GOOGLE_TIME", 0)
     fake.slow = {"google"}
     why, found = run("google")
     assert why == "olostep_slow" and found["batch"]["state"] == "waiting"

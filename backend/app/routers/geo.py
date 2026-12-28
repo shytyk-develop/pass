@@ -159,7 +159,7 @@ async def read_answers(
     """What the AI assistants have said, word for word. GET /geo leaves it out, because it is asked every few seconds."""
     site = await own_site(session, site_id, user)
     last = await answers.latest(session, site)
-    return answers.shown(last, site)["answers"] if last else []
+    return answers.shown(last, site, await audits.latest_research(session, site))["answers"] if last else []
 
 
 @router.post("/answers", response_model=GeoOut, status_code=202)

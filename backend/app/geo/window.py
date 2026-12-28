@@ -34,7 +34,7 @@ def _shown(finding: GeoFinding, state: State, places: list[dict[str, Any]], held
     }
 
 
-async def _asked(session: AsyncSession, site: Site) -> dict[str, Any]:
+async def _asked(session: AsyncSession, site: Site, research: dict[str, Any] | None) -> dict[str, Any]:
     """What is asked through Olostep: whether that can be done, what it takes at most, and what has come of it."""
     key, questions, last = await olostep.key(session, site), saved(site), await answers.latest(session, site)
     count = len(questions["questions"]) if questions else 0
@@ -44,7 +44,7 @@ async def _asked(session: AsyncSession, site: Site) -> dict[str, Any]:
             "audit_credits": olostep.audit_price(count or olostep.MAX_QUESTIONS), "answers_credits": olostep.answers_price(count),
         },
         "questions": [{**{k: q[k] for k in ("id", "text", "query")}, "by_name": q["intent"] == NAME} for q in questions["questions"]] if questions else [],
-        "answers": last and answers.shown(last, site),
+        "answers": last and answers.shown(last, site, research),
     }  # fmt: skip
 
 
@@ -81,7 +81,7 @@ async def look(session: AsyncSession, site: Site) -> dict[str, Any]:
             "findings": [_shown(f, states[f.id], f.data["places"], held) for f in checked],
         },
         **audit,
-        **await _asked(session, site),
+        **await _asked(session, site, audit["research"]),
         "review": review and {
             **review.data["report"],
             "commit": review.commit_sha,
