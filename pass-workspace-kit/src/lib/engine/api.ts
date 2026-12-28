@@ -18,7 +18,7 @@ import { me, useSession } from '../session';
 import { siteLabel, targetNamed, versionsOf } from '../site';
 import { derive } from '../view/derive';
 import {
-  client, ApiError, type ApiAgent, type ApiEvent, type ApiFileChange, type ApiGeo, type ApiRequest, type ApiRestorePlan, type ApiRun, type ApiSite, type ApiSummary, type Customers, type SiteInput,
+  client, ApiError, type ApiAgent, type ApiCellText, type ApiEvent, type ApiFileChange, type ApiGeo, type ApiRequest, type ApiRestorePlan, type ApiRun, type ApiSite, type ApiSummary, type Customers, type SiteInput,
 } from './client';
 import { idleChecks } from './data';
 import { createLiveEngine, type StoreApi } from './live';
@@ -31,6 +31,16 @@ const MAX_POLL_MS = 10_000;
 const GEO_POLL_MS = 2_000;
 /** An audit takes many minutes, and the backend itself asks GitHub no more often than this. */
 const AUDIT_POLL_MS = 5_000;
+/** Olostep may take half an hour, and Pass looks there only now and then. */
+const ANSWERS_POLL_MS = 30_000;
+/** When to ask about the GEO window again. null: nothing goes on. */
+function geoPause(geo: ApiGeo | null): number | null {
+  if (geo?.running) return GEO_POLL_MS;
+  if (auditing(geo)) return AUDIT_POLL_MS;
+  if (geo?.answers?.status !== 'running') return null;
+  const { next_look, stopping } = geo.answers;
+  return !next_look || stopping ? AUDIT_POLL_MS : Math.min(ANSWERS_POLL_MS, Math.max(AUDIT_POLL_MS, Date.parse(next_look) - Date.now()));
+}
 /** Consecutive failed polls before the request is reported as lost. */
 const MAX_POLL_ERRORS = 5;
 const FINISHED = new Set(['review', 'live', 'failed', 'stopped', 'unchanged']);
@@ -195,9 +205,16 @@ export type ApiEngine = Engine & {
   /** Have the live site checked now. Throws with a reason to show. */
   checkGeo(): Promise<void>;
   /** Start a full audit, stop it, or repeat what has failed. All throw with a reason to show. */
-  startAudit(customers: Customers): Promise<void>;
+  startAudit(customers: Customers, olostep: boolean): Promise<void>;
   stopAudit(): Promise<void>;
   retryAudit(): Promise<void>;
+  /** Google and AI assistants. All throw with a reason to show. `credits`: the limit that the person has seen. */
+  sayOlostep(): Promise<void>;
+  saveQuestions(questions: { id?: string; text: string; query: string }[]): Promise<void>;
+  checkAnswers(credits: number): Promise<void>;
+  retryAnswers(credits: number): Promise<void>;
+  stopAnswers(): Promise<void>;
+  getAnswers(): Promise<ApiCellText[]>;
   /** What only the owner knows, so that an agent can fix it. Throws with a reason to show. */
   answerFinding(id: string, answers: string[]): Promise<void>;
   /** Have findings fixed, always in a new request. `text` is what the chat shows. */
@@ -847,7 +864,8 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     if (geo.run && geo.run.id !== before?.run?.id && (auditing(geo) || (!before && isFresh(geo.run, Date.now())))) set({ auditShown: geo.run.id });
     set({ geo, geoError: '' });
     clearTimeout(geoTimer);
-    if (geo.running || auditing(geo)) geoTimer = setTimeout(() => void askGeo(), geo.running ? GEO_POLL_MS : AUDIT_POLL_MS);
+    const wait = geoPause(geo);
+    if (wait !== null) geoTimer = setTimeout(() => void askGeo(), wait);
   }
 
   async function askGeo() {
@@ -861,8 +879,7 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
       if (n !== geoTurn) return;
       set({ geoError: message(err) });
       clearTimeout(geoTimer);
-      const { geo } = get();
-      if (geo?.running || auditing(geo)) geoTimer = setTimeout(() => void askGeo(), MAX_POLL_MS);
+      if (geoPause(get().geo) !== null) geoTimer = setTimeout(() => void askGeo(), MAX_POLL_MS);
     }
   }
 
@@ -1252,8 +1269,8 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     askAgent,
     askGeo,
     checkGeo: () => changeGeo(client.checkGeo),
-    startAudit: async (customers) => {
-      await changeGeo((siteId) => client.startAudit(siteId, customers, auditor(get())));
+    startAudit: async (customers, olostep) => {
+      await changeGeo((siteId) => client.startAudit(siteId, { ...customers, olostep }, auditor(get())));
       // The chat tells how it goes. The draft on screen stays in the history, and what is typed stays in the field.
       const { draft: typed } = get();
       clearScreen();
@@ -1261,6 +1278,12 @@ export function createApiEngine(outer: StoreApi): ApiEngine {
     },
     stopAudit: () => changeGeo(client.stopAudit),
     retryAudit: () => changeGeo(client.retryAudit),
+    sayOlostep: () => changeGeo(client.sayOlostep),
+    saveQuestions: (questions) => changeGeo((siteId) => client.saveQuestions(siteId, questions)),
+    checkAnswers: (credits) => changeGeo((siteId) => client.checkAnswers(siteId, credits)),
+    retryAnswers: (credits) => changeGeo((siteId) => client.retryAnswers(siteId, credits)),
+    stopAnswers: () => changeGeo(client.stopAnswers),
+    getAnswers: () => client.getAnswers(get().siteId ?? ''),
     answerFinding: (id, answers) => changeGeo((siteId) => client.answerFinding(siteId, id, answers)),
     fixFindings,
     runAgain: () => { const { request, fixing } = get(); if (request) submit(request.text, fixing); },

@@ -159,7 +159,7 @@ async def connect_site(
         await session.execute(
             update(GeoReport)
             .where(
-                GeoReport.site_id == site_id, GeoReport.kind == "audit", GeoReport.status == "running",
+                GeoReport.site_id == site_id, GeoReport.kind.in_(("audit", "answers")), GeoReport.status == "running",
                 GeoReport.stop_requested_at.is_(None), GeoReport.data["url"].astext.is_distinct_from(production_url),
             )
             .values(stop_requested_at=func.now())
@@ -201,9 +201,10 @@ async def disconnect_site(
             .order_by(AgentRun.request_id, AgentRun.created_at.desc())
         )
     )
-    audit = await audits.newest(session, site.id, GeoReport.status == audits.RUNNING)
-    if audit and audit.run_id:
-        run_ids.append(audit.run_id)
+    looking = await session.scalars(
+        select(GeoReport.run_id).where(GeoReport.site_id == site.id, GeoReport.status == audits.RUNNING, GeoReport.run_id.is_not(None))
+    )
+    run_ids += looking
     gh = client_for(site)
     # The database deletes the events and runs along with their requests.
     await session.execute(delete(Request).where(Request.site_id == site.id))

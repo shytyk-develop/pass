@@ -108,7 +108,8 @@
                 "number",
                 "null"
               ],
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 100000
             },
             "seconds": {
               "description": "How long Olostep took for all of them",
@@ -195,7 +196,8 @@
                 "number",
                 "null"
               ],
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 100000
             },
             "seconds": {
               "description": "How long Olostep took for all of them",

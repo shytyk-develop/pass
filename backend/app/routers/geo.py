@@ -8,11 +8,11 @@ from app import jobs
 from app.agent_setup import require_agent
 from app.auth import check_origin, current_user
 from app.db import get_session
-from app.geo import audits, export, reports, window
+from app.geo import answers, audits, export, olostep, questions, reports, window
 from app.geo.audit import Customers
 from app.models import GeoReport, User
 from app.providers import CLAUDE
-from app.schemas import GeoAnswers, GeoAuditStart, GeoOut
+from app.schemas import GeoAnswers, GeoAnswersStart, GeoAuditStart, GeoKeyIn, GeoOut, GeoQuestionsIn, GeoTextOut
 from app.sites import own_site
 from app.versions import lock_site, refuse_while_restoring
 
@@ -38,7 +38,7 @@ async def get_geo(
     if report_id := await reports.start_again(session, site.id):
         jobs.check_site(report_id, again=True)
     for audit_id in await session.scalars(jobs.abandoned(GeoReport, site.id)):
-        jobs.start_audit(audit_id)
+        jobs.start_geo(audit_id)
     return await window.look(session, site)
 
 
@@ -74,8 +74,9 @@ async def start_audit(
     await lock_site(session, site.id)
     await refuse_while_restoring(session, site.id)
     customers = Customers(body.country, body.language, body.market)
-    if report_id := await audits.start(session, site, customers, body.provider, body.model, body.effort, body.report_language):
-        jobs.start_audit(report_id)
+    more = {"write_in": body.report_language, "olostep": body.olostep}
+    if report_id := await audits.start(session, site, customers, body.provider, body.model, body.effort, **more):
+        jobs.start_geo(report_id)
     return await window.look(session, site)
 
 
@@ -110,7 +111,111 @@ async def retry_audit(
     if report_id is None:
         detail = {"code": "too_late", "message": "This can’t be repeated any more. Run a new audit"}
         raise HTTPException(status_code=409, detail=detail)
-    jobs.start_audit(report_id)
+    jobs.start_geo(report_id)
+    return await window.look(session, site)
+
+
+# --- Google and AI assistants -------------------------------------------------------------
+
+
+@router.put("/olostep", response_model=GeoOut)
+async def say_key(
+    site_id: uuid.UUID,
+    body: GeoKeyIn,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """The owner says that the key of Olostep is in the repository’s secrets. Pass never sees it, and takes their word."""
+    site = await own_site(session, site_id, user)
+    await olostep.say_key(session, site, body.ready)
+    return await window.look(session, site)
+
+
+@router.put("/questions", response_model=GeoOut)
+async def change_questions(
+    site_id: uuid.UUID,
+    body: GeoQuestionsIn,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """The whole list as it is to be, at most ten. 409 `audit_running`: that audit may be writing them."""
+    site = await own_site(session, site_id, user)
+    await lock_site(session, site.id)
+    await session.refresh(site)
+    if await audits.is_running(session, site.id):
+        detail = {"code": "audit_running", "message": "Wait until the audit is done: it is asking these questions"}
+        raise HTTPException(status_code=409, detail=detail)
+    questions.change(site, [q.model_dump() for q in body.questions])
+    await session.commit()
+    return await window.look(session, site)
+
+
+@router.get("/answers", response_model=list[GeoTextOut])
+async def read_answers(
+    site_id: uuid.UUID,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> list[dict[str, Any]]:
+    """What the AI assistants have said, word for word. GET /geo leaves it out, because it is asked every few seconds."""
+    site = await own_site(session, site_id, user)
+    last = await answers.latest(session, site)
+    return answers.shown(last, site)["answers"] if last else []
+
+
+@router.post("/answers", response_model=GeoOut, status_code=202)
+async def check_answers(
+    site_id: uuid.UUID,
+    body: GeoAnswersStart,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Ask the AI assistants the same questions again. Returns at once; one that is going on already is not repeated.
+
+    409 `no_olostep`, `no_questions`: something has to be there first. 409 `price_changed`: it would take more by now.
+    """
+    site = await own_site(session, site_id, user)
+    await olostep.require_key(session, site)
+    await lock_site(session, site.id)
+    await refuse_while_restoring(session, site.id)
+    if report_id := await answers.start(session, site, body.credits):
+        jobs.start_geo(report_id)
+    return await window.look(session, site)
+
+
+@router.post("/answers/stop", response_model=GeoOut, status_code=202)
+async def stop_answers(
+    site_id: uuid.UUID,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Take back what has not begun. What is under way may still come to its end and be paid for."""
+    site = await own_site(session, site_id, user)
+    if await answers.stop(session, site) is None:
+        detail = {"code": "not_running", "message": "This is over already"}
+        raise HTTPException(status_code=409, detail=detail)
+    return await window.look(session, site)
+
+
+@router.post("/answers/retry", response_model=GeoOut, status_code=202)
+async def retry_answers(
+    site_id: uuid.UUID,
+    body: GeoAnswersStart,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Read what is ordered already, and order only what never was. `credits`: the limit that the person has seen."""
+    site = await own_site(session, site_id, user)
+    await olostep.require_key(session, site)
+    await lock_site(session, site.id)
+    await refuse_while_restoring(session, site.id)
+    last = await answers.latest(session, site)
+    if last is not None and last.status == answers.RUNNING:
+        return await window.look(session, site)  # somebody was quicker, in another tab
+    report_id = await answers.retry(session, site, body.credits)
+    if report_id is None:
+        detail = {"code": "nothing_to_retry", "message": "There is nothing to try again here. Check the AI answers anew"}
+        raise HTTPException(status_code=409, detail=detail)
+    jobs.start_geo(report_id)
     return await window.look(session, site)
 
 
@@ -138,7 +243,7 @@ async def download_report(
     """All that the window shows, as a file."""
     site = await own_site(session, site_id, user)
     shown = await window.look(session, site)
-    if not (shown["scan"] or shown["research"] or shown["review"]):
+    if not any(shown[part] for part in ("scan", "research", "review", "google", "answers")):
         raise HTTPException(status_code=404, detail="There is no report yet")
     text, media = (
         (export.as_json(shown), "application/json") if kind == "json" else (export.as_markdown(shown), "text/markdown")

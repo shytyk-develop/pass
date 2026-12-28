@@ -56,7 +56,8 @@ ASKS = {
 @pytest.mark.parametrize("job", ["google", "answers"])
 def test_the_key_of_olostep_is_where_no_agent_and_no_code_is(job):
     assert JOBS[job]["permissions"] == {}
-    assert uses(job) == ["actions/download-artifact", "actions/download-artifact", "actions/upload-artifact"]
+    given = {"google": 2, "answers": 1}[job]
+    assert uses(job) == ["actions/download-artifact"] * given + ["actions/upload-artifact"]
     with_key = [s["name"] for s in JOBS[job]["steps"] if "secrets.OLOSTEP_API_KEY }}" in json.dumps(s)]
     assert with_key == [{"google": "Ask Google", "answers": "Ask the assistants"}[job]]
     text = json.dumps(JOBS[job])
@@ -75,22 +76,20 @@ def test_the_script_is_only_where_it_runs():
 
 
 def test_who_waits_for_whom():
-    """Nobody waits for the assistants. If something is missing, the research does without it."""
-    assert (JOBS["google"]["needs"], JOBS["answers"]["needs"]) == ("questions", "questions")
+    """Nobody waits for the assistants: they are never a part of an audit. If something is missing, the research does without it."""
+    assert JOBS["google"]["needs"] == "questions" and "needs" not in JOBS["answers"]
     assert not any("answers" in job.get("needs", []) for job in JOBS.values())
     assert JOBS["questions"]["if"] == "inputs.mode == 'audit' && inputs.questions_task != ''"
     there = "(inputs.questions != '' || needs.questions.outputs.file == 'yes')"
     assert JOBS["google"]["if"] == f"${{{{ !cancelled() && inputs.mode == 'audit' && inputs.olostep != '' && {there} }}}}"
-    assert JOBS["answers"]["if"] == (
-        f"${{{{ !cancelled() && inputs.olostep != '' && (inputs.mode == 'answers' || (inputs.mode == 'audit' && {there})) }}}}"
-    )
+    assert JOBS["answers"]["if"] == "inputs.mode == 'answers' && inputs.olostep != ''"
     # Each assistant has a job of its own, so nobody waits for the slowest one, and one that fails stops no other.
     assert JOBS["answers"]["strategy"] == {
         "fail-fast": False,
         "matrix": {"engine": """${{ fromJSON(inputs.olostep || '{}').engines || fromJSON('["overview", "aimode", "chatgpt"]') }}"""},
     }
     names = [s["with"]["name"] for s in JOBS["answers"]["steps"] if "artifact" in s.get("uses", "")]
-    assert names == ["pass-questions", *["pass-answers-${{ matrix.engine }}"] * 2]
+    assert names == ["pass-answers-${{ matrix.engine }}"] * 2
     assert JOBS["google"]["timeout-minutes"] + JOBS["answers"]["timeout-minutes"] < 20
     assert all(s["if"].startswith("always()") for job in ("google", "answers") for s in JOBS[job]["steps"][-2:])
 

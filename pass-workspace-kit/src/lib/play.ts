@@ -3,7 +3,7 @@
 import { create } from 'zustand';
 import { auditing } from './audit';
 import type { WorkspaceState } from './engine/types';
-import { providerOf } from './models';
+import { sourceName } from './models';
 import { useWorkspace } from './store';
 import { actsOf, current, type Act } from './view/acts';
 import { checkName } from './view/checks';
@@ -14,9 +14,7 @@ const MOST_MS = 1_400;
 /** `shown`: so many of the lines are on screen. `key`: of which audit. */
 export const usePlay = create<{ key: string; shown: number }>()(() => ({ key: '', shown: 0 }));
 
-/** A source as the screen calls it. */
-export const sourceName = (s: Pick<WorkspaceState, 'catalogue'>, id: string) => providerOf(s.catalogue, id)?.name ?? id;
-export const actsNow = (s: WorkspaceState): Act[] => actsOf(current(s.geo), (id) => sourceName(s, id), checkName);
+export const actsNow = (s: WorkspaceState): Act[] => actsOf(current(s.geo), (id) => sourceName(s.catalogue, id), checkName);
 
 let timer: ReturnType<typeof setTimeout> | undefined;
 let pause = STEP_MS;

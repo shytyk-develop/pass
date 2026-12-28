@@ -2,10 +2,12 @@
 import importlib.util
 import json
 import stat
+import subprocess
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+import yaml
 from jsonschema import Draft202012Validator
 
 from app.agent_setup import WORKFLOW
@@ -115,6 +117,41 @@ def test_what_strangers_write_is_measured_and_cut(fake, run):
     assert len(second["results"][0]["snippet"]) <= 300
 
 
+TOKENS = ["sk-ant-" + "a1" * 8, "ghp_" + "b2" * 10, "sk-proj-" + "c3" * 12, "sk-" + "d" * 20 + "T3BlbkFJ" + "e" * 9, "AIza" + "f" * 35, "AQ.Ab" + "g" * 20]
+
+
+@pytest.mark.parametrize("token", TOKENS)
+def test_what_looks_like_a_key_on_a_strangers_page_costs_no_answers(fake, run, tmp_path, token):
+    """The workflow lets no file with such a word out, and all the paid results would stay behind with it."""
+    env = yaml.safe_load(WORKFLOW)["env"]
+    hidden = token[:3] + "\u200b" + token[3:]
+    fake.pages["coffee utrecht price"] = {"organic": [
+        {"title": f"My {token}", "link": f"https://a.example/{token}", "position": 1, "snippet": token},
+        {"title": f"My {hidden}", "link": "https://b.example/", "position": 2, "snippet": f"x {token}, y"},
+    ]}  # fmt: skip
+    fake.answers["chatgpt", FIRST] = {"answer_markdown": f"Use {token} and {hidden}.", "sources": [{"url": "https://c.example/", "title": token}]}
+    for command, out in (("google", "g.json"), ("ask", "a.json")):
+        why, found = run(command, out=out)
+        assert why is None and token not in json.dumps(found)
+        done = subprocess.run(["bash", "-ec", env["CHECK_FOR_SECRETS"], "check", str(tmp_path / out)], capture_output=True, text=True)
+        assert done.returncode == 0, done.stdout
+    assert found["engines"]["chatgpt"]["answers"][0]["text"] == "Use … and …."
+
+
+def test_a_question_keeps_the_letters_that_only_join(fake, run):
+    """Persian and Hindi are written with them. Pass compares the texts, and would not know its own question."""
+    text = "کجا می\u200cتوان ناهار خورد؟"
+    asked = {"questions": [{"id": "q1", "text": text, "query": "می\u200cتوان"}]}
+    assert run("google", asked)[1]["searches"][0]["query"] == asked["questions"][0]["query"]
+    assert run("send", asked, out="a.json")[1]["questions"][0]["text"] == text
+    assert olostep.address("https://a.example/x\u200cy") is None
+
+
+@pytest.mark.parametrize("credits", [1e300, 100_001, -1, True, "3"])
+def test_an_impossible_price_is_none(credits):
+    assert olostep._credits({"credits_consumed": credits}) is None
+
+
 def test_the_largest_results_fit_into_the_file(fake, run):
     many = [{"id": f"q{n}", "text": f"Question {n}", "query": f"word {n}"} for n in range(10)]
     page = results(*[f"https://a{n}.example/" + "p" * 960 for n in range(10)])
@@ -144,6 +181,16 @@ def test_what_is_there_is_not_paid_for_again(fake, run):
     fake.asked.clear()
     assert run("google", settings=FOR | {"known": known}, out="new.json")[1]["searches"][0]["state"] == "found"
     assert fake.paid() == [] and len(fake.asked) == 2
+
+
+def test_a_batch_of_an_earlier_run_is_read_and_not_made_again(fake, run):
+    """Olostep took too long, and the run is gone. A new one goes on with the same batch."""
+    fake.slow = {"google"}
+    why, found = run("google")
+    assert why == "olostep_slow" and found["batch"]["state"] == "waiting"
+    fake.slow, known = set(), {"batches": {"google": {"batch": found["batch"]["batch"], "asked_at": found["batch"]["asked_at"]}}}
+    why, found = run("google", settings=FOR | {"known": known}, out="new.json")
+    assert why is None and {s["state"] for s in found["searches"]} == {"found"} and fake.paid() == ["google"]
 
 
 def test_for_another_country_it_is_another_search(fake, run):

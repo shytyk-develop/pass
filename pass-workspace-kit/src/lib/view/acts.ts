@@ -3,7 +3,8 @@
 import type { ApiGeo, ApiGeoReview, ApiGeoStep } from '../engine/client';
 
 /** The rows of the GEO window: the steps of an audit, and afterwards the parts of its report. */
-export type RowId = 'site' | 'access' | 'questions' | 'competitors' | 'code' | 'fix';
+export type RowId = 'site' | 'access' | 'questions' | 'competitors' | 'code' | 'fix' | 'answers';
+/** Not `answers`: nobody waits for the AI assistants. They go on by themselves, and longer than the audit. */
 export const ROWS: RowId[] = ['site', 'access', 'questions', 'competitors', 'code', 'fix'];
 
 /** `at`: the page, check, question, competitor, file or finding that it is about, counted in its row. */
@@ -21,8 +22,9 @@ export const isReading = (geo: ApiGeo) => geo.running && (!geo.run || ['waiting'
 
 /** What belongs to the audit on screen. The rest may be there from an earlier one. */
 export function ownOf(geo: ApiGeo) {
-  const { run, scan } = geo;
+  const { run, scan, google } = geo;
   return {
+    google: !!google && (!run || (stepOf(geo, 'google')?.state === 'done' && Date.parse(google.made_at) >= Date.parse(run.created_at))),
     scan: !!scan && (!run || (stepOf(geo, 'checks')?.state !== 'waiting' && Date.parse(scan.checked_at) >= Date.parse(run.created_at))),
     research: !!geo.research && ended(stepOf(geo, 'research')),
     review: !!geo.review && ended(stepOf(geo, 'review')),

@@ -19,7 +19,7 @@ API_KEY_LINE = "anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}"
 EDITED = TEMPLATE.replace("--max-turns 30", "--max-turns 300")
 
 # Every version of the template that Pass has ever put into a repository, without the current one.
-OLD = [f.read_text() for f in sorted((Path(__file__).parent / "old_workflows").glob("*.yml"))]
+OLD = [f.read_text() for f in sorted((Path(__file__).parent / "old_workflows").glob("*.yml"), key=lambda f: int(f.stem))]
 # The last one that read a single key of Claude's. The later ones are told which of the two to use.
 ONE_KEY = next(c for c in reversed(OLD) if OAUTH_LINE in c)
 

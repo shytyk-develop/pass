@@ -20,6 +20,8 @@ export const CLAUDE = 'claude';
 export const NO_CHOICE: Choice = { provider: CLAUDE, model: '', effort: '' };
 
 export const providerOf = (list: Catalogue | null, id: string) => list?.providers.find((p) => p.id === id);
+/** Who was asked in an audit: a provider, or Google itself. */
+export const sourceName = (list: Catalogue | null, id: string) => (id === 'google' ? 'Google' : providerOf(list, id)?.name ?? id);
 export const modelOf = (list: Catalogue | null, { provider, model }: Choice) => providerOf(list, provider)?.models.find((m) => m.id === model);
 /** The levels of a model, the least first. */
 export const effortsOf = (list: Catalogue | null, model: Model | undefined) => list?.efforts.filter((e) => model?.efforts.includes(e.id)) ?? [];

@@ -131,7 +131,8 @@
               "number",
               "null"
             ],
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 100000
           },
           "answers": {
             "type": "array",

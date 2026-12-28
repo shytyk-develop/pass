@@ -40,6 +40,7 @@ WAIT, EVERY = 180, 10  # seconds: how long a job waits for the assistants, and h
 MAX_QUESTIONS, MAX_TEXT, MAX_QUERY, MAX_WORDS = 10, 200, 80, 5
 MAX_RESULTS, MAX_SOURCES, MAX_ANSWER = 10, 20, 2000
 MAX_ADDRESS, MAX_TITLE, MAX_SNIPPET = 1000, 200, 300
+MAX_CREDITS = 100_000  # that one batch can take: more than that is no number to go by
 MAX_BODY, MAX_FILE = 12_000_000, 190_000  # bytes
 AT_ONCE = 2  # the free plan allows few requests at the same time
 TRIES, PAUSES, LONGEST_PAUSE = 3, (5, 15), 60
@@ -51,7 +52,15 @@ GL = {"GB": "uk"}
 HL = {"nb": "no", "nn": "no", "zh": "zh-CN", "he": "iw"}
 
 ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
-HIDDEN = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f]")
+# Not U+200C and U+200D: Persian, Hindi and others are written with them. No address has them.
+HIDDEN = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f]")
+JOINER = re.compile("[\u200c\u200d]")
+# What looks like a key: CHECK_FOR_SECRETS in the workflow, which lets no file with one out. A stranger's page may have
+# one, and all that was paid for would be lost with it. So it is taken out here.
+SECRET = re.compile(
+    r"sk-ant-[\w-]{10,}|(?:gh[posu]_|github_pat_)[\w-]{10,}|sk-(?:proj|svcacct|admin)-[\w-]{20,}"
+    r"|AIza[\w-]{35,}|AQ\.Ab[\w-]{20,}", re.ASCII,
+)
 MARK = re.compile(r" ?\[Highlight (?:start|end)\]", re.I)  # Google AI Mode has these in its text
 NO_OVERVIEW = re.compile(r"no.ai.overview", re.I)  # what Olostep says when Google shows none
 AD = re.compile(r"https?://(?:(?:[\w-]+\.)*(?:googleadservices\.com|doubleclick\.net)|(?:www\.)?google\.[a-z.]+/(?:aclk|pagead))\b", re.I)
@@ -106,7 +115,7 @@ def _why(status: int, answer: dict) -> str:
 
 def _credits(answer: dict) -> float | None:
     paid = answer.get("credits_consumed")
-    return paid if isinstance(paid, (int, float)) and not isinstance(paid, bool) and paid >= 0 else None
+    return paid if isinstance(paid, (int, float)) and not isinstance(paid, bool) and 0 <= paid <= MAX_CREDITS else None
 
 
 class Olostep:
@@ -230,6 +239,18 @@ class Olostep:
 # --- What strangers have written ----------------------------------------------------------
 
 
+def blank(text: str) -> str:
+    """The same text without anything that looks like a key."""
+    if "T3BlbkFJ" in text:  # in the middle of an old key of OpenAI. Word by word: a pattern for it takes hours on a bad text
+        text = re.sub(r"[\w-]+", lambda m: "…" if "T3BlbkFJ" in m[0] else m[0], text)
+    return SECRET.sub("…", text)
+
+
+def said(text: object, most: int, lines: bool = False) -> str:
+    """What a stranger has written."""
+    return blank(clean(text, most, lines))
+
+
 def clean(text: object, most: int, lines: bool = False) -> str:
     if not isinstance(text, str):
         return ""
@@ -273,7 +294,7 @@ def address(url: object) -> str | None:
     url = url.partition("#")[0]
     url = re.sub(r"[?&]utm_source=(?:chatgpt|openai)(?:\.com)?$", "", url)
     good = parts.scheme.lower() in ("http", "https") and "@" not in parts.netloc and re.search(r"\.(?!\d+$)[^.:]+$", host_of(url))
-    return url if good and len(url) <= MAX_ADDRESS and not re.search(r"[\s\\<>\"]", url) and not HIDDEN.search(url) else None
+    return url if good and len(url) <= MAX_ADDRESS and not re.search(r"[\s\\<>\"]", url) and not any(bad.search(url) for bad in (HIDDEN, JOINER)) and blank(url) == url else None
 
 
 def is_own(url: str, site: str) -> bool:
@@ -322,9 +343,9 @@ def read_google(page: dict, site: str) -> dict:
     found, hidden = [], sum(is_hidden(one.get("link")) for one in organic)
     for number, one in enumerate(organic, 1):
         if url := address(one.get("link")):
-            said = one.get("position")
-            place = said if len(organic) == len(whole) and isinstance(said, int) and not isinstance(said, bool) and 0 < said <= 100 else number
-            title, snippet = clean(one.get("title"), MAX_TITLE), clean(one.get("snippet"), MAX_SNIPPET)
+            at = one.get("position")
+            place = at if len(organic) == len(whole) and isinstance(at, int) and not isinstance(at, bool) and 0 < at <= 100 else number
+            title, snippet = said(one.get("title"), MAX_TITLE), said(one.get("snippet"), MAX_SNIPPET)
             found.append({"position": place, "url": url, "title": title, "snippet": snippet})
     if not found and not hidden and not isinstance(page.get("searchParameters"), dict):
         raise Trouble("olostep_form")
@@ -349,7 +370,7 @@ def _sources(engine: str, page: dict, text: str) -> list[dict]:
         if url := address(one.get("url")):
             known = found.setdefault(url.rstrip("/"), {"url": url, "title": "", "cited": False})
             known["cited"] = known["cited"] or cited
-            known["title"] = known["title"] or clean(one.get("title") or one.get("text"), MAX_TITLE)
+            known["title"] = known["title"] or said(one.get("title") or one.get("text"), MAX_TITLE)
     return list(found.values())
 
 
@@ -368,7 +389,7 @@ def read_answer(engine: str, page: dict, site: str, names: list[str]) -> dict:
     `in_sources`: it was looked at and not cited. `similar`: a name like the site's is there, and may be somebody else's.
     `hidden`: how many sources Google did not tell the address of. One of them could be the site."""
     blocks = "\n\n".join(str(one.get("snippet") or "") for one in _list(page.get("text_blocks")))
-    texts = (clean(MARK.sub("", t), 50_000, lines=True) for t in (page.get("answer_markdown"), blocks) if isinstance(t, str))
+    texts = (said(MARK.sub("", t), 50_000, lines=True) for t in (page.get("answer_markdown"), blocks) if isinstance(t, str))
     whole = next((t for t in texts if t), "")
     if not whole:
         # Only if Olostep says so. An answer that is empty without a word is a failure: nobody knows what was there.
@@ -464,6 +485,15 @@ def _batch(state: str, why: str | None = None, batch: str | None = None, asked_a
     return {"state": state, "why": why, "batch": batch, "asked_at": asked_at, "credits": None, "seconds": None}
 
 
+def _known(task: Task, name: str) -> dict | None:
+    """A batch that an earlier run has made, as Pass has kept it."""
+    batches = task.known.get("batches")
+    one = batches.get(name) if isinstance(batches, dict) else None
+    if not isinstance(one, dict) or not ID.fullmatch(str(one.get("batch") or "")):
+        return None
+    return _batch("sent", batch=one["batch"], asked_at=clean(one.get("asked_at"), 40) or None)
+
+
 def _is_open(batch: dict | None) -> bool:
     return bool(batch) and batch["state"] in ("sent", "waiting")
 
@@ -534,9 +564,10 @@ def google(api: Olostep, task: Task, file: File) -> str | None:
     and only the address says for which country and language it is. So that is not quite what the customers see.
     """
     done, left, batches = _searched(task, file.read())
-    if task.is_same({**task.head(), **task.known}):
-        for one in _list(task.known.get("google")):  # paid for in an earlier run
-            done.setdefault(str(one.get("query")), {"retrieve_id": one.get("retrieve_id"), "way": one.get("way")})
+    for one in _list(task.known.get("google")):  # paid for in an earlier run
+        done.setdefault(str(one.get("query")), {"retrieve_id": one.get("retrieve_id"), "way": one.get("way")})
+    if not any(batches.values()):
+        batches.update({way: _known(task, name) for way, name in zip(WAYS, ("google", "google-near"))})
     queries = list(dict.fromkeys(q["query"] for q in task.questions))
     got = {q: {k: v for k, v in done[q].items() if k not in ("id", "query")} for q in queries if q not in left}
     stop: list[str] = []
@@ -667,9 +698,8 @@ def _begin(task: Task, file: File) -> dict:
         return before
     engines = {}
     for name in task.engines:
-        one = (task.known.get("batches") or {}).get(name) if isinstance(task.known.get("batches"), dict) else None
-        if isinstance(one, dict) and ID.fullmatch(str(one.get("batch") or "")):
-            engines[name] = _engine("sent", batch=one["batch"], asked_at=clean(one.get("asked_at"), 40) or None)
+        if one := _known(task, name):
+            engines[name] = {**one, "answers": []}
     return {**task.head(), "questions": [{"id": q["id"], "text": q["text"]} for q in task.questions], "engines": engines}
 
 

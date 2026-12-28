@@ -32,7 +32,9 @@ export function GeoWindow() {
   return (
     <>
       <span aria-live="polite" className="sr-only">{report ? (report.active ? report.rows.find((r) => r.id === report.active)?.name : report.title) : ''}</span>
-      {form && v.geo ? <AuditForm key={site} site={site} customers={v.geo.customers} closed={v.closed} done={() => setAsking(null)} /> : <Inside v={v} ask={() => setAsking(site)} />}
+      {/* The AI assistants come one after the other, and apart from the audit. */}
+      <span aria-live="polite" className="sr-only">{report?.answers?.last && !report.active ? 'AI answers: ' + report.answers.total + (report.answers.more ? '. ' + report.answers.more : '') : ''}</span>
+      {form && v.geo ? <AuditForm key={site} site={site} geo={v.geo} closed={v.closed} done={() => setAsking(null)} /> : <Inside v={v} ask={() => setAsking(site)} />}
     </>
   );
 }
@@ -131,8 +133,9 @@ function Report({ v, report, ask }: { v: GeoView; report: GeoReport; ask: () => 
   // The customers are known from the last time. They can be changed in the row with the questions.
   const again = () => {
     if (!report.audited) void check.start(() => api?.checkGeo());
-    else if (!customers?.known || v.closed) ask();
-    else void check.start(() => api?.startAudit({ country: customers.country, language: customers.language, market: customers.market, report_language: customers.report_language }));
+    // With a key of Olostep it takes credits, so the person sees how many before it starts.
+    else if (!customers?.known || v.closed || v.geo?.olostep.ready) ask();
+    else void check.start(() => api?.startAudit({ country: customers.country, language: customers.language, market: customers.market, report_language: customers.report_language }, false));
   };
   const stopping = !!report.run?.stopping;
   const trouble = check.error || stop.error || v.waits || (report.busy ? '' : v.error) || '';
@@ -150,7 +153,7 @@ function Report({ v, report, ask }: { v: GeoView; report: GeoReport; ask: () => 
       <Fold open={!!trouble} className="flex-none"><Trouble text={trouble} /></Fold>
       <div ref={view} onScroll={(e) => { place.top = e.currentTarget.scrollTop; }} className={BODY}>
         <Scheme v={report.scheme} acts={report.acts} />
-        <Flow report={report} change={ask} />
+        {v.geo && <Flow report={report} geo={v.geo} change={ask} />}
       </div>
       <Fold open={!report.busy} lazy className="flex-none"><Foot report={report} site={v.site ?? ''} /></Fold>
     </div>
@@ -166,7 +169,7 @@ function Foot({ report, site }: { report: GeoReport; site: string }) {
       <span className="text-subtle hidden @min-[600px]/dock:block">Report</span>
       <a href={reportUrl(site, 'md')} download aria-label="Report as Markdown" className={TEXT_BUTTON}>Markdown</a>
       <a href={reportUrl(site, 'json')} download aria-label="Report as JSON" className={TEXT_BUTTON}>JSON</a>
-      <span className="ml-auto flex items-center gap-[16px]">
+      <span className="ml-auto flex flex-wrap justify-end items-center gap-x-[16px] gap-y-[8px]">
         <span id="geo-note" className="text-muted text-right">{report.note}</span>
         {hold?.agent && picked.length > 0 && <button onClick={() => ui.openPanel('agent')} className={TEXT_BUTTON}>Set up</button>}
         <button
